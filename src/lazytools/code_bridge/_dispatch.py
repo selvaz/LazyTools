@@ -1117,7 +1117,7 @@ class Dispatcher:
         rejection = self._rejection_reason(job)
         unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
         accepted = (job.get("status") == "done" or (
-            unknown_outcome and cwd is not None and _dispatch_workspace._has_new_commit(cwd)
+            unknown_outcome and cwd is not None and _dispatch_workspace._has_new_commit(cwd, require_evidence=True)
         )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:

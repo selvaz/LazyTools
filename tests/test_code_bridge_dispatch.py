@@ -1904,6 +1904,26 @@ def test_unknown_outcome_without_commit_relaunches(tmp_path: Path, monkeypatch: 
     assert any(event.startswith("retry p/A ") and "[infra]" in event for event in events)
 
 
+@pytest.mark.parametrize("missing", ["clone", "base tag"])
+def test_unknown_outcome_requires_commit_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str,
+) -> None:
+    dispatch, service, jobs, launched, _, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    if missing == "clone":
+        clone.rename(tmp_path / "lost-clone")
+    else:
+        subprocess.run(["git", "-C", str(clone), "tag", "-d", "dispatch-base"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "claimed"
+    assert service.evidence[-1].failure_class == "infra"
+    assert not source_git("branch", "--list", "dispatch/p/A")
+
+
 def test_unknown_outcome_with_commit_runs_checks_and_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
