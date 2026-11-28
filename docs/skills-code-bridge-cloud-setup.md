@@ -1,7 +1,7 @@
 # Code bridge cloud setup skill
 
-LazyTools ships one **agent skill**: a `SKILL.md` instruction file that an
-LLM assistant follows to walk you through setting up
+LazyTools ships **agent skills**: `SKILL.md` instruction files an LLM
+assistant follows. This page describes `code-bridge-cloud-setup`, which walks you through setting up
 [cloud jobs for the code bridge](code-bridge-cloud-setup.md) (Codex Cloud
 and/or Claude Code cloud sessions).
 
@@ -49,7 +49,16 @@ From Python:
 ```python
 from lazytools.skills.agent_skills import agent_skill_path, install_agent_skill, list_agent_skills
 
-list_agent_skills()                       # ['code-bridge-cloud-setup']
+list_agent_skills()                       # ['code-bridge-cloud-setup', 'orchestrator', 'wizengaimot']
 agent_skill_path("code-bridge-cloud-setup")
 install_agent_skill("code-bridge-cloud-setup", overwrite=True)
 ```
+
+## Other bundled agent skills
+
+- `orchestrator`: the operating manual for running a project through the
+  projects board, the dispatcher, tickets and landing, with an MCP/CLI
+  equivalence table and its known gaps. Install it with
+  `install_agent_skill("orchestrator")`; the whole folder (`SKILL.md` and
+  `references/`) is copied.
+- `wizengaimot`: see [Wizengaimot](skills-wizengaimot.md).

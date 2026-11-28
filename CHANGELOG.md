@@ -9,9 +9,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
 - `lazytools-orchestration-mcp --allow-unsafe` sends each new approval ticket to the client as `notifications/message`, read from the same event source as `bridge_events`.
 
 ### Fixed
+- `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
 - `dispatch --land` titles the PR with the task's `title` (plans now keep that field) or the first sentence of its first line, at most 72 characters, and hides absolute local paths in the published check list.
 - `dispatch` fetches the source repository's origin and fast-forwards its clean base branch before creating a task clone, so later tasks include PRs merged meanwhile; a source it cannot update is reported as `waiting <task> source base is stale: <why>`, and the dispatch receipt records `base_commit`.
 
