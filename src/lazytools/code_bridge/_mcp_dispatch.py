@@ -1,6 +1,7 @@
 """Project dispatcher control for the orchestration MCP server."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -8,8 +9,9 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _launch, _store, cli
+from lazytools.code_bridge import _dispatch, _dispatch_launch, _doctor, _jobs, _launch, _store, cli
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
@@ -47,6 +49,24 @@ class DispatchTools:
     def _log(self, project: str) -> Path:
         return _store.results_dir() / f"dispatch-{self._lock(project).path.stem}.jsonl"
 
+    @staticmethod
+    def _repo_root_args(repo_roots: dict[str, str] | None) -> list[str]:
+        mappings = []
+        for slug, path in (repo_roots or {}).items():
+            if not slug or not path or "=" in slug:
+                raise ValueError("repo_roots must map repository slugs to paths")
+            mappings.append(f"{slug}={_absolute(path)}")
+        return mappings
+
+    def _dispatch_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        if self.projects_db:
+            env["LAZYTOOLS_PROJECTS_STORE_DB"] = self.projects_db
+        for name in _STORE_ENV_VARS:
+            if env.get(name) and env[name] != ":memory:":
+                env[name] = _absolute(env[name])
+        return env
+
     def dispatch_status(self, project: str, last_n: int = 50) -> dict[str, Any]:
         """Read the project board, running jobs, tickets, owner and recent dispatcher events."""
         project = self._project(project)
@@ -81,6 +101,23 @@ class DispatchTools:
                 "owner": owner, "events": events, "log_path": str(self._log(project)),
                 "launch_mode": self.launch_mode}
 
+    def dispatch_doctor(self, project: str, repo_roots: dict[str, str] | None = None,
+                        land: bool = False) -> dict[str, Any]:
+        """Return the pre-dispatch findings without starting a dispatcher."""
+        project = self._project(project)
+        env = self._dispatch_env()
+        args = argparse.Namespace(
+            repo_root=self._repo_root_args(repo_roots),
+            land=land,
+            db=env.get("LAZYTOOLS_CODE_BRIDGE_DB"),
+            registry_db=env.get("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"),
+            knowledge_db=env.get("LAZYTOOLS_KNOWLEDGE_DB"),
+        )
+        with patch.dict(os.environ, env, clear=True):
+            findings = _doctor.check_project(project, args)
+        return {"ok": not any(finding.severity == "error" for finding in findings),
+                "findings": [finding.as_dict() for finding in findings]}
+
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
                        cwd: str | None = None) -> dict[str, Any]:
@@ -101,21 +138,14 @@ class DispatchTools:
         argv = [sys.executable, "-m", "lazytools.code_bridge", "dispatch", "--project", project, "--supervise", "--json"]
         if self.launch_mode is not None:
             argv.extend(["--launch-mode", self.launch_mode])
-        for slug, path in (repo_roots or {}).items():
-            if not slug or not path or "=" in slug:
-                raise ValueError("repo_roots must map repository slugs to paths")
-            argv.extend(["--repo-root", f"{slug}={_absolute(path)}"])
+        for mapping in self._repo_root_args(repo_roots):
+            argv.extend(["--repo-root", mapping])
         if worktree_root:
             argv.extend(["--worktree-root", _absolute(worktree_root)])
         if land:
             argv.append("--land")
-        env = dict(os.environ)
-        if self.projects_db:
-            env["LAZYTOOLS_PROJECTS_STORE_DB"] = self.projects_db
         # The child may run in another directory (cwd): pass every path as this server resolves it.
-        for name in _STORE_ENV_VARS:
-            if env.get(name) and env[name] != ":memory:":
-                env[name] = _absolute(env[name])
+        env = self._dispatch_env()
         log = self._log(project)
         offset = log.stat().st_size if log.exists() else 0
         pid = cli._spawn_detached(argv, log, env=env, cwd=resolved_cwd)
@@ -162,7 +192,7 @@ class DispatchTools:
     def as_tools(self) -> list[Any]:
         from lazybridge import Tool
 
-        methods: list[Any] = [self.dispatch_status]
+        methods: list[Any] = [self.dispatch_status, self.dispatch_doctor]
         if self.allow_write:
             methods.extend([self.dispatch_start, self.dispatch_stop])
         return [Tool.wrap(method, name=method.__name__) for method in methods]

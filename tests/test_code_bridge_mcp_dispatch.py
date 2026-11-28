@@ -51,6 +51,29 @@ def test_launch_mode_validation_and_provider(tmp_path: Path) -> None:
     assert tools.launch_mode == "legacy"
 
 
+@pytest.mark.parametrize("has_error, expected_ok", [(True, False), (False, True)])
+def test_doctor_returns_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_error: bool, expected_ok: bool,
+) -> None:
+    tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
+    finding = _mcp_dispatch._doctor.Finding(
+        "error", "example", "p/task", "example finding", "fix it",
+    )
+    calls = []
+
+    def check(project: str, args: argparse.Namespace) -> list[object]:
+        calls.append((project, args, os.environ["LAZYTOOLS_PROJECTS_STORE_DB"]))
+        return [finding] if has_error else []
+
+    monkeypatch.setattr(_mcp_dispatch._doctor, "check_project", check)
+    result = tools.dispatch_doctor("p", {"owner/repo": "checkout"}, land=True)
+    assert result == {"ok": expected_ok, "findings": [finding.as_dict()] if has_error else []}
+    assert calls[0][0] == "p"
+    assert calls[0][1].repo_root == [f"owner/repo={Path('checkout').resolve()}"]
+    assert calls[0][1].land is True
+    assert calls[0][2] == str(tmp_path / "projects.db")
+
+
 def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"),
                                         launch_mode="legacy")
@@ -65,7 +88,7 @@ def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest
 def test_write_gate_and_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
-    assert set(expand_tools([tools], read_only=True)) == {"dispatch_status"}
+    assert set(expand_tools([tools], read_only=True)) == {"dispatch_status", "dispatch_doctor"}
     assert not _scoped_tools(expand_tools([_mcp_dispatch.DispatchTools(allow_write=True)], read_only=False))
     with pytest.raises(PermissionError):
         tools.dispatch_start("p")
