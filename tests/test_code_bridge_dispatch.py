@@ -1987,6 +1987,38 @@ def test_unknown_outcome_after_preserving_work_requires_a_retry_commit(
         assert not source_git("branch", "--list", "dispatch/p/A")
 
 
+def test_two_unknown_outcomes_do_not_publish_the_preservation_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch, service, jobs, launched, events, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    service.rows["A"]["checks"] = []
+    dispatch.pass_once()
+    base = source_git("rev-parse", "dispatch-base", cwd=clone)
+    (clone / "work.txt").write_text("half done\n")
+    assert source_git("rev-parse", "HEAD", cwd=clone) == base
+    assert source_git("status", "--porcelain", cwd=clone) == "?? work.txt"
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    preserved = source_git("rev-parse", "dispatch-attempt/p/A/1")
+    assert preserved != base
+    assert source_git("show", f"{preserved}:work.txt") == "half done"
+    assert source_git("rev-parse", "dispatch-base", cwd=clone) == base
+    assert source_git("rev-parse", "HEAD", cwd=clone) == preserved
+    assert source_git("status", "--porcelain", cwd=clone) == ""
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].state == "blocked"
+    assert not any(event.startswith("published ") for event in events)
+    assert not source_git("branch", "--list", "dispatch/p/A")
+
+
 def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
