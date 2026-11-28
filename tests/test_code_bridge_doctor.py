@@ -148,6 +148,8 @@ def test_knowledge_store_checked_only_when_enabled(monkeypatch, tmp_path: Path) 
     assert "knowledge-store-missing" not in {f.code for f in _doctor.check_project("p", _args(tmp_path))}
     findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=str(knowledge)))
     assert any(f.code == "knowledge-store-missing" and f.severity == "error" for f in findings)
+    findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=""))
+    assert any(f.code == "knowledge-store-missing" for f in findings)
 
 
 def test_claude_routine_satisfies_cloud_environment(monkeypatch, tmp_path: Path) -> None:

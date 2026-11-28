@@ -219,7 +219,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
     bridge_path = Path(getattr(args, "db", None) or _store.default_db_path()).expanduser().resolve()
     stores = [(bridge_path, "bridge-store-missing", "bridge"),
               (registry_path, "registry-store-missing", "registry")]
-    if getattr(args, "knowledge_db", None):
+    if getattr(args, "knowledge_db", None) is not None:
         knowledge_path = Path(args.knowledge_db).expanduser().resolve()
         stores.append((knowledge_path, "knowledge-store-missing", "knowledge"))
     for path, code, label in stores:
