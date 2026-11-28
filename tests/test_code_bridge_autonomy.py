@@ -402,6 +402,57 @@ def test_windows_shell_wrapper_separators(tmp_path, separator):
             assert all(segment.cwd == str(tmp_path) for segment in segments)
 
 
+@pytest.mark.parametrize(("tail", "kind"), [
+    ('git commit -m "Apply review fixes"', "git_local"),
+    ("git push origin main", "push_default_branch"),
+])
+def test_powershell_exit_check_between_routine_segments(checks_channel, tail, kind):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -- src/mod.py tests/test_mod.py\n"
+        "IF ( $lastexitcode -NE 0 ) { EXIT $LastExitCode }\n"
+        f"{tail}'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    if isinstance(decision, CardApproval):
+        assert decision.action_class == kind
+    else:
+        assert decision[0].request.payload["ticket_class"] == kind
+
+
+@pytest.mark.parametrize("guard", [
+    "if ($LASTEXITCODE -ne 0) { Write-Error failed; exit $LASTEXITCODE }",
+    "if ($LASTEXITCODE -ne 0) { exit 1 }",
+])
+def test_powershell_exit_check_rejects_other_if_bodies(checks_channel, guard):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -- src/mod.py\n"
+        f"{guard}\n"
+        "git commit -m \"Apply review fixes\"'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    assert isinstance(decision, tuple)
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
+def test_powershell_exit_check_does_not_make_git_add_all_routine(checks_channel):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -A\n"
+        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+        "git commit -m \"Apply review fixes\"'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    assert isinstance(decision, tuple)
+
+
 def test_doubled_shell_paths_keep_unsafe_payloads_refused(tmp_path):
     ps = r'"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command'
     cmd = r'"C:\\Windows\\System32\\cmd.exe" /c'
