@@ -83,8 +83,28 @@ def test_doctor_passes_registry_and_roots_to_child(tmp_path: Path, monkeypatch: 
     assert tools.dispatch_doctor("p", {"owner/repo": "checkout"}, land=True) == {"ok": True, "findings": []}
     assert calls == [([sys.executable, "-m", "lazytools.code_bridge", "doctor", "--project", "p", "--json",
                        "--repo-root", f"owner/repo={tmp_path / 'checkout'}", "--land"],
-                      {"env": expected_env, "capture_output": True, "text": True, "encoding": "utf-8",
+                      {"env": expected_env, "cwd": None, "capture_output": True, "text": True, "encoding": "utf-8",
                        "errors": "replace", "stdin": subprocess.DEVNULL, "check": False})]
+
+
+def test_doctor_passes_cwd_and_worktree_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    tools = _mcp_dispatch.DispatchTools(projects_db="projects.db")
+    calls = []
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, '{"findings": []}', "")
+
+    monkeypatch.setattr(_mcp_dispatch.subprocess, "run", run)
+    assert tools.dispatch_doctor("p", cwd="checkout", worktree_root="worktrees")["ok"]
+    assert calls[0][0][-2:] == ["--worktree-root", str(tmp_path / "worktrees")]
+    assert calls[0][1]["cwd"] == checkout
+    assert _mcp_dispatch.cli.build_parser().parse_args(calls[0][0][3:]).worktree_root == str(tmp_path / "worktrees")
+    with pytest.raises(ValueError, match="cwd must be an existing directory"):
+        tools.dispatch_doctor("p", cwd="missing")
 
 
 def test_doctor_does_not_modify_server_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

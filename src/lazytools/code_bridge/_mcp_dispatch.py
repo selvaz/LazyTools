@@ -101,15 +101,21 @@ class DispatchTools:
                 "launch_mode": self.launch_mode}
 
     def dispatch_doctor(self, project: str, repo_roots: dict[str, str] | None = None,
-                        land: bool = False) -> dict[str, Any]:
-        """Return the pre-dispatch findings without starting a dispatcher."""
+                        land: bool = False, cwd: str | None = None,
+                        worktree_root: str | None = None) -> dict[str, Any]:
+        """Check dispatch prerequisites; cwd is the checkout for tasks without a repo."""
         project = self._project(project)
+        resolved_cwd = Path(cwd).resolve() if cwd is not None else None
+        if resolved_cwd is not None and not resolved_cwd.is_dir():
+            raise ValueError("cwd must be an existing directory")
         argv = [sys.executable, "-m", "lazytools.code_bridge", "doctor", "--project", project, "--json"]
         for mapping in self._repo_root_args(repo_roots):
             argv.extend(["--repo-root", mapping])
         if land:
             argv.append("--land")
-        proc = subprocess.run(argv, env=self._dispatch_env(), capture_output=True, text=True,
+        if worktree_root:
+            argv.extend(["--worktree-root", _absolute(worktree_root)])
+        proc = subprocess.run(argv, env=self._dispatch_env(), cwd=resolved_cwd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, check=False)
         if proc.returncode not in (0, 1):
             raise RuntimeError(f"doctor exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()}")
