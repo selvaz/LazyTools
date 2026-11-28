@@ -533,6 +533,8 @@ class ProjectTaskService:
             if (task.data.get("status") != "todo" or task.data.get("owner")
                     or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
                 raise TaskServiceError("conflict", "Task must be unclaimed and todo")
+            if "repo" in fields and fields["repo"] != task.data.get("repo") and task.data.get("dispatches"):
+                raise TaskServiceError("conflict", "Repository cannot change after a dispatch")
             previous = {key: task.data.get(key) for key in fields}
             task.data.update(fields)
             try:

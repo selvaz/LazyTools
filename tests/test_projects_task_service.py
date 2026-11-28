@@ -159,6 +159,34 @@ def test_edit_claimed_task_is_refused(queue):
     assert result["error"]["code"] == "conflict"
 
 
+@pytest.mark.parametrize("retry", ["prepare", "reconcile"])
+def test_edit_repository_after_dispatch_is_refused(queue, retry):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    receipt = claim(service, "a")
+    if retry == "prepare":
+        job = submit(service, receipt)
+        complete(service, receipt, evidence(service, receipt, job, state="blocked"), state="blocked")
+        service.prepare_attempt(OPERATOR, receipt["task_id"], revision(service, "a"), "Retry")
+    else:
+        service.clock.now += 61
+        service.reconcile_dispatch(OPERATOR, receipt["task_id"], receipt["attempt"], "absent")
+
+    old_revision = revision(service, "a")
+    result = projects.projects_edit_task(PROJECT, "a", old_revision, {
+        "repo": "org/other", "text": "Changed work",
+    }, "Change repository")
+    assert result["error"]["code"] == "conflict"
+    assert revision(service, "a") == old_revision
+    with Store(db=str(service.path)) as store:
+        entry = store.read(_board_key(PROJECT))["tasks"][0]
+    assert entry["repo"] == "org/repo" and entry["text"] == "Produce a"
+    assert projects.projects_edit_task(PROJECT, "a", old_revision, {
+        "repo": "org/repo", "text": "Changed work",
+    }, "Clarify work")["ok"]
+
+
 def test_edit_rejects_invalid_dependencies_and_fields(queue):
     projects, service = queue
     admit(projects, [task("a"), task("b", dependency_ids=["a"])])
