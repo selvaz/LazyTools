@@ -30,6 +30,7 @@ Requires LazyBridge >= 1.11.0.
 - Recovery from any dispatcher or job interruption within one short lease (#453, #441, #446); jobs waiting for approval are not cancelled as stale (#466); a failed dependency blocks its dependents and the run ends (#467).
 - A busy projects store is retryable, not a task failure (#444, #412); failure classification after native-session retries (#458).
 - Short PR titles and no local paths in PR bodies (#449, #457).
+- Doctor: tasks without `repo` (local) use the dispatcher's checkout, and engines are detected with the bridge's own resolver (#476).
 
 ### Also in this release
 - `lazytools-orchestration-mcp --allow-unsafe` sends each new approval ticket to the client as `notifications/message`, read from the same event source as `bridge_events`.
