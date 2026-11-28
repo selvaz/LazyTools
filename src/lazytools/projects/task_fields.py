@@ -101,8 +101,6 @@ def plan_fields(task: dict[str, Any]) -> dict[str, Any]:
             fields[name] = value.strip()
     if "task_id" in fields and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", fields["task_id"]):
         raise ValueError("task_id must contain only letters, digits, underscores, periods or hyphens")
-    if "repo" in fields and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", fields["repo"]):
-        raise ValueError("repo must use owner/name format")
     if "requested_profile" in fields and fields["requested_profile"] not in REQUESTED_PROFILES:
         raise ValueError(f"invalid requested_profile: {fields['requested_profile']!r}")
     for name, choices in (

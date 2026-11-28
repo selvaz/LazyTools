@@ -511,6 +511,8 @@ class ProjectTaskService:
             fields = plan_fields({k: v for k, v in changes.items() if k not in ("text", "touches")})
             if set(fields) != set(changes) - {"text", "touches"}:
                 raise ValueError("Edited fields cannot be null")
+            if "repo" in fields and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", fields["repo"]):
+                raise ValueError("repo must use owner/name format")
             if "text" in changes:
                 if not isinstance(changes["text"], str) or not changes["text"].strip():
                     raise ValueError("text must be a nonempty string")
