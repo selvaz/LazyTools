@@ -108,7 +108,10 @@ def _command_findings(task_id: str, task: dict[str, Any], root: Path) -> list[Fi
             pytest_at = 2
         if pytest_at is None:
             continue
-        options_with_value = {"-k", "-m", "--maxfail", "--tb", "--capture", "--basetemp", "-o", "--override-ini"}
+        options_with_value = {
+            "-p", "-k", "-m", "-c", "--rootdir", "--deselect", "--maxfail", "--tb",
+            "--capture", "--basetemp", "-o", "--override-ini",
+        }
         skip_value = False
         for raw in words[pytest_at + 1:]:
             if skip_value:
