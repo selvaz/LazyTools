@@ -1116,8 +1116,12 @@ class Dispatcher:
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
         unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
+        previous = AttemptContinuation.model_validate(continuation or {})
+        # The retry starts at the preserved tip. The task's original base still governs settlement.
+        recovery_base = previous.preserved_commit if previous.preserved_branch else "refs/tags/dispatch-base"
         accepted = (job.get("status") == "done" or (
-            unknown_outcome and cwd is not None and _dispatch_workspace._has_new_commit(cwd, require_evidence=True)
+            unknown_outcome and cwd is not None and recovery_base is not None
+            and _dispatch_workspace._has_new_commit(cwd, base=recovery_base, require_evidence=True)
         )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
@@ -1170,7 +1174,6 @@ class Dispatcher:
             failure_reason = job_error if STALE_HEARTBEAT in job_error else "claim lease expired"
         else:
             failure_reason = job_error
-        previous = AttemptContinuation.model_validate(continuation or {})
         # Publish only after the lease and evidence checks; a failed publish fails the task.
         published: str | None = None
         if accepted and cwd is not None:

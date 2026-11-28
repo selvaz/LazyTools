@@ -1958,6 +1958,35 @@ def test_repeated_unknown_outcomes_fail_at_retry_limit(tmp_path: Path, monkeypat
     assert len(launched) == 2
 
 
+@pytest.mark.parametrize("commits_on_retry", [False, True])
+def test_unknown_outcome_after_preserving_work_requires_a_retry_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commits_on_retry: bool,
+) -> None:
+    dispatch, service, jobs, launched, _, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("half done\n")
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    dispatch.pass_once()
+    assert len(launched) == 2
+    assert source_git("show", "dispatch-attempt/p/A/1:work.txt") == "half done"
+
+    if commits_on_retry:
+        (clone / "work.txt").write_text("done\n")
+        subprocess.run(["git", "-C", str(clone), "commit", "-am", "finish task"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    if commits_on_retry:
+        assert service.rows["A"]["status"] == "done"
+        assert source_git("show", "dispatch/p/A:work.txt") == "done"
+    else:
+        assert service.rows["A"]["status"] == "failed"
+        assert service.evidence[-1].failure_class == "infra"
+        assert not source_git("branch", "--list", "dispatch/p/A")
+
+
 def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
