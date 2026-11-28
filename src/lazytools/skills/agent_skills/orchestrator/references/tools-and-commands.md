@@ -50,9 +50,9 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 - `projects_close_task`: every contract `required_check` covered by its exact command; worker, `review_by` and `reviewer` all different; a required review given as `"REVIEW NOT PERFORMED (reason)"` is recorded, leaves the task open and flags it for the owner. Already-done = no-op.
 - `projects_complete_todo`: refused on a task with a contract (use `projects_close_task`).
 - `projects_mark_landed`: task `failed` or `todo` and unclaimed, has `repo`, full 40-hex merge commit, PR merged into the default branch at that commit (checked with `gh`: needs network and `gh` auth; error `unavailable` otherwise).
-- Unknown task keys are dropped without a finding; read the result back with `dispatch --dry-run` / `doctor` (CLI), since no MCP read returns the stored fields (Gap G6).
-- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) starts at `"0"` and is returned by each edit.
-- `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`. Revision `"0"` for a never-edited task.
+- Unknown task keys are dropped without a finding; read the stored result back with `projects_get_task`.
+- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; read a task's own revision for `projects_edit_task` with `projects_get_task`.
+- `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`. Always supply the revision returned by `projects_get_task` because retries can change it before any edit.
 
 ## Dispatcher behaviour you must know
 
