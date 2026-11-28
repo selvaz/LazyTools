@@ -72,6 +72,12 @@ class FakeCloudLauncher:
     def cloud_job(self, job_ref: str) -> dict[str, Any] | None:
         return self.jobs.get(job_ref)
 
+    def latest_cloud_job(self, task_id: str) -> dict[str, Any] | None:
+        candidates = [job for job in self.jobs.values()
+                      if job.get("task_id") == task_id and job.get("cloud_handle")
+                      and job.get("status") not in ("failed", "interrupted")]
+        return candidates[-1] if candidates else None
+
     def cloud_checkout(self, task_id: str, job: dict[str, Any]) -> Path:
         assert job["pushed_sha"] == self.sha
         return self.checkout
@@ -196,6 +202,27 @@ def test_restart_while_a_cloud_job_runs_settles_on_the_next_pass(
     restarted.pass_once()
     assert board_task(service)["status"] == "done"
     assert len(launcher.launches) == 1
+
+
+def test_retry_adopts_and_collects_a_finished_provider_job(
+    service: ProjectTaskService, landed: tuple[Path, str],
+) -> None:
+    admit(service, None)
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    launcher.jobs["existing"] = {
+        "job_id": "existing", "task_id": f"{PROJECT}/A", "where": "cloud",
+        "status": "done", "cloud_handle": "provider-task", "land": True,
+        "landed_at": 1.0, "pr_url": "https://github.com/org/repo/pull/7",
+        "pushed_sha": landed[1], "landed_branch": "cloud/existing",
+    }
+
+    restarted = dispatcher(service, launcher, events)
+    restarted.pass_once()
+    restarted.pass_once()
+
+    assert launcher.launches == []
+    assert board_task(service)["status"] == "done"
+    assert f"reconciled {PROJECT}/A adopted existing cloud task" in events
 
 
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(

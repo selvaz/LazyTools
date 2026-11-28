@@ -1000,6 +1000,13 @@ class Dispatcher:
                 self._event("deferred", task_id, str(release_exc))
                 return True
             return False
+        latest_cloud_job = getattr(self.launcher, "latest_cloud_job", None)
+        existing = latest_cloud_job(task_id) if latest_cloud_job is not None else None
+        if existing is not None:
+            job_ref = str(existing["job_id"])
+            self.service.record_submit(self.principal, task_id, token, job_ref)
+            self._event("reconciled", task_id, "adopted existing cloud task", job_id=job_ref)
+            return True
         try:
             job_ref = self.launcher.launch_cloud(  # type: ignore[attr-defined]
                 self._with_lessons({**summary, **task.data}), claim, job_id)

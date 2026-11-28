@@ -119,8 +119,6 @@ TERMINAL_STATUSES = ("done", "partial", "failed", "interrupted")
 #: so only lowercase hex (8-32 digits, what ``uuid4().hex`` produces) or a
 #: canonical UUID is accepted -- never anything that could be a path.
 JOB_ID_RE = re.compile(r"[0-9a-f]{8,32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-#: Stop retrying an identical/unrecoverable polling failure indefinitely.
-MAX_CONSECUTIVE_POLL_ERRORS = 5
 #: ``wait`` on a cloud job never runs unbounded: without ``--timeout`` it
 #: gives up after this many seconds (exit 3).
 DEFAULT_CLOUD_WAIT_TIMEOUT = 2 * 3600.0
@@ -1090,10 +1088,6 @@ def refresh(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
     if poll_error is not None:
         errors = int(job.get("poll_errors_in_a_row") or 0) + 1
         updates = {"last_poll_error": poll_error, "last_polled_at": time.time(), "poll_errors_in_a_row": errors}
-        if errors >= MAX_CONSECUTIVE_POLL_ERRORS and _is_transient_transport_error(poll_error):
-            _write_unless_terminal(store, registry, job_id, updates, status="failed",
-                                   error=f"cloud status failed after {errors} attempts: {poll_error}")
-            return _merged(store, registry, job_id)
         _write_unless_terminal(store, registry, job_id, updates, status=str(job.get("status") or "running"))
         return _merged(store, registry, job_id)
     updates = {
@@ -1130,8 +1124,9 @@ def resync(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
                  if job_status is not None else prov.status(str(job["cloud_handle"])))
     except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
         meta = {**(_store.read_meta(store, job_id) or {}), "last_poll_error": redact(str(exc)),
-                "last_polled_at": time.time()}
-        _write(store, registry, job_id, meta, status="failed", error=job.get("error"))
+                "last_polled_at": time.time(),
+                "poll_errors_in_a_row": int(job.get("poll_errors_in_a_row") or 0) + 1}
+        _write(store, registry, job_id, meta, status="running", error=None)
         return _merged(store, registry, job_id)
     new_status = state.status
     if new_status not in ("done", "failed", "interrupted"):
@@ -1925,7 +1920,6 @@ __all__ = [
     "ACTIVE_STATUSES",
     "DEFAULT_CLOUD_WAIT_TIMEOUT",
     "JOB_ID_RE",
-    "MAX_CONSECUTIVE_POLL_ERRORS",
     "CLOUD_PREAMBLE",
     "DEFAULT_CLOUD_CONCURRENCY",
     "PROVIDERS",

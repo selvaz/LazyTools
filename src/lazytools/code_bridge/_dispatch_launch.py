@@ -449,6 +449,29 @@ class BridgeLauncher:
             job = {**job, "land_failure": row["detail"]}
         return job
 
+    def latest_cloud_job(self, task_id: str) -> dict[str, Any] | None:
+        """Return the newest reusable provider job for a board task.
+
+        A local ``failed`` state is reusable when it came from legacy polling
+        logic; only provider-confirmed terminal failures exclude a handle.
+        """
+        with _store.build_store(Path(self.db) if self.db else None) as store:
+            registry = _store.build_job_registry(store)
+            jobs = [
+                job for job in _jobs.list_jobs(store, all_jobs=True)
+                if job.get("where") == _cloud.WHERE_CLOUD
+                and job.get("task_id") == task_id
+                and job.get("cloud_handle")
+                and not (
+                    job.get("status") in ("failed", "interrupted")
+                    and not job.get("last_poll_error")
+                )
+            ]
+            latest = max(jobs, key=lambda job: float(job.get("created_at") or 0), default=None)
+            if latest is not None and latest.get("status") == "failed":
+                latest = _cloud.resync(store, registry, latest)
+            return latest
+
     def reconcile_cloud_submission(self, job: dict[str, Any], task_id: str, attempt: int) -> dict[str, Any]:
         with _store.build_store(Path(self.db) if self.db else None) as store:
             label = _cloud.dispatch_label(task_id, attempt, str(job["job_id"]))
