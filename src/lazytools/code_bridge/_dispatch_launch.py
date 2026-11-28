@@ -21,7 +21,10 @@ CLOUD_POLL_SECONDS = 30.0  # minimum spacing of provider status polls for one cl
 CLOUD_CLAIM_ENV = "LAZYTOOLS_CODE_BRIDGE_CLOUD_CLAIM"
 # A retry that could not load the failed attempt's conversation: start a fresh one instead.
 RESUME_FAILURES = ("use a new session alias", "Local launch binding changed", "Governed Claude resume requires",
-                   "No conversation found", "thread not found", "no rollout found")
+                   "No conversation found", "thread not found", "no rollout found",
+                   "thread-store internal error", "failed to read session metadata")
+UNCERTAIN_SESSION_FAILURES = ("app server exited", "engine exited", "engine aborted", "unknown outcome",
+                              "thread-store internal error", "failed to read session metadata")
 RESUME_PROMPT = ("Your previous turn on this task was interrupted by the system (an engine or dispatcher "
                  "failure, not a review). Your work so far is kept in this checkout. Continue the task from "
                  "where you stopped: check `git status` and `git log`, finish the work, run the tests and commit.")
@@ -32,6 +35,12 @@ def _resumes(continuation: dict[str, Any] | None, engine_family: Any) -> bool:
     if not continuation or continuation.get("fresh") or not continuation.get("native_id") or not engine_family:
         return False
     return continuation.get("engine") == ("claude" if engine_family == "claude_code" else engine_family)
+
+
+def uncertain_session_failure(reason: str) -> bool:
+    """Whether an infra failure leaves an engine conversation unsafe to resume."""
+    folded = reason.casefold()
+    return any(marker in folded for marker in UNCERTAIN_SESSION_FAILURES)
 
 
 def resumable(job: dict[str, Any], launch_mode: str | None) -> bool:

@@ -325,10 +325,12 @@ class Dispatcher:
             changed = list(resume.get("preserved_files") or [])
             files = ", ".join(changed[:50]) + (" ..." if len(changed) > 50 else "")
             message = " ".join(str(resume.get("preserved_message") or "").split())[:500]
+            failure = " ".join(str(resume.get("previous_failure") or "").split())[:1000]
+            failure_context = f" The engine failure was: {failure}." if failure else ""
             task = {**task, "text": (
                 "A previous attempt at this task was interrupted by the system. Its work is kept in this "
                 f"checkout (also on branch {branch}). Files it changed: {files or 'none'}. Its last "
-                f"commit message: {message}.{warning} Review that work, keep what is "
+                f"commit message: {message}.{failure_context}{warning} Review that work, keep what is "
                 "right and finish the task below.\n\n" + str(task["text"]))}
         return task
 
@@ -1202,12 +1204,23 @@ class Dispatcher:
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
+            unsafe_session = cls == "infra" and _dispatch_launch.uncertain_session_failure(failure_reason)
             resume_failed = (cls == "infra" and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
             if cls == "budget":
                 followup = self._budget_retry(task, job, failure_reason)
             elif resume_failed:
-                followup = previous.model_copy(update={"native_id": None, "fresh": True})
+                followup = previous.model_copy(update={
+                    "native_id": None, "fresh": True, "previous_failure": failure_reason,
+                })
+            elif unsafe_session:
+                # A crash consumes the ordinary infra retry. If that retry was a resume and
+                # its session store failed, replace it once without charging another retry.
+                followup = previous if resumed else self._infra_retry(task)
+                if followup:
+                    followup = followup.model_copy(update={
+                        "native_id": None, "fresh": True, "previous_failure": failure_reason,
+                    })
             elif cls == "infra" and not (publish_error or check_failure or needs_evidence or expired or workspace_error):
                 followup = self._infra_retry(task)
             elif cls == "check" and cwd is not None and not expired:
@@ -1224,13 +1237,14 @@ class Dispatcher:
         if followup and not resume_failed:
             engine = job.get("engine") or _routing.bridge_engine(receipt["engine_family"])
             native_id = _jobs._native_id(job)
-            if (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
+            if unsafe_session or (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
                 _dispatch_launch.resumable({**job, "engine": engine}, getattr(self.launcher, "launch_mode", None))
             ):
                 native_id = None
             followup = followup.model_copy(update={
                 "session": job.get("session_name"), "native_id": native_id, "engine": engine,
                 "fresh": not bool(native_id),
+                "previous_failure": failure_reason if unsafe_session else followup.previous_failure,
                 "wait_for_budget": cls == "budget",
                 "not_before": followup.not_before if cls == "budget" else None,
                 **({

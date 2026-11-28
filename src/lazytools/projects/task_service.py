@@ -104,6 +104,7 @@ class AttemptContinuation(BaseModel):
     native_id: Nonempty | None = None  # its engine conversation; None starts a fresh one
     engine: Nonempty | None = None
     fresh: bool = False
+    previous_failure: str = ""  # infra context included in a fresh retry's brief
     check_failures: tuple[str, ...] = ()  # one diagnostic per verification retry already prepared
     escalation_tier: Nonempty | None = None
     infra_retries: int = 0
