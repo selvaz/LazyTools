@@ -2245,6 +2245,8 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p = sub.add_parser("doctor", help="Check everything a project's tasks need before dispatching.")
     doctor_p.add_argument("--project", required=True, help="Projects board identifier.")
     doctor_p.add_argument("--repo-root", action="append", default=[], metavar="SLUG=PATH")
+    doctor_p.add_argument("--worktree-root", default=None, metavar="PATH",
+                          help="Dispatch worktree root (currently no doctor checks use it).")
     doctor_p.add_argument("--land", action="store_true", help="Also require authenticated GitHub CLI landing.")
     doctor_p.add_argument("--json", action="store_true")
     _add_registry_option(doctor_p)
