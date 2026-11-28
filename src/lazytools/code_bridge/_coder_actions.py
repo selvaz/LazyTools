@@ -48,12 +48,12 @@ COMMANDS = tuple(dict.fromkeys((
 )))
 
 _POWERSHELL = re.compile(
-    r'(?:"C:/Windows/System32/WindowsPowerShell/v1\.0/powershell\.exe"'
-    r'|C:/Windows/System32/WindowsPowerShell/v1\.0/powershell\.exe'
-    r'|"C:/Program Files/PowerShell/7/pwsh\.exe"|powershell(?:\.exe)?|pwsh(?:\.exe)?)'
+    r'(?:"C:/+Windows/+System32/+WindowsPowerShell/+v1\.0/+powershell\.exe"'
+    r'|C:/+Windows/+System32/+WindowsPowerShell/+v1\.0/+powershell\.exe'
+    r'|"C:/+Program Files/+PowerShell/+7/+pwsh\.exe"|powershell(?:\.exe)?|pwsh(?:\.exe)?)'
     r'(?:(?: +-(?:NoProfile|NonInteractive|NoLogo)))* +-(?:Command|c) +(.+)', re.IGNORECASE,
 )
-_CMD = re.compile(r'(?:(?:C:/Windows/System32/)?cmd\.exe|"C:/Windows/System32/cmd\.exe") +/c +(.+)', re.IGNORECASE)
+_CMD = re.compile(r'(?:(?:C:/+Windows/+System32/+)?cmd\.exe|"C:/+Windows/+System32/+cmd\.exe") +/c +(.+)', re.IGNORECASE)
 _SHELL_PAYLOAD = re.compile(r"""(?:'([^']+)'|"([^"]+)")""")
 _SHELL_BINARIES = {"powershell", "pwsh", "cmd", "sh", "bash", "dash", "zsh", "ksh", "fish"}
 _SHELL_META = re.compile(r'[;&|<>()`$%!^*?\[\]{}"\x00-\x1f\x7f]')
