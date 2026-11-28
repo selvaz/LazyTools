@@ -1214,9 +1214,8 @@ class Dispatcher:
                     "native_id": None, "fresh": True, "previous_failure": failure_reason,
                 })
             elif unsafe_session:
-                # A crash consumes the ordinary infra retry. If that retry was a resume and
-                # its session store failed, replace it once without charging another retry.
-                followup = previous if resumed else self._infra_retry(task)
+                # A crash consumes the ordinary infra retry and requires a fresh session.
+                followup = self._infra_retry(task)
                 if followup:
                     followup = followup.model_copy(update={
                         "native_id": None, "fresh": True, "previous_failure": failure_reason,

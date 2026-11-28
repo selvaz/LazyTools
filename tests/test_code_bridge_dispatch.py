@@ -1900,6 +1900,33 @@ def test_session_metadata_failure_on_resume_retries_once_with_a_fresh_session(
     assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
 
 
+@pytest.mark.parametrize("max_retries", [1, 2])
+def test_resumed_crash_consumes_infra_retry_and_starts_fresh_if_budget_remains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_retries: int,
+) -> None:
+    from lazybridge.engines.sessions import default_session_registry
+
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.max_retries = max_retries
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error="connection reset", cwd=str(clone),
+                         session_name="dispatch-attempt-1", native_id="thread-1", engine="codex")
+    dispatch.pass_once()
+    assert _flag(launched[1], "--session") == "dispatch-attempt-1"
+    assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
+
+    jobs["job-A"].update(status="failed", error="Codex App Server exited before completing the request")
+    dispatch.pass_once()
+    if max_retries == 1:
+        assert len(launched) == 2
+        assert service.rows["A"]["status"] == "failed"
+    else:
+        assert len(launched) == 3
+        assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 2
+        assert _flag(launched[2], "--session") == "dispatch-attempt-3"
+        assert default_session_registry().resolve("codex", clone, "dispatch-attempt-3") is None
+
+
 def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
