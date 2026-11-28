@@ -84,7 +84,8 @@ def _add_registry_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--registry-db",
         type=Path,
-        help="Approval registry path (default: sibling <db stem>.registry.sqlite for a non-default --db, "
+        help="Approval registry path (default: $LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB, then sibling "
+        "<db stem>.registry.sqlite for a non-default --db, "
         "otherwise the shared projects registry).",
     )
 

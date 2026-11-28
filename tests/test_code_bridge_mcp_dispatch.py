@@ -169,3 +169,28 @@ def test_supervise_restarts_once(monkeypatch: pytest.MonkeyPatch) -> None:
                               parallel=None, once=False, supervise=True)
     assert _dispatch._dispatch_main(args) == 0
     assert calls[0] == "run" and calls[1][0] == "restart" and calls[2:] == [5.0, "run"]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_dispatch_knowledge_store_env_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    env_path = tmp_path / "env.sqlite"
+    explicit_path = tmp_path / "explicit.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_KNOWLEDGE_DB", str(env_path))
+    stores = []
+    class Store:
+        def close(self) -> None:
+            pass
+    monkeypatch.setattr(_dispatch._store, "build_store", lambda path: stores.append(path) or Store())
+    class FakeDispatcher:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            assert isinstance(kwargs["knowledge_store"], Store)
+        def run(self, **kwargs: object) -> int:
+            return 0
+    monkeypatch.setattr(_dispatch, "Dispatcher", FakeDispatcher)
+    monkeypatch.setattr(_dispatch, "_routers", lambda *a: (None, None))
+    monkeypatch.setattr(_dispatch._concurrency, "load_config", lambda: SimpleNamespace(limits={}))
+    args = argparse.Namespace(project="p", dry_run=False, repo_root=[], worktree_root=None, db=None,
+                              parallel=None, once=False, supervise=False,
+                              knowledge_db=explicit_path if explicit else None)
+    assert _dispatch._dispatch_main(args) == 0
+    assert stores == [explicit_path if explicit else env_path]

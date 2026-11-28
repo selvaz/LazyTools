@@ -341,7 +341,8 @@ class BridgeLauncher:
         job_id = str(job["job_id"])
         with _store.build_store(Path(self.db) if self.db else None) as store:
             if ticket_ids := job.get("registry_ticket_ids"):
-                path = Path(self.registry_db).expanduser() if self.registry_db else None
+                path = _registry.isolated_path(Path(self.db) if self.db else None,
+                                               Path(self.registry_db) if self.registry_db else None)
                 registry = _registry.Registry.for_job(store, job_id, path)
                 tickets = [registry.inspect(ticket_id) for ticket_id in ticket_ids]
             else:

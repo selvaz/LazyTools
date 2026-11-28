@@ -227,6 +227,19 @@ def _load_data_source(config_path: str | None) -> dict[str, object] | None:
     return data
 
 
+def _export_store_config(data_source: dict[str, object] | None) -> None:
+    from lazytools.code_bridge import _mcp_knowledge, _registry, _store
+
+    for key, env_var in (("code_bridge_db", _store.DB_ENV_VAR),
+                         ("code_bridge_registry_db", _registry.DB_ENV_VAR),
+                         ("knowledge_db", _mcp_knowledge.DB_ENV_VAR)):
+        if data_source is not None and key in data_source:
+            value = data_source[key]
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{key} must be a nonempty path string")
+            os.environ[env_var] = value
+
+
 def _launch(spec: _ServerSpec, argv: list[str] | None = None) -> None:
     parser = _build_parser(spec)
     args = parser.parse_args(argv)
@@ -249,6 +262,7 @@ def _launch(spec: _ServerSpec, argv: list[str] | None = None) -> None:
         ids = ids or list(spec.providers)
 
     data_source = _load_data_source(args.config)
+    _export_store_config(data_source)
     if args.http and (data_source or {}).get("projects_task_principal") is not None:
         raise SystemExit("projects_task_principal requires a dedicated stdio host for one authenticated principal")
     if not args.list_tools:

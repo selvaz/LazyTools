@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -32,6 +33,7 @@ from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_store import transaction
 
 _SOURCE = "code-bridge"
+DB_ENV_VAR = "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"
 _CARD_AUDIT = "code-bridge:card-request:"
 _request: ContextVar[ApprovalRequest] = ContextVar("bridge_approval_request")
 
@@ -40,6 +42,8 @@ def isolated_path(db_path: Path | None, registry_db: Path | None) -> Path | None
     """Resolve a registry override or derive a sibling for an explicit custom job store."""
     if registry_db is not None:
         return registry_db.expanduser().resolve()
+    if override := os.environ.get(DB_ENV_VAR):
+        return Path(override).expanduser().resolve()
     if db_path is not None:
         path = db_path.expanduser().resolve()
         if path != _store.default_db_path().resolve():
@@ -48,6 +52,8 @@ def isolated_path(db_path: Path | None, registry_db: Path | None) -> Path | None
 
 
 def _registry_path(projects_db: str | None = None) -> Path | None:
+    if override := os.environ.get(DB_ENV_VAR):
+        return Path(override).expanduser().resolve()
     configured = _resolve_store_db(projects_db)
     if configured == ":memory:":
         return None
