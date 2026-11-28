@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from lazytools.code_bridge import _cloud, _dispatch, _doctor
 from lazytools.code_bridge._dispatch import Task
@@ -36,6 +39,24 @@ def test_detached_root_is_an_error(tmp_path: Path) -> None:
 def test_missing_pytest_path_is_an_error(tmp_path: Path) -> None:
     findings = _doctor._command_findings("p/t", {"checks": ["python -m pytest tests/no.py"]}, tmp_path)
     assert "check-path-missing" in {item.code for item in findings}
+
+
+@pytest.mark.parametrize(("option", "value"), [
+    ("-p", "no:cacheprovider"), ("-k", "not slow"), ("-m", "unit"), ("-c", "pytest.ini"),
+    ("--rootdir", "project"), ("-o", "addopts=-q"), ("--deselect", "tests/old.py::test_old"),
+])
+def test_pytest_option_values_are_not_paths(tmp_path: Path, option: str, value: str) -> None:
+    command = shlex.join(["python", "-m", "pytest", "-q", option, value, "tests/x.py"])
+    findings = _doctor._command_findings("p/t", {"checks": [command]}, tmp_path)
+    assert [finding.message.rsplit(": ", 1)[-1] for finding in findings
+            if finding.code == "check-path-missing"] == ["tests/x.py"]
+
+
+def test_pytest_long_option_equals_value_is_not_a_path(tmp_path: Path) -> None:
+    command = "python -m pytest --rootdir=project tests/x.py"
+    findings = _doctor._command_findings("p/t", {"checks": [command]}, tmp_path)
+    assert [finding.message.rsplit(": ", 1)[-1] for finding in findings
+            if finding.code == "check-path-missing"] == ["tests/x.py"]
 
 
 def test_pytest_path_named_in_task_text_is_allowed(tmp_path: Path) -> None:
