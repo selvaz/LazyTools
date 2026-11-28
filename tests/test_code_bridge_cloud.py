@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import textwrap
+import time
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -38,13 +39,13 @@ FAKE_CODEX = textwrap.dedent(
     if args[:1] != ["cloud"]:
         sys.exit(64)
     verb = args[1]
+    if verb != "apply" and os.environ.get("FAKE_CODEX_ERROR_LOG"):
+        Path("error.log").write_text("account_id=acct-secret\\n", encoding="utf-8")
     if verb == "exec":
         parser = argparse.ArgumentParser(allow_abbrev=False)
         for option in ("-c", "--config", "--env", "--attempts", "--enable", "--disable", "--branch"):
             parser.add_argument(option)
         parser.parse_args(args[2:])
-        if os.environ.get("FAKE_CODEX_ERROR_LOG"):
-            Path("error.log").write_text("account_id=acct-secret\\n", encoding="utf-8")
     if verb == "apply" and os.environ.get("FAKE_CODEX_PARTIAL"):
         Path("half_applied.txt").write_text("partial\\n", encoding="utf-8")
         print("apply failed midway", file=sys.stderr)
@@ -713,6 +714,23 @@ def test_fake_exec_rejects_unknown_options(cloud):
         _cloud.CodexCloud()._run("exec", "--repo", "acme/widgets", cwd=cloud.repo, input="test")
 
 
+def test_cloud_reads_use_bridge_cwd_even_from_repo(cloud, monkeypatch):
+    monkeypatch.chdir(cloud.repo)
+    monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
+    provider = _cloud.CodexCloud()
+
+    assert _cloud_stop.codex_running() == []
+    provider.status(TASK_URL)
+    provider.diff(TASK_URL)
+
+    assert [call["argv"][1] for call in cloud.calls()] == ["list", "status", "diff"]
+    cli_dir = provider._cli_dir()
+    assert {Path(call["cwd"]).resolve() for call in cloud.calls()} == {cli_dir.resolve()}
+    assert not (cloud.repo / "error.log").exists()
+    assert not (cli_dir / "error.log").exists()
+    assert len(list(cli_dir.glob("*-error-*.log"))) == 3
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_exec_moves_codex_error_log_out_of_repo(cloud, monkeypatch, fail):
     monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
@@ -729,6 +747,105 @@ def test_exec_moves_codex_error_log_out_of_repo(cloud, monkeypatch, fail):
     assert len(list(provider._cli_dir().glob("exec-error-*.log"))) == 1
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_exec_leaves_an_unchanged_error_log_alone(cloud, tracked):
+    log = cloud.repo / "error.log"
+    log.write_text("user log\n", encoding="utf-8")
+    if tracked:
+        _git(cloud.repo, "add", "-f", "error.log")
+        _git(cloud.repo, "commit", "-qm", "Add a user log")
+    mtime = log.stat().st_mtime_ns
+    provider = _cloud.CodexCloud()
+
+    provider.submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+
+    assert log.read_text(encoding="utf-8") == "user log\n"
+    assert log.stat().st_mtime_ns == mtime
+    assert not list(provider._cli_dir().glob("exec-error-*.log"))
+
+
+def test_exec_moves_a_changed_error_log(cloud, monkeypatch):
+    log = cloud.repo / "error.log"
+    log.write_text("old log\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
+    provider = _cloud.CodexCloud()
+
+    provider.submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+
+    assert not log.exists()
+    assert len(list(provider._cli_dir().glob("exec-error-*.log"))) == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("locked", [False, True])
+def test_exec_preserves_outcome_when_log_cleanup_fails(cloud, monkeypatch, capsys, fail, locked):
+    monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
+    if fail:
+        monkeypatch.setenv("FAKE_CODEX_FAIL", "exec")
+    log = cloud.repo / "error.log"
+    unlink = Path.unlink
+
+    def fail_replace(self, target):
+        assert self == log
+        raise PermissionError("replace failed")
+
+    def maybe_unlink(self, *args, **kwargs):
+        if self == log and locked:
+            raise PermissionError("unlink failed")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(Path, "unlink", maybe_unlink)
+    provider = _cloud.CodexCloud()
+    params = {"repo_dir": cloud.repo, "env_id": "env_widgets", "branch": "main", "prompt": "test"}
+    if fail:
+        with pytest.raises(_cloud.CloudError, match="exited 1: boom: exec"):
+            provider.submit(**params)
+    else:
+        assert provider.submit(**params).handle == TASK_URL
+
+    assert log.exists() == locked
+    captured = capsys.readouterr()
+    assert "acct-secret" not in captured.out + captured.err
+
+
+def test_cloud_cli_directory_failure_is_a_cloud_error(cloud):
+    results = _concurrency.config_path().parent / "results"
+    results.write_text("blocks directory creation", encoding="utf-8")
+
+    with pytest.raises(_cloud.CloudError, match="could not create the Codex Cloud CLI directory"):
+        _cloud.CodexCloud().submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+
+    assert cloud.calls() == []
+
+
+def test_timed_out_exec_moves_log_and_prunes_old_logs(cloud, monkeypatch):
+    provider = _cloud.CodexCloud()
+    cli_dir = provider._cli_dir()
+    old = cli_dir / "diff-error-123-1.log"
+    recent = cli_dir / "status-error-123-2.log"
+    unrelated = cli_dir / "unrelated-error-report.log"
+    for path in (old, recent, unrelated):
+        path.touch()
+    stale = time.time() - 8 * 24 * 60 * 60
+    for path in (old, unrelated):
+        os.utime(path, (stale, stale))
+
+    def time_out(argv, *, cwd, timeout, **_kwargs):
+        (Path(cwd) / "error.log").write_text("account_id=acct-secret\n", encoding="utf-8")
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(_cloud.subprocess, "run", time_out)
+    with pytest.raises(_cloud.CloudError, match="codex cloud exec timed out"):
+        provider.submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+
+    assert not (cloud.repo / "error.log").exists()
+    assert len(list(cli_dir.glob("exec-error-*.log"))) == 1
+    assert not old.exists()
+    assert recent.exists()
+    assert unrelated.exists()
+
+
 def test_apply_moves_codex_error_log_out_of_worktree(cloud, monkeypatch, capsys):
     job_id = _submit(cloud, capsys)
     cloud.set_status("status: ready\nok\n")
@@ -741,6 +858,20 @@ def test_apply_moves_codex_error_log_out_of_worktree(cloud, monkeypatch, capsys)
     assert not (cloud.repo / "error.log").exists()
     moved = list((_concurrency.config_path().parent / "results" / "codex-cloud").glob("apply-error-*.log"))
     assert len(moved) == 1
+
+
+def test_apply_keeps_a_tracked_error_log_in_the_worktree(cloud, capsys):
+    (cloud.repo / "error.log").write_text("user log\n", encoding="utf-8")
+    _git(cloud.repo, "add", "-f", "error.log")
+    _git(cloud.repo, "commit", "-qm", "Add a user log")
+    _git(cloud.repo, "push", "-q", "origin", "main")
+    job_id = _submit(cloud, capsys)
+    cloud.set_status("status: ready\nok\n")
+
+    assert cli.main(["apply", job_id, "--db", str(cloud.db), "--json"]) == 0
+
+    outcome = json.loads(capsys.readouterr().out)
+    assert (Path(outcome["worktree"]) / "error.log").read_text(encoding="utf-8") == "user log\n"
 
 
 def test_apply_refuses_local_jobs(cloud, capsys):
