@@ -265,6 +265,23 @@ def test_auto_claim_requires_green_release_check(monkeypatch, tmp_path: Path) ->
     assert any(f.code == "governed-launch-unavailable" for f in findings)
 
 
+def test_review_task_checks_read_policy_release(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"],
+                                      "review_of": "p/writer"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    profiles = []
+    def compile_policy(_engine, policy, _report):
+        profiles.append(policy.profile)
+        eligible = policy.profile == "read"
+        return {"eligible": eligible, "ineligibility_reasons": ["No matching release check"]}, (
+            "read-receipt" if eligible else None
+        )
+    monkeypatch.setattr(_doctor._launch, "_compile", compile_policy)
+    findings = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert profiles == ["read"]
+    assert not any(f.code == "governed-launch-unavailable" for f in findings)
+
+
 def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)

@@ -208,7 +208,8 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 network = "on" if data.get("requested_network") else "off"
                 for engine in engines:
                     try:
-                        _launch.resolve_launch(_engine_name(str(engine)), root, profile, network, launch_mode)
+                        _launch.resolve_launch(_engine_name(str(engine)), root, profile, network, launch_mode,
+                                               review=bool(data.get("review_of")))
                     except PolicyError as exc:
                         if "Governed local launch refused" in str(exc):
                             findings.append(_finding(
