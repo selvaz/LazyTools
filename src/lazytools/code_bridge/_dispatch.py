@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -215,6 +216,7 @@ class Dispatcher:
             raise ValueError("max_retries must be nonnegative")
         self.service, self.principal, self.launcher = service, principal, launcher
         self.project_id, self.parallel, self.sleep = project_id, parallel, sleep
+        self.stop_requested: Callable[[], bool] = lambda: False
         # Flush each event: the dispatcher is usually piped into a log or a watcher.
         self.emit: Callable[[str], None] = emit or (lambda line: print(line, flush=True))
         self.task_reader = task_reader
@@ -309,8 +311,15 @@ class Dispatcher:
                 if tier else "A previous conversation left work in this checkout and an acceptance check failed."
             )
             failures = check_failures if tier else check_failures[-1:]
+            changed = list(resume.get("preserved_files") or [])
+            files = ", ".join(changed[:50]) + (" ..." if len(changed) > 50 else "")
+            message = " ".join(str(resume.get("preserved_message") or "").split())[:500]
+            diff_summary = ("" if not branch else
+                            f"\n\nPrevious work is kept on branch {branch}. Files it changed: "
+                            f"{files or 'none'}. Its last commit message: {message or 'none'}.")
             prompt = (introduction + " Fix the cause in this checkout, rerun the failing checks and commit the fix."
-                      + warning + "\n\n" + "\n\n".join(failures) + "\n\nOriginal task\n" + str(task["text"]))
+                      + warning + diff_summary + "\n\n" + "\n\n".join(failures)
+                      + "\n\nOriginal task\n" + str(task["text"]))
             return {**task, "text": prompt}
         if branch:
             changed = list(resume.get("preserved_files") or [])
@@ -587,10 +596,23 @@ class Dispatcher:
         continuation = data.get("attempt_continuation") or {}
         tier = continuation.get("escalation_tier") or data.get("tier") or "thinking"
         required_engine = self._required_engine(task)
+        rerouted_pinned_engine: Engine | None = None
         where, environment = "local", None
         if requested in ("local", "auto") and self.router is not None:
             try:
                 preference, fallback = _routing_options(data)
+                if required_engine and required_engine not in busy:
+                    eligibility_key = (tier, preference, fallback, tuple(busy.items()), None)
+                    if eligibility_key not in picks:
+                        picks[eligibility_key] = self.router(tier, busy, preference, fallback, None)
+                    fresh = picks[eligibility_key]
+                    if fresh.provider != required_engine:
+                        # A retry routes like a new attempt: it resumes its conversation only when
+                        # a new attempt would pick the same engine under the same policy (budget,
+                        # pace, preference, fallback). Otherwise the pin is dropped and
+                        # _launch_input carries the failure into a fresh brief.
+                        rerouted_pinned_engine = required_engine
+                        required_engine = None
                 key = (tier, preference, fallback, tuple(busy.items()), required_engine)
                 if key not in picks:
                     picks[key] = self.router(tier, busy, preference, fallback, required_engine)
@@ -662,6 +684,10 @@ class Dispatcher:
         previous = (dispatch.get("receipt") or {}).get("engine_family")
         if where == "cloud":
             self._event("placed", task.task_id, f"cloud {engine} env={environment} tier={tier} | {detail}")
+        elif rerouted_pinned_engine:
+            self._event("rerouted", task.task_id,
+                        f"local {previous or rerouted_pinned_engine} -> {engine} tier={tier} | "
+                        f"pinned engine over budget | {detail}")
         elif previous and not required_engine:
             self._event("rerouted", task.task_id, f"local {previous} -> {engine} tier={tier} | {detail}")
         else:
@@ -1450,6 +1476,8 @@ class Dispatcher:
 
     def _run(self, once: bool, interval: float) -> int:
         while True:
+            if self.stop_requested():
+                raise KeyboardInterrupt
             stop = Event()
             heartbeat = Thread(target=self._keep_leases, args=(stop, interval), daemon=True)
             try:
@@ -1540,6 +1568,34 @@ def usable_reading(reading: Any, *, max_age_seconds: float = 600.0) -> bool:
     return reading.age_seconds(now=datetime.now(observed.tzinfo)) <= max_age_seconds
 
 
+def _owner_alive(owner: dict[str, Any]) -> bool:
+    return (isinstance(owner.get("pid"), int)
+            and owner.get("host") == socket.gethostname().casefold()
+            and not _lockfile.process_has_exited(owner["pid"], owner.get("started_at")))
+
+
+def owner_lock(project: str, store_db: str | None) -> _lockfile.JobLock:
+    """The project owner lock, shared by CLI and MCP control."""
+    location = str(Path(store_db).expanduser().resolve()) if store_db else ":memory:"
+    key = hashlib.sha256(f"{location}\0{project}".encode()).hexdigest()
+    lock_dir = Path(store_db).expanduser().resolve().parent / "dispatch-locks" if store_db else _store.locks_dir()
+    return _lockfile.JobLock(lock_dir, Path(key), owner_alive=_owner_alive)
+
+
+def live_owner(lock: _lockfile.JobLock) -> dict[str, Any] | None:
+    try:
+        owner = json.loads(lock.path.read_text(encoding="utf-8"))
+        if isinstance(owner, dict) and _owner_alive(owner):
+            return owner
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def stop_path(lock: _lockfile.JobLock) -> Path:
+    return lock.path.with_suffix(".stop")
+
+
 def dispatch(args: argparse.Namespace) -> int:
     if getattr(args, "skip_doctor", False):
         if getattr(args, "json", False):
@@ -1560,6 +1616,20 @@ def dispatch(args: argparse.Namespace) -> int:
                 print(f"doctor {finding.subject} {detail}", flush=True)
         if any(finding.severity == "error" for finding in findings):
             return 2
+    if args.dry_run:
+        return _dispatch_main(args)
+    lock = owner_lock(args.project, _resolve_store_db(None))
+    pid = os.getpid()
+    identity = uuid4().hex
+    lock.acquire(identity, metadata={"host": socket.gethostname().casefold(),
+                                     "started_at": _lockfile.process_start_time(pid), "instance_id": identity})
+    try:
+        return _dispatch_main(args, lock=lock, identity=identity)
+    finally:
+        lock.release()
+
+
+def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None = None, identity: str = "") -> int:
     store_db = _resolve_store_db(None)
     principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(args.project,))
     lease_minutes = getattr(args, "lease_minutes", None)
@@ -1595,11 +1665,41 @@ def dispatch(args: argparse.Namespace) -> int:
     knowledge_db = getattr(args, "knowledge_db", None)
     knowledge_store = _store.build_store(Path(knowledge_db).expanduser()) if knowledge_db is not None else None
     try:
-        return Dispatcher(service, principal, launcher, args.project, parallel=args.parallel, router=router,
+        dispatcher = Dispatcher(service, principal, launcher, args.project, parallel=args.parallel, router=router,
                           capacity=capacity, cloud_placer=cloud_placer, local_holders=local_holders,
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
-                          stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES)).run(once=args.once)
+                          stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
+        if lock is not None:
+            def stop_requested() -> bool:
+                try:
+                    return stop_path(lock).read_text(encoding="utf-8") == identity
+                except OSError:
+                    return False
+
+            def interruptible_sleep(seconds: float) -> None:
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    if stop_requested():
+                        raise KeyboardInterrupt
+                    time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+
+            dispatcher.stop_requested = stop_requested
+            dispatcher.sleep = interruptible_sleep
+        delay = 5.0
+        while True:
+            try:
+                return dispatcher.run(once=args.once)
+            except Exception as exc:
+                if not getattr(args, "supervise", False):
+                    raise
+                dispatcher._event("restart", args.project, f"{type(exc).__name__}: {exc}; retrying in {delay:g}s")
+                try:
+                    dispatcher.sleep(delay)
+                except KeyboardInterrupt:
+                    dispatcher.shutdown()
+                    return 130
+                delay = min(delay * 2, 300.0)
     finally:
         if knowledge_store is not None:
             knowledge_store.close()
