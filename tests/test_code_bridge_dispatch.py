@@ -1887,6 +1887,57 @@ def test_crash_preserves_work_and_the_retry_resumes_the_same_conversation(
     assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
 
 
+UNKNOWN_OUTCOME = (
+    "Turn was accepted but its outcome is unknown: Codex App Server exited before completing the request"
+)
+
+
+def test_unknown_outcome_without_commit_relaunches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "claimed"
+    assert any(event.startswith("retry p/A ") and "[infra]" in event for event in events)
+
+
+def test_unknown_outcome_with_commit_runs_checks_and_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    checked = tmp_path / "checked"
+    service.rows["A"]["checks"] = [
+        f'"{sys.executable}" -c "from pathlib import Path; Path(r\'{checked}\').write_text(\'yes\')"'
+    ]
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("done\n")
+    subprocess.run(["git", "-C", str(clone), "add", "work.txt"], check=True)
+    subprocess.run(["git", "-C", str(clone), "commit", "-m", "finish task"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert checked.read_text() == "yes"
+    assert service.rows["A"]["status"] == "done"
+    assert len(launched) == 1
+
+
+def test_repeated_unknown_outcomes_fail_at_retry_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert service.rows["A"]["status"] == "failed"
+    assert len(launched) == 2
+
+
 def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

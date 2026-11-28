@@ -66,6 +66,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
+    "turn was accepted but its outcome is unknown",
 )
 BUDGET_ERRORS = (
     "quota exceeded", "quota exhausted", "insufficient quota", "insufficient_quota", "quota limit",
@@ -1114,7 +1115,10 @@ class Dispatcher:
             return True
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
-        accepted = job.get("status") == "done" and not rejection
+        unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
+        accepted = (job.get("status") == "done" or (
+            unknown_outcome and cwd is not None and _dispatch_workspace._has_new_commit(cwd)
+        )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
             workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(cwd, task.task_id)
