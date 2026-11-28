@@ -195,12 +195,13 @@ def test_expired_local_intent_retries_once_and_keeps_its_continuation(dispatch_q
 
 
 @pytest.mark.parametrize("outcome", ["adopted", "legacy-adopted", "absent", "recorded-absent", "unavailable"])
-def test_expired_cloud_submission_reconciles_provider_outcome(dispatch_queue, tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize("repo", ["owner/repo", None])
+def test_expired_cloud_submission_reconciles_provider_outcome(dispatch_queue, tmp_path, monkeypatch, outcome, repo):
     from lazytools.code_bridge import _cloud, _cloud_stop, _dispatch, _dispatch_launch
     from test_projects_task_service import OPERATOR, PROJECT, admit, claim, placement, task
 
     projects, service = dispatch_queue
-    admit(projects, [task("cloud", requested_placement="cloud"), task("other", dependency_ids=["cloud"])])
+    admit(projects, [task("cloud", requested_placement="cloud", repo=repo), task("other", dependency_ids=["cloud"])])
     placement(service, "cloud", "cloud")
     first = claim(service, "cloud", principal=OPERATOR)
     task_id, token, attempt = first["task_id"], first["claim_token"], first["attempt"]
@@ -276,8 +277,12 @@ def test_expired_cloud_submission_reconciles_provider_outcome(dispatch_queue, tm
         assert job["status"] == "interrupted" and launcher.cloud_free("codex")
         assert state.data["dispatches"][0]["state"] == "absent"
         assert state.data["dispatches"][0]["failure_class"] == "infra"
-        assert len(launches) == 1
-        assert launches[0]["attempt"] == attempt + 1
+        if repo:
+            assert len(launches) == 1
+            assert launches[0]["attempt"] == attempt + 1
+        else:
+            assert not launches
+            assert f"failed {task_id} not-dispatchable: repo" in events
         assert f"reconciled {task_id} absent" in events
     else:
         assert job["status"] == "submitting" and state.status == "claimed" and not launches
