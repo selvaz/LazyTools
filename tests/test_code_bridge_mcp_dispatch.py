@@ -64,6 +64,7 @@ def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pyt
     result = tools.dispatch_start("p", {"repo": "checkout"}, "worktrees", True)
     assert result["ok"]
     assert result["pid"] == 123
+    assert calls[0][2]["cwd"] is None
     assert calls[0][0][3:] == ["dispatch", "--project", "p", "--supervise", "--json", "--repo-root",
                               "repo=checkout", "--worktree-root", "worktrees", "--land"]
     owner = {"pid": 123, "instance_id": "abc"}
@@ -72,6 +73,24 @@ def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pyt
     tools._lock("p").lock_dir.mkdir(parents=True, exist_ok=True)
     assert tools.dispatch_stop("p")["running"] is False
     assert _dispatch.stop_path(tools._lock("p")).read_text() == "abc"
+
+
+def test_start_resolves_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
+    monkeypatch.chdir(tmp_path)
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(kw) or 123)
+    owners = iter([None, {"pid": 123, "instance_id": "abc"}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p", cwd=".")["ok"]
+    assert calls[0]["cwd"] == tmp_path.resolve()
+
+
+def test_start_rejects_missing_cwd(tmp_path: Path) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    with pytest.raises(ValueError, match="cwd must be an existing directory"):
+        tools.dispatch_start("p", cwd=str(tmp_path / "missing"))
 
 
 def test_reused_pid_owner_is_reclaimed(tmp_path: Path) -> None:

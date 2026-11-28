@@ -69,13 +69,17 @@ class DispatchTools:
                 "owner": owner, "events": events, "log_path": str(self._log(project))}
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
-                       worktree_root: str | None = None, land: bool = False) -> dict[str, Any]:
-        """Start a detached supervised dispatcher for the project."""
+                       worktree_root: str | None = None, land: bool = False,
+                       cwd: str | None = None) -> dict[str, Any]:
+        """Start a detached supervised dispatcher; cwd is the checkout for tasks without a repo."""
         if not self.allow_write:
             raise PermissionError("dispatch_start requires --allow-unsafe")
         if not self.projects_db:
             raise ValueError("dispatch_start requires a file-backed projects store")
         project = self._project(project)
+        resolved_cwd = Path(cwd).resolve() if cwd is not None else None
+        if resolved_cwd is not None and not resolved_cwd.is_dir():
+            raise ValueError("cwd must be an existing directory")
         if owner := _dispatch.live_owner(self._lock(project)):
             return {"ok": False, "error": "dispatcher already running", "owner": owner}
         argv = [sys.executable, "-m", "lazytools.code_bridge", "dispatch", "--project", project, "--supervise", "--json"]
@@ -92,7 +96,7 @@ class DispatchTools:
             env["LAZYTOOLS_PROJECTS_STORE_DB"] = self.projects_db
         log = self._log(project)
         offset = log.stat().st_size if log.exists() else 0
-        pid = cli._spawn_detached(argv, log, env=env)
+        pid = cli._spawn_detached(argv, log, env=env, cwd=resolved_cwd)
         deadline = time.monotonic() + _START_WAIT_SECONDS
         lock = self._lock(project)
         while True:
