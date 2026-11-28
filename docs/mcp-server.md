@@ -458,7 +458,7 @@ with `--allow-unsafe`.
 their pending tickets, the live dispatcher owner and recent JSON events. `last_n` is
 bounded to 1,000. With `--allow-unsafe`, `dispatch_start(project, repo_roots=None,
 worktree_root=None, land=False, cwd=None)` starts a detached supervised dispatcher and returns
-its PID and event log path after confirming ownership. If the child exits or does
+the owner PID, launcher PID, and event log path after confirming ownership. If the child exits or does
 not acquire ownership within 10 seconds, the result reports failure and includes
 the new log tail. `repo_roots` maps repository slugs to checkout paths;
 `land` opts into publication. `cwd` selects an existing checkout directory for tasks

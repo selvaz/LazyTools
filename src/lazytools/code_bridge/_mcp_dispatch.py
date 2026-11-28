@@ -101,8 +101,9 @@ class DispatchTools:
         lock = self._lock(project)
         while True:
             owner = _dispatch.live_owner(lock)
-            if owner and owner.get("pid") == pid:
-                return {"ok": True, "pid": pid, "log_path": str(log), "owner": owner}
+            if owner:
+                return {"ok": True, "pid": owner["pid"], "launcher_pid": pid,
+                        "log_path": str(log), "owner": owner}
             if not _dispatch._lockfile._pid_alive(pid) or time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
