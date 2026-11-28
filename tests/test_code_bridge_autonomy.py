@@ -440,7 +440,7 @@ def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
         "python -m pip install example": "package_install",
         "sed -n 1w src/mod.py": "checks_in_checkout",
         "sed 1p src/mod.py": "checks_in_checkout",
-        "git status; rm -rf src": "unknown",
+        "git status; rm -rf src": "delete_files",
     }
     for command, kind in commands.items():
         decision = channel._submit(request(cwd, command), command)
