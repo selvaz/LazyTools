@@ -22,6 +22,64 @@ def _absolute(path: str) -> str:
     return str(Path(path).expanduser().resolve())
 
 
+def dispatch_status(project: str, *, projects_db: str | None = None, last_n: int = 50,
+                    db: str | Path | None = None, registry_db: str | Path | None = None,
+                    launch_mode: str | None = None) -> dict[str, Any]:
+    """Return the dispatcher status payload shared by MCP and CLI callers."""
+    project = DispatchTools._project(project)
+    if not isinstance(last_n, int) or isinstance(last_n, bool) or not 0 <= last_n <= 1000:
+        raise ValueError("last_n must be between 0 and 1000")
+    lock = _dispatch.owner_lock(project, projects_db)
+    log_path = _store.results_dir() / f"dispatch-{lock.path.stem}.jsonl"
+    tasks = _dispatch._tasks(ProjectTaskService(projects_db), project)
+    with _store.build_store(Path(db) if db else None) as store:
+        jobs = [job for job in _jobs.list_jobs(store, all_jobs=True)
+                if str(job.get("task_id") or "").startswith(project + "/")
+                and job.get("status") not in _dispatch.TERMINAL]
+    principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(project,))
+    launcher = _dispatch_launch.BridgeLauncher(
+        str(db) if db else None, principal, project,
+        registry_db=str(registry_db) if registry_db else None,
+    )
+    job_ids = {str(job["job_id"]) for job in jobs}
+    tickets = [ticket for ticket in launcher.pending() if ticket.get("job_id") in job_ids]
+    events: list[Any] = []
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            for line in deque(log, maxlen=last_n):
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    continue
+    except FileNotFoundError:
+        pass
+    owner = _dispatch.live_owner(lock)
+    grouped: dict[str, list[str]] = {}
+    for task in tasks:
+        grouped.setdefault(task.status, []).append(task.task_id)
+    return {"project": project, "tasks_by_status": grouped,
+            "task_counts": dict(Counter(task.status for task in tasks)),
+            "running_jobs": jobs, "pending_tickets": tickets, "running": owner is not None,
+            "owner": owner, "events": events, "log_path": str(log_path),
+            "launch_mode": launch_mode}
+
+
+def dispatch_stop(project: str, *, projects_db: str | None = None) -> dict[str, Any]:
+    """Request graceful dispatcher shutdown for MCP or CLI callers."""
+    lock = _dispatch.owner_lock(DispatchTools._project(project), projects_db)
+    owner = _dispatch.live_owner(lock)
+    if owner is None:
+        return {"ok": True, "running": False}
+    _dispatch.stop_path(lock).write_text(str(owner["instance_id"]), encoding="utf-8")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        current = _dispatch.live_owner(lock)
+        if current is None or current.get("instance_id") != owner.get("instance_id"):
+            return {"ok": True, "running": False}
+        time.sleep(0.1)
+    return {"ok": True, "running": True, "stop_requested": True}
+
+
 class DispatchTools:
     _is_lazy_tool_provider = True
 
@@ -49,37 +107,8 @@ class DispatchTools:
 
     def dispatch_status(self, project: str, last_n: int = 50) -> dict[str, Any]:
         """Read the project board, running jobs, tickets, owner and recent dispatcher events."""
-        project = self._project(project)
-        if not isinstance(last_n, int) or isinstance(last_n, bool) or not 0 <= last_n <= 1000:
-            raise ValueError("last_n must be between 0 and 1000")
-        tasks = _dispatch._tasks(ProjectTaskService(self.projects_db), project)
-        with _store.build_store() as store:
-            jobs = [job for job in _jobs.list_jobs(store, all_jobs=True)
-                    if str(job.get("task_id") or "").startswith(project + "/")
-                    and job.get("status") not in _dispatch.TERMINAL]
-        principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(project,))
-        launcher = _dispatch_launch.BridgeLauncher(None, principal, project)
-        job_ids = {str(job["job_id"]) for job in jobs}
-        tickets = [ticket for ticket in launcher.pending() if ticket.get("job_id") in job_ids]
-        events: list[Any] = []
-        try:
-            with self._log(project).open(encoding="utf-8", errors="replace") as log:
-                for line in deque(log, maxlen=last_n):
-                    try:
-                        events.append(json.loads(line))
-                    except ValueError:
-                        continue
-        except FileNotFoundError:
-            pass
-        owner = _dispatch.live_owner(self._lock(project))
-        grouped: dict[str, list[str]] = {}
-        for task in tasks:
-            grouped.setdefault(task.status, []).append(task.task_id)
-        return {"project": project, "tasks_by_status": grouped,
-                "task_counts": dict(Counter(task.status for task in tasks)),
-                "running_jobs": jobs, "pending_tickets": tickets, "running": owner is not None,
-                "owner": owner, "events": events, "log_path": str(self._log(project)),
-                "launch_mode": self.launch_mode}
+        return dispatch_status(project, projects_db=self.projects_db, last_n=last_n,
+                               launch_mode=self.launch_mode)
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
@@ -146,18 +175,7 @@ class DispatchTools:
         """Request graceful shutdown and wait briefly for the owner to exit."""
         if not self.allow_write:
             raise PermissionError("dispatch_stop requires --allow-unsafe")
-        lock = self._lock(project)
-        owner = _dispatch.live_owner(lock)
-        if owner is None:
-            return {"ok": True, "running": False}
-        _dispatch.stop_path(lock).write_text(str(owner["instance_id"]), encoding="utf-8")
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            current = _dispatch.live_owner(lock)
-            if current is None or current.get("instance_id") != owner.get("instance_id"):
-                return {"ok": True, "running": False}
-            time.sleep(0.1)
-        return {"ok": True, "running": True, "stop_requested": True}
+        return dispatch_stop(project, projects_db=self.projects_db)
 
     def as_tools(self) -> list[Any]:
         from lazybridge import Tool

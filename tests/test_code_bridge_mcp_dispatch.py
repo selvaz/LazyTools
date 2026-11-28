@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lazytools.code_bridge import _dispatch, _mcp_dispatch
+from lazytools.code_bridge import _dispatch, _mcp_dispatch, cli
 from lazytools.mcp_server.providers import PROVIDER_FACTORIES
 from lazytools.mcp_server.server import _scoped_tools, expand_tools
 
@@ -39,6 +39,47 @@ def test_status_uses_board_jobs_tickets_and_log(tmp_path: Path, monkeypatch: pyt
     assert status["launch_mode"] is None
     tools.launch_mode = "legacy"
     assert tools.dispatch_status("p")["launch_mode"] == "legacy"
+
+
+def test_dispatch_status_cli_json_equals_mcp_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    projects_db = tmp_path / "projects.db"
+    bridge_db = tmp_path / "bridge.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_PROJECTS_STORE_DB", str(projects_db))
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(bridge_db))
+    monkeypatch.setattr(_dispatch, "_tasks", lambda service, project: [
+        _dispatch.Task(f"{project}/a", "0", "todo", {}, None),
+    ])
+    monkeypatch.setattr(_mcp_dispatch._jobs, "list_jobs", lambda *a, **k: [])
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
+    tools = _mcp_dispatch.DispatchTools(projects_db=str(projects_db))
+    tools._log("p").write_text('{"kind":"ready"}\n', encoding="utf-8")
+
+    expected = tools.dispatch_status("p", last_n=1)
+    assert cli.main(["dispatch-status", "--project", "p", "--last", "1",
+                     "--db", str(bridge_db), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_dispatch_stop_cli_writes_stop_file_and_mcp_status_reports_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    projects_db = tmp_path / "projects.db"
+    monkeypatch.setenv("LAZYTOOLS_PROJECTS_STORE_DB", str(projects_db))
+    tools = _mcp_dispatch.DispatchTools(projects_db=str(projects_db))
+    owner = {"pid": 123, "instance_id": "owner"}
+    owners = iter([owner, None, None])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    tools._lock("p").lock_dir.mkdir(parents=True, exist_ok=True)
+
+    assert cli.main(["dispatch-stop", "--project", "p"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "running": False}
+    assert _dispatch.stop_path(tools._lock("p")).read_text(encoding="utf-8") == "owner"
+    monkeypatch.setattr(_dispatch, "_tasks", lambda service, project: [])
+    monkeypatch.setattr(_mcp_dispatch._jobs, "list_jobs", lambda *a, **k: [])
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
+    assert tools.dispatch_status("p")["running"] is False
 
 
 def test_launch_mode_validation_and_provider(tmp_path: Path) -> None:
