@@ -1178,6 +1178,7 @@ def test_land_pushes_the_published_branch_and_opens_a_pr(tmp_path: Path, monkeyp
     assert args[args.index("--base") + 1] == "main"
     assert args[args.index("--title") + 1] == "Add landing to the dispatcher"
     assert body and "p/A" in body and "- PR opened" in body and "- branch pushed" in body
+    assert body.endswith("writer: codex\n") and body.splitlines().count("writer: codex") == 1
     assert "landed p/A https://github.com/o/r/pull/7" in events
     assert events.index("published p/A dispatch/p/A") < events.index("done p/A") < events.index(
         "landed p/A https://github.com/o/r/pull/7",

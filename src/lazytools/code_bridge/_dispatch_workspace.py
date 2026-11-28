@@ -249,7 +249,7 @@ def _sanitize_check(command: str) -> str:
 
 
 def _land(cwd: Path, branch: str, task_id: str, data: dict[str, Any],
-          checks: list[str]) -> tuple[str | None, str | None]:
+          checks: list[str], *, writer: str = "codex") -> tuple[str | None, str | None]:
     """Push a published branch to the clone's origin and open its PR (or reuse an open one).
 
     Returns (pr_url, error). The push is fast-forward only and never targets the default branch.
@@ -273,6 +273,7 @@ def _land(cwd: Path, branch: str, task_id: str, data: dict[str, Any],
             f"Task: `{task_id}`", "", "Acceptance criteria:",
             *([f"- {item}" for item in criteria] or ["- none recorded"]), "",
             "Checks that passed:", *([f"- `{_sanitize_check(command)}`" for command in checks] or ["- none configured"]),
+            "", f"writer: {writer}",
         ]) + "\n"
         return _gh.pr_create(repo, base=base, head=branch, title=title, body=body), None
     except (CloudError, subprocess.TimeoutExpired) as exc:
