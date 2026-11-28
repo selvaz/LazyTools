@@ -32,7 +32,7 @@ def dispatch_status(project: str, *, projects_db: str | None = None, last_n: int
     lock = _dispatch.owner_lock(project, projects_db)
     log_path = _store.results_dir() / f"dispatch-{lock.path.stem}.jsonl"
     tasks = _dispatch._tasks(ProjectTaskService(projects_db), project)
-    with _store.build_store(Path(db) if db else None) as store:
+    with _store.build_store(Path(db).expanduser() if db else None) as store:
         jobs = [job for job in _jobs.list_jobs(store, all_jobs=True)
                 if str(job.get("task_id") or "").startswith(project + "/")
                 and job.get("status") not in _dispatch.TERMINAL]
