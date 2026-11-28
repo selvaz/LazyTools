@@ -179,8 +179,10 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         data = task.data
         slug = str(data.get("repo") or "")
         root = roots.get(slug.casefold())
-        if root is None and (not slug or cwd_slug == slug.casefold()) and cwd_slug:
-            # A task without `repo` runs in the dispatcher's own repository, exactly as dispatch does.
+        requested = str(data.get("requested_placement") or data.get("effective_placement") or "local")
+        # A LOCAL task without `repo` runs in the dispatcher's own repository, exactly as dispatch does;
+        # a cloud task always needs an explicit repository (dispatch refuses it otherwise).
+        if root is None and cwd_slug and (cwd_slug == slug.casefold() or (not slug and requested != "cloud")):
             root = Path.cwd().resolve()
         if root is None:
             findings.append(_finding("error", "repo-root-unresolved", task.task_id,

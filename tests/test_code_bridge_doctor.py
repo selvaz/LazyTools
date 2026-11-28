@@ -215,3 +215,12 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     assert "engine-cli-missing" not in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
     monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: False)
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+
+
+def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
+    monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
+    codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
+    assert "repo-root-unresolved" in codes
