@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import socket
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -56,32 +58,55 @@ def test_doctor_returns_findings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_error: bool, expected_ok: bool,
 ) -> None:
     tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
-    finding = _mcp_dispatch._doctor.Finding(
-        "error", "example", "p/task", "example finding", "fix it",
-    )
+    findings = [{"severity": "error", "code": "example"}] if has_error else []
+    monkeypatch.setattr(_mcp_dispatch.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 1 if has_error else 0, json.dumps({"findings": findings}), ""))
+    assert tools.dispatch_doctor("p") == {"ok": expected_ok, "findings": findings}
+
+
+def test_doctor_passes_registry_and_roots_to_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "registry.sqlite")
+    tools = _mcp_dispatch.DispatchTools(projects_db="projects.db")
+    expected_env = dict(os.environ)
+    expected_env["LAZYTOOLS_PROJECTS_STORE_DB"] = str(tmp_path / "projects.db")
+    for name in _mcp_dispatch._STORE_ENV_VARS:
+        if expected_env.get(name) and expected_env[name] != ":memory:":
+            expected_env[name] = str(Path(expected_env[name]).expanduser().resolve())
     calls = []
 
-    def check(project: str, args: argparse.Namespace) -> list[object]:
-        calls.append((project, args, os.environ["LAZYTOOLS_PROJECTS_STORE_DB"]))
-        return [finding] if has_error else []
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, '{"findings": []}', "")
 
-    monkeypatch.setattr(_mcp_dispatch._doctor, "check_project", check)
-    result = tools.dispatch_doctor("p", {"owner/repo": "checkout"}, land=True)
-    assert result == {"ok": expected_ok, "findings": [finding.as_dict()] if has_error else []}
-    assert calls[0][0] == "p"
-    assert calls[0][1].repo_root == [f"owner/repo={Path('checkout').resolve()}"]
-    assert calls[0][1].land is True
-    assert calls[0][2] == str(tmp_path / "projects.db")
+    monkeypatch.setattr(_mcp_dispatch.subprocess, "run", run)
+    assert tools.dispatch_doctor("p", {"owner/repo": "checkout"}, land=True) == {"ok": True, "findings": []}
+    assert calls == [([sys.executable, "-m", "lazytools.code_bridge", "doctor", "--project", "p", "--json",
+                       "--repo-root", f"owner/repo={tmp_path / 'checkout'}", "--land"],
+                      {"env": expected_env, "capture_output": True, "text": True, "encoding": "utf-8",
+                       "errors": "replace", "stdin": subprocess.DEVNULL, "check": False})]
 
 
-def test_doctor_converts_configured_registry_path_to_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    registry_db = tmp_path / "approval-registry.sqlite"
-    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", str(registry_db))
+def test_doctor_does_not_modify_server_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
+    before = dict(os.environ)
 
-    result = tools.dispatch_doctor("p")
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert dict(os.environ) == before
+        monkeypatch.setenv("CONCURRENT_CHANGE", "preserved")
+        return subprocess.CompletedProcess(argv, 0, '{"findings": []}', "")
 
-    assert isinstance(result["findings"], list)
+    monkeypatch.setattr(_mcp_dispatch.subprocess, "run", run)
+    tools.dispatch_doctor("p")
+    assert dict(os.environ) == {**before, "CONCURRENT_CHANGE": "preserved"}
+
+
+def test_doctor_reports_child_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
+    monkeypatch.setattr(_mcp_dispatch.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 2, "", "startup failed"))
+    with pytest.raises(RuntimeError, match="startup failed"):
+        tools.dispatch_doctor("p")
 
 
 def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

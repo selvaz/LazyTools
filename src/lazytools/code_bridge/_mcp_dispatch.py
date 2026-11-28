@@ -1,17 +1,16 @@
 """Project dispatcher control for the orchestration MCP server."""
 from __future__ import annotations
 
-import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import Counter, deque
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
-from lazytools.code_bridge import _dispatch, _dispatch_launch, _doctor, _jobs, _launch, _store, cli
+from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _launch, _store, cli
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
@@ -105,19 +104,20 @@ class DispatchTools:
                         land: bool = False) -> dict[str, Any]:
         """Return the pre-dispatch findings without starting a dispatcher."""
         project = self._project(project)
-        env = self._dispatch_env()
-        args = argparse.Namespace(
-            repo_root=self._repo_root_args(repo_roots),
-            land=land,
-            db=env.get("LAZYTOOLS_CODE_BRIDGE_DB"),
-            registry_db=Path(env["LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"])
-            if env.get("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB") else None,
-            knowledge_db=env.get("LAZYTOOLS_KNOWLEDGE_DB"),
-        )
-        with patch.dict(os.environ, env, clear=True):
-            findings = _doctor.check_project(project, args)
-        return {"ok": not any(finding.severity == "error" for finding in findings),
-                "findings": [finding.as_dict() for finding in findings]}
+        argv = [sys.executable, "-m", "lazytools.code_bridge", "doctor", "--project", project, "--json"]
+        for mapping in self._repo_root_args(repo_roots):
+            argv.extend(["--repo-root", mapping])
+        if land:
+            argv.append("--land")
+        proc = subprocess.run(argv, env=self._dispatch_env(), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, check=False)
+        if proc.returncode not in (0, 1):
+            raise RuntimeError(f"doctor exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()}")
+        try:
+            findings = json.loads(proc.stdout)["findings"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError(f"doctor returned invalid JSON: {(proc.stderr or proc.stdout).strip()}") from exc
+        return {"ok": not any(finding["severity"] == "error" for finding in findings), "findings": findings}
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
