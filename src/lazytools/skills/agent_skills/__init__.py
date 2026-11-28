@@ -48,14 +48,16 @@ def skill_metadata(name: str) -> dict[str, str]:
 
 
 def install_agent_skill(name: str, dest: Path | None = None, *, overwrite: bool = False) -> Path:
-    """Copy a bundled skill to ``dest/<name>/SKILL.md`` (default ``~/.claude/skills``); return the new path."""
-    source = agent_skill_path(name)
+    """Copy a bundled skill folder (``SKILL.md`` and any ``references/``) to ``dest/<name>/``.
+
+    ``dest`` defaults to ``~/.claude/skills``. Returns the installed ``SKILL.md`` path.
+    """
+    source = agent_skill_path(name).parent
     target_dir = (dest or DEFAULT_INSTALL_DIR).expanduser() / name
     target = target_dir / "SKILL.md"
     if target.exists() and not overwrite:
         raise FileExistsError(f"{target} already exists (pass overwrite=True / --force to replace it)")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+    shutil.copytree(source, target_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     return target
 
 

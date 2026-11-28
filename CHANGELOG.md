@@ -8,6 +8,12 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
+
+### Fixed
+- `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
+
 ## [0.16.0] - 2026-11-28
 
 Requires LazyBridge >= 1.11.0.

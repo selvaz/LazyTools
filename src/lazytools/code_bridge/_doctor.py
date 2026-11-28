@@ -254,7 +254,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             if not selection.cards:
                 findings.append(_finding("error", "coder-hand-missing", "autonomy",
                                          "coder hand / owner cards are not provisioned",
-                                         "Run coder-hand provision, then autonomy-config --mode supervised."))
+                                         "Run approver-credential autonomy --mode supervised for this registry."))
         except Exception as exc:
             findings.append(_finding("error", "coder-hand-unreadable", "autonomy", str(exc),
                                      "Repair or reinitialize the approval registry."))
@@ -265,7 +265,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 configured = isinstance(store.read(_coder._HAND_KEY), dict)
             if not configured:
                 findings.append(_finding("error", "autonomy-preset-missing", "autonomy", "no autonomy preset is configured",
-                                         "Run autonomy-config --mode supervised --preset with-production."))
+                                         "Run approver-credential autonomy --mode supervised --preset with-production for this registry."))
         except Exception as exc:
             findings.append(_finding("error", "autonomy-unreadable", "autonomy", str(exc), "Repair the approval registry."))
     # This is the same bounded/cache-backed reader used by route and dispatch.

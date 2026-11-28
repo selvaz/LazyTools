@@ -275,6 +275,7 @@ Import from `lazybridge`. The mental model: Agent = Engine + Tools + State; ever
 | Capability | How to call | What it does | Status | Docs |
 | --- | --- | --- | --- | --- |
 | Agent skills (Wizengaimot council) | `lazytools.skills.council`; skill in `skills/agent_skills/wizengaimot` | Round-based discussion between this session, Codex and Claude | tests-only | skills-wizengaimot.md, skills-council.md |
+| Agent skills (orchestrator manual) | `install_agent_skill("orchestrator")`; skill in `skills/agent_skills/orchestrator` | Operating manual for running projects through the dispatcher, MCP and CLI side by side, with known gaps | tests-only | skills-code-bridge-cloud-setup.md |
 | Analyst / stats / calendar / screener skills | `lazytools.skills.analyst`, `stats_agents`, `calendar_agent`, `macro_views`, `screener`, `stats_report` | Prebuilt specialist agents | tests-only | skills-analyst.md, skills-stats.md |
 | Document skills | `lazytools.skills.doc_skills`, `lazytools.documents` | Read and process documents | tests-only | documents.md |
 | Agent-operations skill | `python -m lazytools.skills.agent_operations` (SKILL.md + references) | Packaged operating guidance for agents | tests-only | skills.md#packaged-skill-agent-operations |
