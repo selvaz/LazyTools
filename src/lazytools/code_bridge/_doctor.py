@@ -193,7 +193,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                     "Configure a Codex environment or a Claude routine for this repository."))
             elif env_id and root is not None:
                 result = _cloud_preflight.check(repo=slug, env_id=env_id, brief=str(data.get("text") or ""), root=root,
-                                                network=str(data.get("requested_network") or "off") == "on")
+                                                network=data.get("requested_network", False))
                 severity: Literal["error", "warning"] = (
                     "warning" if placement == "auto" or "manifest is missing" in result.reason
                     or len(environments) > 1 else "error"

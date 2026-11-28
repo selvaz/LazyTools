@@ -173,3 +173,20 @@ def test_auto_cloud_problems_are_warnings(monkeypatch, tmp_path: Path) -> None:
                         lambda **_kwargs: _doctor._cloud_preflight.Result(False, "network mismatch"))
     findings = _doctor.check_project("p", _args(tmp_path))
     assert any(f.code == "cloud-preflight" and f.severity == "warning" for f in findings)
+
+
+def test_cloud_preflight_receives_requested_network(monkeypatch, tmp_path: Path) -> None:
+    data = {"repo": "owner/repo", "requested_placement": "cloud", "requested_network": True}
+    task = Task("p/t", "1", "todo", data, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "load_config",
+                        lambda: _cloud.CloudConfig(envs={"codex": {"owner/repo": "env"}}))
+    networks: list[bool] = []
+    def check(**kwargs):
+        networks.append(kwargs["network"])
+        return _doctor._cloud_preflight.Result(True, "eligible")
+    monkeypatch.setattr(_doctor._cloud_preflight, "check", check)
+    _doctor.check_project("p", _args(tmp_path))
+    data["requested_network"] = False
+    _doctor.check_project("p", _args(tmp_path))
+    assert networks == [True, False]
