@@ -501,7 +501,10 @@ class ProjectTaskService:
         """Edit an unclaimed task atomically and retain its identity and audit trail."""
         principal.require_role("orchestrator", "owner")
         principal.require_project(project)
-        allowed = {"text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches", "engine_preference"}
+        allowed = {
+            "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
+            "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
+        }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")
         try:

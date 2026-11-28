@@ -633,7 +633,12 @@ class ProjectsTools:
     def projects_edit_task(
         self, project: str, task_id: str, expected_revision: str, changes: dict[str, Any], reason: str,
     ) -> dict[str, Any]:
-        """Edit an unclaimed todo task in place using its current revision."""
+        """Edit an unclaimed todo task in place using its current revision.
+
+        Supported changes are text, title, checks, acceptance_criteria, tier,
+        dependency_ids, touches, engine_preference, repo, requested_placement,
+        requested_profile, and requested_network.
+        """
         try:
             if not self._edit_allowed:
                 raise TaskServiceError("forbidden", "This host is read-only")

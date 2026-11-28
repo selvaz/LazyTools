@@ -52,7 +52,7 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 - `projects_mark_landed`: task `failed` or `todo` and unclaimed, has `repo`, full 40-hex merge commit, PR merged into the default branch at that commit (checked with `gh`: needs network and `gh` auth; error `unavailable` otherwise).
 - Unknown task keys are dropped without a finding; read the result back with `dispatch --dry-run` / `doctor` (CLI), since no MCP read returns the stored fields (Gap G6).
 - Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) starts at `"0"` and is returned by each edit.
-- `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`. Revision `"0"` for a never-edited task.
+- `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`, `repo`, `requested_placement`, `requested_profile`, `requested_network`. Revision `"0"` for a never-edited task.
 
 ## Dispatcher behaviour you must know
 

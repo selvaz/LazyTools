@@ -128,6 +128,28 @@ def test_edit_todo_preserves_dependents_and_records_history(queue):
     assert projects.projects_edit_task(PROJECT, "a", old_revision, {"text": "stale"}, "retry")["error"]["code"] == "stale"
 
 
+def test_edit_title_only_task_adds_dispatch_fields_and_makes_it_ready(queue):
+    from lazytools.code_bridge._dispatch import _dry_run
+
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0] = {"task_id": "a", "title": "Planned title", "text": "Planned title",
+                             "status": "todo", "revision": "0"}
+        store.write(_board_key(PROJECT), board)
+
+    result = projects.projects_edit_task(PROJECT, "a", "0", {
+        "repo": "org/repo", "requested_placement": "local", "checks": ["pytest"],
+        "touches": ["src/file.py"],
+    }, "Complete dispatch details")
+
+    assert result["ok"]
+    events = []
+    assert _dry_run(service, PROJECT, events.append) == 0
+    assert f"ready {PROJECT}/a" in events
+
+
 def test_edit_claimed_task_is_refused(queue):
     projects, service = queue
     admit(projects, [task("a"), task("b")])
@@ -144,6 +166,19 @@ def test_edit_rejects_invalid_dependencies_and_fields(queue):
     for changes in ({"dependency_ids": ["b"]}, {"status": "done"}, {"tier": None}):
         assert projects.projects_edit_task(PROJECT, "a", old_revision, changes, "reason")["error"]["code"] == "invalid"
     assert revision(service, "a") == old_revision
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"repo": "not-a-slug"}, "repo must use owner/name format"),
+    ({"requested_placement": "remote"}, "invalid requested_placement: 'remote'"),
+    ({"requested_profile": "writer"}, "invalid requested_profile: 'writer'"),
+    ({"requested_network": "yes"}, "requested_network must be a boolean"),
+])
+def test_edit_dispatch_fields_use_plan_validation(queue, changes, message):
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+    result = projects.projects_edit_task(PROJECT, "a", revision(service, "a"), changes, "route task")
+    assert result["error"] == {"code": "invalid", "message": message}
 
 
 def test_queue_metrics_groups_and_blocked_reasons(queue):
