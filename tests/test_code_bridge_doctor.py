@@ -273,3 +273,8 @@ def test_preset_class_without_a_live_card_is_flagged(monkeypatch, tmp_path: Path
     found = codes()
     assert "edit_in_checkout" in found["autonomy-class-without-card"]
     assert "git_local" not in found["autonomy-class-without-card"]
+
+    # The recovery the warning recommends (same mode and preset) must actually replace the revoked cards.
+    _coder.configure(registry, "supervised", "solo-dev")
+    assert "autonomy-class-without-card" not in codes()
+    assert _coder.show(registry) != hand

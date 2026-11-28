@@ -107,7 +107,11 @@ def configure(path: Path, mode: str, preset: str | None) -> Selection:
         classes = delegated_classes(mode, preset)
         digest = definitions_digest()
         if isinstance(raw, dict) and (mode, preset, digest) == (previous.mode, previous.preset, raw.get("digest")):
-            return previous
+            # Same selection: keep the hand only while every delegated class still has a live card.
+            # A revoked, expired or used-up card is replaced by re-issuing the whole hand.
+            _, live, _ = live_authority(store)
+            if classes <= {card.action_class for card in live}:
+                return previous
         cards = tuple(
             queue.issue_card(
                 credential=credential, action_class=kind, tier=TIERS[kind], transferable=True,
