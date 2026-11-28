@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from lazybridge import Store
 
-from lazytools.code_bridge import _concurrency, _dispatch
+from lazytools.code_bridge import _cloud, _concurrency, _dispatch, _jobs, _store
 from lazytools.code_bridge._dispatch import Dispatcher
 from lazytools.code_bridge._dispatch_launch import BridgeLauncher, CloudSlotUnavailable, cloud_job_id
 from lazytools.connectors.projects import ProjectsTools
@@ -225,6 +225,43 @@ def test_retry_adopts_and_collects_a_finished_provider_job(
     assert f"reconciled {PROJECT}/A adopted existing cloud task" in events
 
 
+def test_confirmed_interruption_cannot_be_adopted_after_a_poll_error(tmp_path: Path) -> None:
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        registry = _store.build_job_registry(store)
+        _cloud._write(store, registry, "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+            "last_poll_error": "HTTP 503 Service Unavailable",
+        }, status="running")
+        assert _cloud.mark_interrupted(store, registry, "existing", "cloud stop requested by operator")
+        job = _jobs.find_job(store, registry, "existing")
+        assert job["status"] == "interrupted"
+        assert job["last_poll_error"] == "HTTP 503 Service Unavailable"
+
+    launcher = BridgeLauncher(str(db), PRINCIPAL, PROJECT)
+    assert launcher.latest_cloud_job(f"{PROJECT}/A") is None
+
+
+@pytest.mark.parametrize("status", ["failed", "interrupted"])
+def test_resync_of_legacy_poll_failure_excludes_provider_terminal_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str,
+) -> None:
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+            "last_poll_error": "HTTP 503 Service Unavailable",
+        }, status="failed")
+    monkeypatch.setattr(_cloud.CodexCloud, "status", lambda _self, _handle: _cloud.CloudStatus(status, status, "", ""))
+
+    launcher = BridgeLauncher(str(db), PRINCIPAL, PROJECT)
+    existing = launcher.latest_cloud_job(f"{PROJECT}/A")
+    job = launcher.job("existing")
+    assert job["status"] == status
+    assert job["last_poll_error"] is None
+    assert existing is None
+
+
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(
     service: ProjectTaskService, landed: tuple[Path, str],
 ) -> None:
@@ -377,6 +414,74 @@ def test_full_cloud_slots_leave_the_task_unclaimed(service: ProjectTaskService, 
     assert not launcher.launches
     assert board_task(service)["status"] == "todo"
     assert f"waiting {PROJECT}/A cloud concurrency limit reached" in events
+
+
+def test_dispatch_adopts_and_polls_the_job_occupying_the_only_cloud_slot(
+    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge.cli import build_parser
+
+    admit(service, None)
+    repo, sha = landed
+    _git(repo, "remote", "add", "origin", "https://github.com/org/repo.git")
+    config = tmp_path / "code-bridge.toml"
+    config.write_text(
+        f'[concurrency]\nslot_dir = "{(tmp_path / "slots").as_posix()}"\n'
+        '[cloud]\nconcurrency = 1\n[cloud.codex.envs]\n"org/repo" = "env-123"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(_concurrency.CONFIG_ENV, str(config))
+    monkeypatch.setattr(_dispatch, "_resolve_store_db", lambda _path: service.path)
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+            "repo": "org/repo", "env_id": "env-123", "land": True,
+        }, status="running")
+
+    def choose(tier: str, **kwargs: Any) -> Any:
+        busy = kwargs.get("occupied_slots", {})
+        if "available_engines" not in kwargs:
+            decision = RoutingDecision(tier, None, None, None, "no_eligible_provider", False)
+        elif "codex" in busy:
+            decision = RoutingDecision(tier, None, None, None, "wait_for_slot", False, busy=busy)
+        else:
+            decision = codex_placement({}, tier)[0]
+        return SimpleNamespace(decision=decision, readings={})
+
+    def unexpected_submit(*_args: Any) -> str:
+        pytest.fail("The dispatcher submitted a duplicate cloud job")
+
+    def status(_provider: Any, handle: str) -> _cloud.CloudStatus:
+        polls.append(handle)
+        return _cloud.CloudStatus("done", "completed", "", "")
+
+    def land_job(store: Any, registry: Any, job: dict[str, Any], **_kwargs: Any) -> dict[str, str]:
+        pr_url = "https://github.com/org/repo/pull/7"
+        _cloud._write(store, registry, job["job_id"], {
+            **job, "landed_at": 1.0, "pr_url": pr_url, "pushed_sha": sha,
+        }, status="done")
+        return {"pr_url": pr_url}
+
+    polls: list[str] = []
+    monkeypatch.setattr(_dispatch._routing, "choose", choose)
+    monkeypatch.setattr(BridgeLauncher, "launch_cloud", unexpected_submit)
+    monkeypatch.setattr(_cloud.CodexCloud, "status", status)
+    monkeypatch.setattr(_dispatch._cloud_land, "land_job", land_job)
+    launcher = BridgeLauncher(str(db), PRINCIPAL, PROJECT)
+
+    args = build_parser().parse_args(
+        ["dispatch", "--project", PROJECT, "--once", "--db", str(db), "--repo-root", f"org/repo={repo}"],
+    )
+    assert not launcher.cloud_free("codex")
+    assert _dispatch._dispatch_main(args) == 0
+    assert board_task(service)["status"] == "claimed"
+    assert board_task(service)["dispatches"][-1]["job_ref"] == "existing"
+
+    assert _dispatch._dispatch_main(args) == 0
+    assert polls == ["provider-task"]
+    assert board_task(service)["status"] == "done"
+    assert launcher.cloud_free("codex")
 
 
 @pytest.mark.parametrize(("cloud_limit", "provider_limit", "expected"), [(20, 20, 3), (20, 1, 1), (2, 20, 2)])
