@@ -156,6 +156,26 @@ def channel_for(registry, cwd, job_id, *, network="on"):
     )
 
 
+@pytest.mark.parametrize(("preset", "ticket_class"), [
+    ("with-production", "delete_files"),
+    ("solo-dev", "package_install"),
+])
+def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ticket_class):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "total", "--preset", preset) == 0
+    channel = channel_for(registry, cwd, "compound")
+    command = "python -m pip install x; rm -rf build"
+    ticket, _ = channel._submit(request(cwd, command), command)
+    assert ticket.status == "pending"
+    assert ticket.request.payload["ticket_class"] == ticket_class
+
+    if preset == "solo-dev":
+        assert configure(registry, "total", "--preset", "with-production") == 0
+    with pytest.raises(_registry.OwnerDecisionRequired, match=r"class delete_files"):
+        registry.decide(ticket, "approved", "ceo", None, ceo=True)
+    assert registry.inspect(ticket.approval_id).status == "pending"
+
+
 def test_mode_switch_revokes_cards_in_existing_hand(autonomy_registry):
     cwd, registry = autonomy_registry
     assert configure(registry, "total", "--preset", "with-production") == 0
