@@ -37,7 +37,13 @@ from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import _key as project_key
-from lazytools.projects.task_fields import RequestedPlacement, requested_placement, routing_fields, touches_overlap
+from lazytools.projects.task_fields import (
+    RequestedPlacement,
+    dispatch_missing_fields,
+    requested_placement,
+    routing_fields,
+    touches_overlap,
+)
 from lazytools.projects.task_fields import task_id as board_task_id
 from lazytools.projects.task_service import (
     AttemptContinuation,
@@ -1538,8 +1544,14 @@ def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str],
             if task.status == "todo" and task.data.get("start_hold")}
     for identifier, task in held.items():
         emit(f"held {project_id}/{identifier}" + (f" ({task.hold_reason})" if task.hold_reason else ""))
+    incomplete = {task.task_id.rsplit("/", 1)[1]: dispatch_missing_fields(task.data) for task in tasks
+                  if task.status == "todo" and dispatch_missing_fields(task.data)}
+    for identifier, missing in incomplete.items():
+        emit(f"not-dispatchable {project_id}/{identifier} {', '.join(missing)}")
     remaining = {task.task_id.rsplit("/", 1)[1]: set(task.data.get("dependency_ids", []))
-                 for task in tasks if task.status == "todo" and task.task_id.rsplit("/", 1)[1] not in held}
+                 for task in tasks if task.status == "todo"
+                 and task.task_id.rsplit("/", 1)[1] not in held
+                 and task.task_id.rsplit("/", 1)[1] not in incomplete}
     done = {task.task_id.rsplit("/", 1)[1] for task in tasks if task.status == "done"}
     number = 0
     while remaining:

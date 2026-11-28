@@ -26,6 +26,7 @@ from lazytools.code_bridge import (
 )
 from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
 from lazytools.connectors.projects.tools import _resolve_store_db
+from lazytools.projects.task_fields import dispatch_missing_fields
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
 
@@ -177,6 +178,14 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
     checked_roots: set[tuple[str, Path]] = set()
     for task in active:
         data = task.data
+        missing = dispatch_missing_fields(data)
+        if missing:
+            fields = ", ".join(missing)
+            findings.append(_finding(
+                "warning", "task-not-dispatchable", task.task_id,
+                f"task is missing dispatcher fields: {fields}",
+                f"Use projects_edit_task to set: {fields}.",
+            ))
         slug = str(data.get("repo") or "")
         root = roots.get(slug.casefold())
         requested = str(data.get("requested_placement") or data.get("effective_placement") or "local")
@@ -185,9 +194,10 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         if root is None and cwd_slug and (cwd_slug == slug.casefold() or (not slug and requested != "cloud")):
             root = Path.cwd().resolve()
         if root is None:
-            findings.append(_finding("error", "repo-root-unresolved", task.task_id,
-                f"no local root resolves for repository {slug or '(missing slug)'}",
-                "Pass --repo-root SLUG=PATH (or run from that repository)."))
+            if "repo" not in missing:
+                findings.append(_finding("error", "repo-root-unresolved", task.task_id,
+                    f"no local root resolves for repository {slug or '(missing slug)'}",
+                    "Pass --repo-root SLUG=PATH (or run from that repository)."))
         else:
             key = (slug, root)
             if key not in checked_roots:

@@ -374,13 +374,30 @@ def test_restart_adopts_submitted_job_without_launching_again() -> None:
 
 def test_dry_run_prints_topological_waves_without_claiming() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
+    for row in service.rows.values():
+        row.update(checks=["ruff check src"], requested_profile="default")
     _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
     assert events == ["wave 1: A", "ready p/A", "wave 2: B C", "ready p/B", "ready p/C", "wave 3: D", "ready p/D"]
     assert not service.claims
 
 
+def test_dry_run_reports_every_task_missing_dispatch_fields() -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    for row in service.rows.values():
+        row.update(checks=["ruff check src"], requested_profile="default")
+    service.rows["B"].pop("checks")
+    service.rows["C"].pop("requested_profile")
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert "not-dispatchable p/B checks" in events
+    assert "not-dispatchable p/C requested_placement/requested_profile" in events
+    assert "ready p/A" in events
+    assert not service.claims
+
+
 def test_dry_run_holds_start_held_task_and_blocks_its_dependants() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
+    for row in service.rows.values():
+        row.update(checks=["ruff check src"], requested_profile="default")
     service.rows["A"].update(start_hold=True, hold_reason="waiting on data release")
 
     def reader(_service: Any, project: str) -> list[Task]:

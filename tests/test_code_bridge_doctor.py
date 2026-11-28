@@ -66,6 +66,24 @@ def test_missing_projects_store(monkeypatch, tmp_path: Path) -> None:
     assert "projects-store-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
 
+def test_incomplete_tasks_each_get_a_fix_warning(monkeypatch, tmp_path: Path) -> None:
+    tasks = [
+        Task("p/ready", "1", "todo", {"repo": "owner/repo", "checks": ["ruff check src"],
+                                        "requested_placement": "local"}, None),
+        Task("p/no-checks", "1", "todo", {"repo": "owner/repo", "requested_placement": "local"}, None),
+        Task("p/no-route", "1", "todo", {"repo": "owner/repo", "checks": ["ruff check src"]}, None),
+    ]
+    _fake_project(monkeypatch, tmp_path, tasks[0])
+    monkeypatch.setattr(_doctor, "_tasks", lambda _service, _project: tasks)
+    monkeypatch.setattr(_doctor, "_git_findings", lambda _slug, _root: [])
+    monkeypatch.setattr(_doctor, "_command_findings", lambda _task, _data, _root: [])
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+    warnings = [item for item in _doctor.check_project("p", _args(tmp_path))
+                if item.code == "task-not-dispatchable"]
+    assert [item.subject for item in warnings] == ["p/no-checks", "p/no-route"]
+    assert all("projects_edit_task" in item.fix for item in warnings)
+
+
 def test_gh_auth_is_checked_only_for_land(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "done", {}, None)
     _fake_project(monkeypatch, tmp_path, task)
@@ -232,13 +250,14 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
 
-def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
+def test_cloud_task_without_repo_is_a_dispatchability_warning(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)
     monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
     monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
     codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
-    assert "repo-root-unresolved" in codes
+    assert "task-not-dispatchable" in codes
+    assert "repo-root-unresolved" not in codes
 
 
 def test_preset_class_without_a_live_card_is_flagged(monkeypatch, tmp_path: Path, provision_bridge_approver) -> None:
