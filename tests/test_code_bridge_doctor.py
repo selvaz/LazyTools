@@ -192,3 +192,35 @@ def test_cloud_preflight_receives_requested_network(monkeypatch, tmp_path: Path)
     data["requested_network"] = False
     _doctor.check_project("p", _args(tmp_path))
     assert networks == [True, False]
+
+
+def test_task_without_repo_runs_in_the_dispatcher_repository(monkeypatch, tmp_path: Path) -> None:
+    """Load test 5: tasks without `repo` use the dispatcher's own checkout, as dispatch does."""
+    task = Task("p/t", "1", "todo", {"requested_placement": "local", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
+    monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+    codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
+    assert "repo-root-unresolved" not in codes and "engine-cli-missing" not in codes
+
+
+def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> None:
+    """Codex is found the way jobs launch it (CODEX_BIN, PATH, app install dir), not by PATH alone."""
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda engine: engine == "codex")
+    assert "engine-cli-missing" not in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: False)
+    assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+
+
+def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
+    monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
+    codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
+    assert "repo-root-unresolved" in codes

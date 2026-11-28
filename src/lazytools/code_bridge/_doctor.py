@@ -14,7 +14,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from lazytools.code_bridge import _cloud, _cloud_preflight, _coder, _concurrency, _credentials, _registry, _store
+from lazytools.code_bridge import (
+    _cloud,
+    _cloud_preflight,
+    _coder,
+    _concurrency,
+    _credentials,
+    _installed,
+    _registry,
+    _store,
+)
 from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService
@@ -36,6 +45,11 @@ class Finding:
 def _finding(severity: Literal["error", "warning"], code: str, subject: str,
              message: str, fix: str) -> Finding:
     return Finding(severity, code, subject, message, fix)
+
+
+def _engine_name(engine: str) -> str:
+    """Router names (claude_code) and bridge names (claude) for the same engine."""
+    return "claude" if engine in {"claude_code", "claude"} else engine
 
 
 def _mappings(args: argparse.Namespace) -> tuple[dict[str, Path], list[Finding]]:
@@ -165,9 +179,12 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         data = task.data
         slug = str(data.get("repo") or "")
         root = roots.get(slug.casefold())
-        if root is None and slug and cwd_slug == slug.casefold():
+        requested = str(data.get("requested_placement") or data.get("effective_placement") or "local")
+        # A LOCAL task without `repo` runs in the dispatcher's own repository, exactly as dispatch does;
+        # a cloud task always needs an explicit repository (dispatch refuses it otherwise).
+        if root is None and cwd_slug and (cwd_slug == slug.casefold() or (not slug and requested != "cloud")):
             root = Path.cwd().resolve()
-        if not slug or root is None:
+        if root is None:
             findings.append(_finding("error", "repo-root-unresolved", task.task_id,
                 f"no local root resolves for repository {slug or '(missing slug)'}",
                 "Pass --repo-root SLUG=PATH (or run from that repository)."))
@@ -205,7 +222,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             engines = data.get("engine_preference") or ("codex", "claude")
             if isinstance(engines, str):
                 engines = (engines,)
-            if not any(shutil.which(str(engine)) for engine in engines):
+            if not any(_installed.engine_available(_engine_name(str(engine))) for engine in engines):
                 findings.append(_finding("error", "engine-cli-missing", task.task_id,
                     f"none of the router's engine CLIs is installed: {', '.join(map(str, engines))}",
                     "Install Codex or Claude Code, or change engine_preference."))
