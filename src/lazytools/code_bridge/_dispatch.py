@@ -1705,6 +1705,23 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
             knowledge_store.close()
 
 
+def _cloud_environments(slug: str, config: _cloud.CloudConfig) -> tuple[dict[Engine, str], list[str]]:
+    """Resolve the cloud environments the dispatcher can route to."""
+    environments: dict[Engine, str] = {}
+    errors: list[str] = []
+    for family in ENGINES:
+        engine = _routing.bridge_engine(family)
+        routine = config.default_routine if engine == "claude" else None
+        if engine == "claude" and routine is None:
+            errors.append("Claude cloud has no default routine")
+            continue
+        try:
+            environments[family] = _cloud.provider(engine).env_for(slug, config, routine)
+        except CloudError as exc:
+            errors.append(str(exc))
+    return environments, errors
+
+
 def _routers(
     db_path: Path | None, repo_roots: dict[str, Path], cloud_free: Callable[[str], bool] | None = None,
 ) -> tuple[LocalRouter, CloudPlacer]:
@@ -1733,18 +1750,7 @@ def _routers(
         repo = _dispatch_launch.cloud_repo(repo_roots, task)
         slug = _cloud.repo_slug(_cloud.repo_root(repo))
         config = _cloud.load_config()
-        environments: dict[Engine, str] = {}
-        errors = []
-        for family in ENGINES:
-            engine = _routing.bridge_engine(family)
-            routine = config.default_routine if engine == "claude" else None
-            if engine == "claude" and routine is None:
-                errors.append("Claude cloud has no default routine")
-                continue
-            try:
-                environments[family] = _cloud.provider(engine).env_for(slug, config, routine)
-            except CloudError as exc:
-                errors.append(str(exc))
+        environments, errors = _cloud_environments(slug, config)
         if not environments:
             raise NoCloudEnvironment(f"{slug}: {' | '.join(errors)}")
         busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"

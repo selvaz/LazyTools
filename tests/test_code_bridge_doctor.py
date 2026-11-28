@@ -148,3 +148,14 @@ def test_knowledge_store_checked_only_when_enabled(monkeypatch, tmp_path: Path) 
     assert "knowledge-store-missing" not in {f.code for f in _doctor.check_project("p", _args(tmp_path))}
     findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=str(knowledge)))
     assert any(f.code == "knowledge-store-missing" and f.severity == "error" for f in findings)
+
+
+def test_claude_routine_satisfies_cloud_environment(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "cloud"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    config = _cloud.CloudConfig(default_routine="work", routines={"work": {"repo": "owner/repo"}})
+    monkeypatch.setattr(_doctor._cloud, "load_config", lambda: config)
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert not any(f.code in {"cloud-env-missing", "cloud-preflight"} for f in findings)
+    config = _cloud.CloudConfig(default_routine="work", routines={"work": {"repo": "other/repo"}})
+    assert any(f.code == "cloud-env-missing" for f in _doctor.check_project("p", _args(tmp_path)))

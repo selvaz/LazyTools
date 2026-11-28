@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from lazytools.code_bridge import _cloud, _cloud_preflight, _coder, _concurrency, _credentials, _registry, _store
-from lazytools.code_bridge._dispatch import TERMINAL, _tasks
+from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
@@ -185,15 +185,18 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         placement = str(data.get("requested_placement") or data.get("effective_placement") or "local")
         cloud_allowed = placement == "cloud" or (placement == "auto" and getattr(args, "allow_cloud", True))
         if cloud_allowed and slug:
-            env_id = config.envs.get("codex", {}).get(slug.casefold())
-            if not env_id:
+            environments, errors = _cloud_environments(slug, config)
+            env_id = environments.get("codex")
+            if not environments:
                 findings.append(_finding("error", "cloud-env-missing", task.task_id,
-                    f"no Codex Cloud environment is mapped for {slug}",
-                    "Add the slug under [cloud.codex.envs] in code-bridge.toml."))
-            elif root is not None:
+                    f"no cloud environment is available for {slug}: {' | '.join(errors)}",
+                    "Configure a Codex environment or a Claude routine for this repository."))
+            elif env_id and root is not None:
                 result = _cloud_preflight.check(repo=slug, env_id=env_id, brief=str(data.get("text") or ""), root=root,
                                                 network=str(data.get("requested_network") or "off") == "on")
-                severity: Literal["error", "warning"] = "warning" if "manifest is missing" in result.reason else "error"
+                severity: Literal["error", "warning"] = (
+                    "warning" if "manifest is missing" in result.reason or len(environments) > 1 else "error"
+                )
                 if not result.eligible:
                     findings.append(_finding(severity, "cloud-preflight", task.task_id, result.reason,
                                              f"Run cloud-preflight probe --repo {root}."))
