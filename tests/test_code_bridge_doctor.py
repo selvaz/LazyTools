@@ -136,3 +136,15 @@ def test_missing_store_is_fine_when_it_can_be_created(tmp_path: Path) -> None:
     blocker.write_text("x")
     problem = _doctor._writable_store(blocker / "bridge.sqlite", "bridge-store-missing", "bridge")
     assert problem is not None and problem.severity == "error"
+
+
+def test_knowledge_store_checked_only_when_enabled(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "done", {}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file")
+    knowledge = blocker / "knowledge.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_KNOWLEDGE_DB", str(knowledge))
+    assert "knowledge-store-missing" not in {f.code for f in _doctor.check_project("p", _args(tmp_path))}
+    findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=str(knowledge)))
+    assert any(f.code == "knowledge-store-missing" and f.severity == "error" for f in findings)

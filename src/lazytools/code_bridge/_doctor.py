@@ -213,10 +213,12 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                                  "Create it and grant the dispatcher write access."))
     registry_path = Path(getattr(args, "registry_db", None) or _registry._registry_path() or "")
     bridge_path = Path(getattr(args, "db", None) or _store.default_db_path()).expanduser().resolve()
-    knowledge_path = Path(getattr(args, "knowledge_db", None) or os.environ.get("LAZYTOOLS_KNOWLEDGE_DB", "~/.lazytools/knowledge.sqlite")).expanduser().resolve()
-    for path, code, label in ((bridge_path, "bridge-store-missing", "bridge"),
-                              (registry_path, "registry-store-missing", "registry"),
-                              (knowledge_path, "knowledge-store-missing", "knowledge")):
+    stores = [(bridge_path, "bridge-store-missing", "bridge"),
+              (registry_path, "registry-store-missing", "registry")]
+    if getattr(args, "knowledge_db", None):
+        knowledge_path = Path(args.knowledge_db).expanduser().resolve()
+        stores.append((knowledge_path, "knowledge-store-missing", "knowledge"))
+    for path, code, label in stores:
         problem = _writable_store(path, code, label)
         if problem:
             findings.append(problem)
