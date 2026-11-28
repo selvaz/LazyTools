@@ -28,7 +28,7 @@ TASK_URL = "https://chatgpt.com/codex/tasks/task_e_abc123"
 
 FAKE_CODEX = textwrap.dedent(
     """
-    import json, os, re, sys
+    import argparse, json, os, re, sys
     from pathlib import Path
 
     args = sys.argv[1:]
@@ -38,6 +38,13 @@ FAKE_CODEX = textwrap.dedent(
     if args[:1] != ["cloud"]:
         sys.exit(64)
     verb = args[1]
+    if verb == "exec":
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        for option in ("-c", "--config", "--env", "--attempts", "--enable", "--disable", "--branch"):
+            parser.add_argument(option)
+        parser.parse_args(args[2:])
+        if os.environ.get("FAKE_CODEX_ERROR_LOG"):
+            Path("error.log").write_text("account_id=acct-secret\\n", encoding="utf-8")
     if verb == "apply" and os.environ.get("FAKE_CODEX_PARTIAL"):
         Path("half_applied.txt").write_text("partial\\n", encoding="utf-8")
         print("apply failed midway", file=sys.stderr)
@@ -299,9 +306,9 @@ def test_cloud_preflight_probe_bootstraps_from_report_diff(cloud, tmp_path, monk
     assert not (cloud.repo / ".bridge/report.md").exists()
     submit, status, fetch = cloud.calls()
     assert submit["argv"] == [
-        "cloud", "exec", "--env", "env_widgets", "--branch", "main", "--repo", "acme/widgets"
+        "cloud", "exec", "--env", "env_widgets", "--branch", "main"
     ]
-    assert cloud.repo != Path(submit["cwd"]) and cloud.repo not in Path(submit["cwd"]).parents
+    assert Path(submit["cwd"]).resolve() == cloud.repo.resolve()
     assert cloud.repo != Path(status["cwd"]) and cloud.repo not in Path(status["cwd"]).parents
     assert cloud.repo != Path(fetch["cwd"]) and cloud.repo not in Path(fetch["cwd"]).parents
     assert status["argv"][1] == "status" and fetch["argv"][1] == "diff"
@@ -423,9 +430,9 @@ def test_submit_stores_handle_and_where_cloud(cloud, capsys):
     argv = call["argv"]
     # The brief travels on stdin, never as a command-line argument.
     assert argv == [
-        "cloud", "exec", "--env", "env_widgets", "--branch", "feature-x", "--repo", "acme/widgets"
+        "cloud", "exec", "--env", "env_widgets", "--branch", "feature-x"
     ]
-    assert cloud.repo != Path(call["cwd"]) and cloud.repo not in Path(call["cwd"]).parents
+    assert Path(call["cwd"]).resolve() == cloud.repo.resolve()
     assert call["stdin"].startswith(_cloud.CLOUD_PREAMBLE)
     assert call["stdin"].endswith("Add a feature" + _cloud.CLOUD_REPORT_SUFFIX)
 
@@ -441,7 +448,7 @@ def test_submit_passes_a_long_brief_on_stdin(cloud, capsys):
     brief.write_text("# Goal\n\n" + "x" * 40_000 + "\nEND-OF-BRIEF\n", encoding="utf-8")
     assert _run_cloud(cloud, "--task", "@" + str(brief)) == 0
     (call,) = cloud.calls()
-    assert len(call["argv"]) == 8
+    assert len(call["argv"]) == 6
     assert "END-OF-BRIEF" in call["stdin"] and len(call["stdin"]) > 40_000
 
 
@@ -699,6 +706,27 @@ def test_apply_runs_in_a_separate_worktree_and_does_not_push(cloud, capsys):
     # A second apply is refused rather than clobbering the first worktree.
     assert cli.main(["apply", job_id, "--db", str(cloud.db)]) == 1
     assert "already applied" in capsys.readouterr().err
+
+
+def test_fake_exec_rejects_unknown_options(cloud):
+    with pytest.raises(_cloud.CloudError):
+        _cloud.CodexCloud()._run("exec", "--repo", "acme/widgets", cwd=cloud.repo, input="test")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_exec_moves_codex_error_log_out_of_repo(cloud, monkeypatch, fail):
+    monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
+    if fail:
+        monkeypatch.setenv("FAKE_CODEX_FAIL", "exec")
+    provider = _cloud.CodexCloud()
+    if fail:
+        with pytest.raises(_cloud.CloudError):
+            provider.submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+    else:
+        provider.submit(repo_dir=cloud.repo, env_id="env_widgets", branch="main", prompt="test")
+    assert Path(cloud.calls()[0]["cwd"]).resolve() == cloud.repo.resolve()
+    assert not (cloud.repo / "error.log").exists()
+    assert len(list(provider._cli_dir().glob("exec-error-*.log"))) == 1
 
 
 def test_apply_moves_codex_error_log_out_of_worktree(cloud, monkeypatch, capsys):

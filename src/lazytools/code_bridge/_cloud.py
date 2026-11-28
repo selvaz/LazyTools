@@ -800,6 +800,12 @@ class CodexCloud:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def _move_error_log(self, directory: Path, verb: str) -> None:
+        log = directory / "error.log"
+        if log.is_file():
+            destination = self._cli_dir() / f"{verb}-error-{os.getpid()}-{time.time_ns()}.log"
+            log.replace(destination)
+
     def env_for(self, repo: str, config: CloudConfig, routine: str | None = None) -> str:
         if routine is not None:
             raise CloudError("--routine is only for --engine claude (claude.ai routines)")
@@ -838,9 +844,12 @@ class CodexCloud:
         # The brief goes on stdin, never on the command line: Windows caps a
         # command line at ~32K characters and long briefs are normal.
         # `codex cloud exec` without a QUERY argument reads it from stdin.
-        _, out, _ = self._run(
-            "exec", "--env", env_id, "--branch", branch, "--repo", repo_slug(repo_dir), input=prompt
-        )
+        try:
+            _, out, _ = self._run(
+                "exec", "--env", env_id, "--branch", branch, cwd=repo_dir, input=prompt
+            )
+        finally:
+            self._move_error_log(repo_dir, "exec")
         handle, url = parse_submit(out)
         return Submission(handle=url or handle, url=url, env_id=env_id, raw=redact(out))
 
@@ -951,10 +960,7 @@ class CodexCloud:
         try:
             return redact(self._run("apply", handle, cwd=worktree)[1])
         finally:
-            log = worktree / "error.log"
-            if log.is_file():
-                destination = self._cli_dir() / f"apply-error-{os.getpid()}-{time.time_ns()}.log"
-                log.replace(destination)
+            self._move_error_log(worktree, "apply")
 
 
 def _claude_provider() -> CloudProvider:
