@@ -14,6 +14,12 @@ from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
 _START_WAIT_SECONDS = 60.0
+_STORE_ENV_VARS = ("LAZYTOOLS_PROJECTS_STORE_DB", "LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB",
+                   "LAZYTOOLS_KNOWLEDGE_DB")
+
+
+def _absolute(path: str) -> str:
+    return str(Path(path).expanduser().resolve())
 
 
 class DispatchTools:
@@ -24,7 +30,9 @@ class DispatchTools:
         if launch_mode is not None and launch_mode not in _launch.MODES:
             raise ValueError(f"launch_mode must be one of {_launch.MODES}")
         self.allow_write = allow_write
-        self.projects_db = _resolve_store_db(projects_db)
+        resolved = _resolve_store_db(projects_db)
+        # Absolute, so the dispatcher (possibly in another cwd) opens this store and computes the same owner lock.
+        self.projects_db = _absolute(resolved) if resolved and resolved != ":memory:" else resolved
         self.launch_mode = launch_mode
 
     @staticmethod
@@ -96,14 +104,18 @@ class DispatchTools:
         for slug, path in (repo_roots or {}).items():
             if not slug or not path or "=" in slug:
                 raise ValueError("repo_roots must map repository slugs to paths")
-            argv.extend(["--repo-root", f"{slug}={path}"])
+            argv.extend(["--repo-root", f"{slug}={_absolute(path)}"])
         if worktree_root:
-            argv.extend(["--worktree-root", worktree_root])
+            argv.extend(["--worktree-root", _absolute(worktree_root)])
         if land:
             argv.append("--land")
         env = dict(os.environ)
         if self.projects_db:
             env["LAZYTOOLS_PROJECTS_STORE_DB"] = self.projects_db
+        # The child may run in another directory (cwd): pass every path as this server resolves it.
+        for name in _STORE_ENV_VARS:
+            if env.get(name) and env[name] != ":memory:":
+                env[name] = _absolute(env[name])
         log = self._log(project)
         offset = log.stat().st_size if log.exists() else 0
         pid = cli._spawn_detached(argv, log, env=env, cwd=resolved_cwd)

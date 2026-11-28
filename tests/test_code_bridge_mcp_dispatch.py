@@ -93,7 +93,8 @@ def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pyt
     assert result["owner"] == {"pid": 456, "instance_id": "abc"}
     assert calls[0][2]["cwd"] is None
     assert calls[0][0][3:] == ["dispatch", "--project", "p", "--supervise", "--json", "--repo-root",
-                              "repo=checkout", "--worktree-root", "worktrees", "--land"]
+                              f"repo={Path('checkout').resolve()}", "--worktree-root", str(Path("worktrees").resolve()),
+                              "--land"]
     owner = {"pid": 456, "instance_id": "abc"}
     owners = iter([owner, None])
     monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
@@ -219,3 +220,24 @@ def test_dispatch_knowledge_store_env_default(tmp_path: Path, monkeypatch: pytes
                               knowledge_db=explicit_path if explicit else None)
     assert _dispatch._dispatch_main(args) == 0
     assert stores == [explicit_path if explicit else env_path]
+
+
+def test_start_passes_absolute_store_paths_to_another_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "LAZYTOOLS_KNOWLEDGE_DB"):
+        monkeypatch.setenv(name, f"{name.lower()}.sqlite")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db="projects.sqlite")
+    assert tools.projects_db == str(tmp_path / "projects.sqlite")
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(kw) or 123)
+    owners = iter([None, {"pid": 456, "instance_id": "abc"}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p", cwd=str(checkout))["ok"]
+    env = calls[0]["env"]
+    assert env["LAZYTOOLS_PROJECTS_STORE_DB"] == str(tmp_path / "projects.sqlite")
+    for name in ("LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "LAZYTOOLS_KNOWLEDGE_DB"):
+        assert env[name] == str(tmp_path / f"{name.lower()}.sqlite")
