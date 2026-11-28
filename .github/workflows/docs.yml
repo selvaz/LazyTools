@@ -22,9 +22,12 @@ permissions:
   pages: write
   id-token: write
 
+# One group per ref: a newer push to the same PR cancels the older build, but PR builds never cancel each
+# other or a main deploy (a shared `pages` group made PR checks show as failed). The deploy job keeps the
+# single `pages` group GitHub Pages needs, without cancelling an in-progress deployment.
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -52,6 +55,9 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
