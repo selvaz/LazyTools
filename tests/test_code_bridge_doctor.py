@@ -5,6 +5,8 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lazybridge.policy import PolicyError
+
 from lazytools.code_bridge import _cloud, _dispatch, _doctor
 from lazytools.code_bridge._dispatch import Task
 from lazytools.projects.admission import TelemetryReading, WindowReading
@@ -230,6 +232,27 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     assert "engine-cli-missing" not in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
     monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: False)
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+
+
+def test_governed_launch_requires_matching_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+
+    def refused(*_args, **_kwargs):
+        raise PolicyError("Governed local launch refused. No green release check matches")
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", refused)
+    governed = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" in {item.code for item in governed}
+    assert "governed-launch-unavailable" not in {
+        item.code for item in _doctor.check_project("p", _args(tmp_path, launch_mode="legacy"))
+    }
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", lambda *_args, **_kwargs: object())
+    matched = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" not in {item.code for item in matched}
 
 
 def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:

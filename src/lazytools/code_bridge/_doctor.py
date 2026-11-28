@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from lazybridge.policy import PolicyError
+
 from lazytools.code_bridge import (
     _cloud,
     _cloud_preflight,
@@ -21,6 +23,7 @@ from lazytools.code_bridge import (
     _concurrency,
     _credentials,
     _installed,
+    _launch,
     _registry,
     _store,
 )
@@ -194,6 +197,23 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 findings.extend(_git_findings(slug, root))
                 checked_roots.add(key)
             findings.extend(_command_findings(task.task_id, data, root))
+            launch_mode = getattr(args, "launch_mode", None) or "auto"
+            if launch_mode != "legacy":
+                engines = data.get("engine_preference") or ("codex", "claude")
+                if isinstance(engines, str):
+                    engines = (engines,)
+                profile = str(data.get("requested_profile") or "default")
+                network = "on" if data.get("requested_network") else "off"
+                for engine in engines:
+                    try:
+                        _launch.resolve_launch(_engine_name(str(engine)), root, profile, network, launch_mode)
+                    except PolicyError as exc:
+                        if "Governed local launch refused" in str(exc):
+                            findings.append(_finding(
+                                "error", "governed-launch-unavailable", task.task_id, str(exc),
+                                "Pass --launch-mode legacy or record a matching green release check.",
+                            ))
+                            break
         for dependency in data.get("dependency_ids", []) or []:
             name = str(dependency).rsplit("/", 1)[-1]
             if name not in task_names:
