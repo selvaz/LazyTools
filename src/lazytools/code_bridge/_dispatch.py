@@ -27,6 +27,7 @@ from lazytools.code_bridge import (
     _dispatch_launch,
     _dispatch_workspace,
     _jobs,
+    _launch,
     _lockfile,
     _routing,
     _store,
@@ -39,7 +40,6 @@ from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import _key as project_key
 from lazytools.projects.task_fields import (
     RequestedPlacement,
-    dispatch_missing_fields,
     requested_placement,
     routing_fields,
     touches_overlap,
@@ -1339,6 +1339,10 @@ class Dispatcher:
             if (board_task.status != "todo" or data.get("start_hold") or data.get("owner")
                     or data.get("claimed_at") is not None or task_id in self.unsupported):
                 continue
+            if invalid := dispatch_missing_fields(data):
+                self.unsupported.add(task_id)
+                self._event("failed", task_id, f"not-dispatchable: {', '.join(invalid)}")
+                continue
             if data.get("review_of") or data.get("contract_id") or data.get("acceptance_contract"):
                 self.unsupported.add(task_id)
                 self._event("failed", task_id, "review/contract tasks not supported by dispatch v1")
@@ -1535,6 +1539,20 @@ class Dispatcher:
                 signal.signal(signal.SIGTERM, previous)
 
 
+def dispatch_missing_fields(data: dict[str, Any]) -> list[str]:
+    """Return fields that prevent the dispatcher from launching a task."""
+    invalid: list[str] = []
+    placement = data.get("requested_placement")
+    profile = data.get("requested_profile")
+    if placement and placement not in ("local", "cloud", "auto"):
+        invalid.append("requested_placement")
+    if profile and profile not in _launch.PROFILES:
+        invalid.append("requested_profile")
+    if placement == "cloud" and not data.get("repo"):
+        invalid.append("repo")
+    return invalid
+
+
 def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str], None] = print,
              task_reader: Callable[[ProjectTaskService, str], list[Task]] = _tasks) -> int:
     tasks = task_reader(service, project_id)
@@ -1544,6 +1562,9 @@ def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str],
             if task.status == "todo" and task.data.get("start_hold")}
     for identifier, task in held.items():
         emit(f"held {project_id}/{identifier}" + (f" ({task.hold_reason})" if task.hold_reason else ""))
+    for task in tasks:
+        if task.status == "todo" and not task.data.get("checks"):
+            emit(f"note {task.task_id} task has no checks; any new commit would mark it done")
     incomplete = {task.task_id.rsplit("/", 1)[1]: dispatch_missing_fields(task.data) for task in tasks
                   if task.status == "todo" and dispatch_missing_fields(task.data)}
     for identifier, missing in incomplete.items():

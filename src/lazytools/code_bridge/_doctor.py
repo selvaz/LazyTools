@@ -24,9 +24,8 @@ from lazytools.code_bridge import (
     _registry,
     _store,
 )
-from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
+from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks, dispatch_missing_fields
 from lazytools.connectors.projects.tools import _resolve_store_db
-from lazytools.projects.task_fields import dispatch_missing_fields
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
 
@@ -183,8 +182,14 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             fields = ", ".join(missing)
             findings.append(_finding(
                 "warning", "task-not-dispatchable", task.task_id,
-                f"task is missing dispatcher fields: {fields}",
-                f"Use projects_edit_task to set: {fields}.",
+                f"task has missing or invalid dispatcher fields: {fields}",
+                f"Use projects_edit_task to correct: {fields}.",
+            ))
+        if not data.get("checks"):
+            findings.append(_finding(
+                "warning", "task-without-checks", task.task_id,
+                "task has no checks; any new commit would mark it done",
+                "Use projects_edit_task to add checks that verify the work.",
             ))
         slug = str(data.get("repo") or "")
         root = roots.get(slug.casefold())

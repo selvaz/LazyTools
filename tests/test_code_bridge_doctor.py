@@ -78,10 +78,13 @@ def test_incomplete_tasks_each_get_a_fix_warning(monkeypatch, tmp_path: Path) ->
     monkeypatch.setattr(_doctor, "_git_findings", lambda _slug, _root: [])
     monkeypatch.setattr(_doctor, "_command_findings", lambda _task, _data, _root: [])
     monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
-    warnings = [item for item in _doctor.check_project("p", _args(tmp_path))
-                if item.code == "task-not-dispatchable"]
-    assert [item.subject for item in warnings] == ["p/no-checks", "p/no-route"]
-    assert all("projects_edit_task" in item.fix for item in warnings)
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert not [item for item in findings if item.code == "task-not-dispatchable"]
+    warnings = [item for item in findings if item.code == "task-without-checks"]
+    assert [item.subject for item in warnings] == ["p/no-checks"]
+    assert warnings[0].severity == "warning"
+    assert "any new commit" in warnings[0].message
+    assert "projects_edit_task" in warnings[0].fix
 
 
 def test_gh_auth_is_checked_only_for_land(monkeypatch, tmp_path: Path) -> None:

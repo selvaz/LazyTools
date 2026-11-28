@@ -18,18 +18,6 @@ _TEXT_FIELDS = (
 )
 
 
-def dispatch_missing_fields(task: dict[str, Any]) -> list[str]:
-    """Return task fields required before the dispatcher can consider an open task."""
-    missing: list[str] = []
-    if task.get("requested_placement") == "cloud" and not task.get("repo"):
-        missing.append("repo")
-    if not task.get("checks"):
-        missing.append("checks")
-    if not task.get("requested_placement") and not task.get("requested_profile"):
-        missing.append("requested_placement/requested_profile")
-    return missing
-
-
 def task_id(task: dict[str, Any], index: int) -> str:
     return task.get("task_id") or f"@{index}"
 

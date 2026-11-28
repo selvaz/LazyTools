@@ -381,16 +381,33 @@ def test_dry_run_prints_topological_waves_without_claiming() -> None:
     assert not service.claims
 
 
-def test_dry_run_reports_every_task_missing_dispatch_fields() -> None:
+def test_dry_run_matches_default_dispatch_and_notes_missing_checks() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
-    for row in service.rows.values():
-        row.update(checks=["ruff check src"], requested_profile="default")
-    service.rows["B"].pop("checks")
-    service.rows["C"].pop("requested_profile")
     _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
-    assert "not-dispatchable p/B checks" in events
-    assert "not-dispatchable p/C requested_placement/requested_profile" in events
-    assert "ready p/A" in events
+    assert [line for line in events if line.startswith("wave ")] == [
+        "wave 1: A", "wave 2: B C", "wave 3: D"]
+    assert "note p/A task has no checks; any new commit would mark it done" in events
+    assert not any(line.startswith(("not-dispatchable", "blocked")) for line in events)
+    assert not service.claims
+    launcher = FakeLauncher(service)
+    runner(service, launcher, []).pass_once()
+    assert launcher.launches == ["A"]
+
+
+@pytest.mark.parametrize("fields,problem", [
+    ({"requested_placement": "cloud"}, "repo"),
+    ({"requested_placement": "elsewhere"}, "requested_placement"),
+    ({"requested_profile": "unknown"}, "requested_profile"),
+])
+def test_invalid_dispatch_fields_block_dry_run_and_launch(fields: dict[str, str], problem: str) -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["A"].update(fields)
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert f"not-dispatchable p/A {problem}" in events
+    assert "blocked p/B" in events
+    launcher = FakeLauncher(service)
+    runner(service, launcher, []).pass_once()
+    assert not launcher.launches
     assert not service.claims
 
 
