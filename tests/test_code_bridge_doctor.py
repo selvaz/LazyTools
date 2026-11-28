@@ -255,6 +255,16 @@ def test_governed_launch_requires_matching_release_check(monkeypatch, tmp_path: 
     assert "governed-launch-unavailable" not in {item.code for item in matched}
 
 
+def test_auto_claim_requires_green_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.delenv("LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT", raising=False)
+    monkeypatch.setattr(_doctor._launch, "_compile", lambda *_args: ({"eligible": False,
+                        "ineligibility_reasons": ["No green release check"]}, None))
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert any(f.code == "governed-launch-unavailable" for f in findings)
+
+
 def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)

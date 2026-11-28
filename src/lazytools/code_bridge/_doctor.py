@@ -199,6 +199,8 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             findings.extend(_command_findings(task.task_id, data, root))
             launch_mode = getattr(args, "launch_mode", None) or "auto"
             if launch_mode != "legacy":
+                if launch_mode == "auto":
+                    launch_mode = "governed"  # Dispatcher launches carry a task claim.
                 engines = data.get("engine_preference") or ("codex", "claude")
                 if isinstance(engines, str):
                     engines = (engines,)
