@@ -239,6 +239,7 @@ class Dispatcher:
         # Accepted, published tasks awaiting landing; drained after every claimed task is settled.
         self.landings: list[tuple[Task, Path, str, str, list[str]]] = []
         self.unsupported: set[str] = set()
+        self.invalid_fields: set[str] = set()
         self.waiting: dict[str, str] = {}
         self.seen_tickets: set[str] = set()
         self.waiting_tickets: set[str] = set()
@@ -1313,6 +1314,10 @@ class Dispatcher:
         self._land_settled()
         tasks = self.task_reader(self.service, self.project_id)
         self._surface_approvals(tasks)
+        corrected = {task.task_id for task in tasks
+                     if task.task_id in self.invalid_fields and not dispatch_missing_fields(task.data)}
+        self.invalid_fields.difference_update(corrected)
+        self.unsupported.difference_update(corrected)
         self.waiting = {task.task_id: self.waiting[task.task_id] for task in tasks
                         if task.status == "todo" and not task.data.get("start_hold")
                         and task.task_id in self.waiting and task.task_id not in self.unsupported}
@@ -1341,6 +1346,7 @@ class Dispatcher:
                 continue
             if invalid := dispatch_missing_fields(data):
                 self.unsupported.add(task_id)
+                self.invalid_fields.add(task_id)
                 self._event("failed", task_id, f"not-dispatchable: {', '.join(invalid)}")
                 continue
             if data.get("review_of") or data.get("contract_id") or data.get("acceptance_contract"):

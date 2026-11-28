@@ -188,6 +188,23 @@ def test_graph_runs_in_topological_parallel_waves() -> None:
     assert launcher.launches == ["A", "B", "C", "D"]
 
 
+def test_corrected_invalid_task_is_dispatched_without_restart() -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["B"]["requested_profile"] = "unknown"
+    launcher = FakeLauncher(service)
+    dispatch = runner(service, launcher, events)
+    dispatch.pass_once()
+    assert "failed p/B not-dispatchable: requested_profile" in events
+    service.rows["B"]["requested_profile"] = "default"
+    launcher.finish("A")
+    dispatch.pass_once()
+    assert launcher.launches == ["A", "B", "C"]
+    launcher.finish("B")
+    launcher.finish("C")
+    dispatch.pass_once()
+    assert launcher.launches == ["A", "B", "C", "D"]
+
+
 @pytest.mark.parametrize("second,parallel", [
     ("src/**/dispatch*.py", False), ("tests/*.py", True),
 ])
