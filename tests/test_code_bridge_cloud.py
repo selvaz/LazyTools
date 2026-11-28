@@ -26,6 +26,40 @@ from lazytools.code_bridge._concurrency import EngineSlot
 
 TASK_URL = "https://chatgpt.com/codex/tasks/task_e_abc123"
 
+
+@pytest.mark.parametrize("operation", ["diff", "apply"])
+@pytest.mark.parametrize("first_duration", [10.0, 299.0])
+def test_provider_retries_respect_total_timeout(monkeypatch, tmp_path, operation, first_duration):
+    now = [0.0]
+    timeouts = []
+    monkeypatch.setattr(_cloud.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_cloud.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(_cloud, "_codex_argv", lambda: ["codex"])
+
+    def run(_argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        if len(timeouts) == 1:
+            now[0] += first_duration
+            return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 503")
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(_cloud.subprocess, "run", run)
+    prov = _cloud.CodexCloud()
+    def call():
+        if operation == "diff":
+            return _cloud._completed_task_diff(prov, {"cloud_handle": "task", "status": "done"})
+        return _cloud._retry_transient_provider_call(
+            lambda timeout: prov.apply("task", worktree=tmp_path, timeout=timeout)
+        )
+
+    if first_duration == 299.0:
+        with pytest.raises(_cloud.CloudError, match="503"):
+            call()
+        assert timeouts == [300.0]
+    else:
+        assert call() == "ok"
+        assert timeouts == [300.0, 289.0]
+
 FAKE_CODEX = textwrap.dedent(
     """
     import json, os, re, sys

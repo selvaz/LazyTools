@@ -174,12 +174,19 @@ def _retry_transient_provider_call(call: Any) -> Any:
     """Retry a diff/apply provider call with backoff inside its existing call timeout."""
     deadline = time.monotonic() + CLI_TIMEOUT
     delay = PROVIDER_RETRY_BASE_DELAY
+    last_error: BaseException | None = None
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if last_error is not None:
+                raise last_error
+            raise CloudError("cloud provider call timed out")
         try:
-            return call()
+            return call(remaining)
         except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
             if not _TRANSIENT_PROVIDER_RE.search(str(exc)):
                 raise
+            last_error = exc
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise
@@ -776,9 +783,9 @@ class CloudProvider(Protocol):
 
     def status(self, handle: str) -> CloudStatus: ...
 
-    def diff(self, handle: str) -> str: ...
+    def diff(self, handle: str, *, timeout: float = CLI_TIMEOUT) -> str: ...
 
-    def apply(self, handle: str, *, worktree: Path) -> str: ...
+    def apply(self, handle: str, *, worktree: Path, timeout: float = CLI_TIMEOUT) -> str: ...
 
 
 def _codex_argv() -> list[str]:
@@ -824,7 +831,7 @@ class CodexCloud:
         return env_id
 
     def _run(self, *args: str, cwd: Path | None = None, allow_failure: bool = False,
-             input: str | None = None) -> tuple[int, str, str]:
+             input: str | None = None, timeout: float = CLI_TIMEOUT) -> tuple[int, str, str]:
         argv = [*_codex_argv(), "cloud", *args]
         try:
             proc = subprocess.run(
@@ -834,12 +841,12 @@ class CodexCloud:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=CLI_TIMEOUT,
+                timeout=timeout,
                 input=input,
                 stdin=None if input is not None else subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as exc:
-            raise CloudError(f"codex cloud {args[0]} timed out after {CLI_TIMEOUT:g}s") from exc
+            raise CloudError(f"codex cloud {args[0]} timed out after {timeout:g}s") from exc
         except OSError as exc:
             raise CloudError(f"could not start the Codex CLI: {exc}") from exc
         if proc.returncode != 0 and not allow_failure:
@@ -955,11 +962,11 @@ class CodexCloud:
             raise CloudError(f"codex cloud status exited {code}: {detail[:2000]}")
         return parse_status(redact(out))
 
-    def diff(self, handle: str) -> str:
-        return self._run("diff", handle)[1]
+    def diff(self, handle: str, *, timeout: float = CLI_TIMEOUT) -> str:
+        return self._run("diff", handle, timeout=timeout)[1]
 
-    def apply(self, handle: str, *, worktree: Path) -> str:
-        return redact(self._run("apply", handle, cwd=worktree)[1])
+    def apply(self, handle: str, *, worktree: Path, timeout: float = CLI_TIMEOUT) -> str:
+        return redact(self._run("apply", handle, cwd=worktree, timeout=timeout)[1])
 
 
 def _claude_provider() -> CloudProvider:
@@ -1534,7 +1541,7 @@ def clean_bridge_artifacts(worktree: Path, base: str) -> list[str]:
 def _completed_task_diff(prov: Any, job: dict[str, Any]) -> str:
     """Fetch a completed task diff, normalizing only Codex's no-diff diagnostic."""
     try:
-        return _retry_transient_provider_call(lambda: prov.diff(str(job["cloud_handle"])))
+        return _retry_transient_provider_call(lambda timeout: prov.diff(str(job["cloud_handle"]), timeout=timeout))
     except CloudError as exc:
         detail = str(exc).partition(": ")[2]
         if str(job.get("status")) != "done" or not detail.startswith("No diff available for task "):
@@ -1694,7 +1701,7 @@ def apply_job(
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
         output = (_retry_transient_provider_call(
-            lambda: prov.apply(str(job["cloud_handle"]), worktree=worktree)
+            lambda timeout: prov.apply(str(job["cloud_handle"]), worktree=worktree, timeout=timeout)
         ) if applied_files else "")
         # Current Codex CLI versions write this diagnostic beside the files
         # they apply.  It can contain account identifiers and is tool output,
