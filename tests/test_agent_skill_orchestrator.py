@@ -67,3 +67,11 @@ def test_skill_names_only_existing_cli_commands() -> None:
     subcommands = next(action for action in parser._actions if action.__class__.__name__ == "_SubParsersAction")
     named = set(CLI_NAME.findall(_skill_text()))
     assert named <= set(subcommands.choices), sorted(named - set(subcommands.choices))
+
+
+def test_skill_preserves_mcp_task_inspection_and_revision_lookup() -> None:
+    text = _skill_text()
+    assert 'projects_get_task(P, task_id)' in text
+    assert 'before dispatch' in text
+    assert 'MCP `projects_get_task`' in text
+    assert 'in MCP, or the Python board read (section 2 step 5)' in text
