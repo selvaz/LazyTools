@@ -1051,8 +1051,9 @@ splitter accepts the syntax. Each command must independently pass its usual
 card and workspace checks; otherwise the complete request becomes a ticket.
 For example, `cd <checkout> && git status --short` can use cards, while
 `git status; git push origin main` needs a ticket. `cd`, `Set-Location`, and
-`pushd` may only name the checkout or a directory inside it. Following
-commands are checked from that directory. A change to a different directory
+`pushd` may only name the checkout or a directory inside it. Targets with a
+`..` component or a symlink or junction anywhere in the path require a ticket.
+Following commands are checked from that directory. A change to a different directory
 must be followed only by `&&` commands, so a failed change cannot alter the
 assumed directory. Literal PowerShell `-Command '...'` wrappers are unwrapped
 once before splitting. Unsupported shell syntax, including command substitution

@@ -270,7 +270,8 @@ def compound_requests(request: ApprovalRequest, checkout: Path) -> list[Approval
             # Git Bash spells a Windows drive as /d/path.
             if os.name == "nt" and re.match(r"^/[A-Za-z]/", target):
                 target = target[1] + ":" + target[2:]
-            new_cwd = _scope(target, cwd, (checkout,), follow_inside=True)
+            # The shell can track a logical cwd, so don't resolve links or parent traversal.
+            new_cwd = _scope(target, cwd, (checkout,))
             if new_cwd is None or not new_cwd.is_dir() or (shell and redirects):
                 return None
             # If a change can fail, later commands must only run after it succeeds.
@@ -357,8 +358,9 @@ def _same_device(info: os.stat_result, device: int) -> bool:
     return os.name == "nt" or info.st_dev == device
 
 
-def _git_metadata(cwd: Path) -> tuple[Path, Path] | None:
+def _git_metadata(cwd: Path, *, checkout: Path | None = None) -> tuple[Path, Path] | None:
     """Pin Git reads and writes to this checkout and its linked metadata."""
+    checkout = cwd if checkout is None else checkout
     if any(os.environ.get(key) for key in (
         "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -372,16 +374,16 @@ def _git_metadata(cwd: Path) -> tuple[Path, Path] | None:
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     lines = result.stdout.splitlines()
-    if result.returncode or len(lines) != 3 or Path(lines[0]) != cwd:
+    if result.returncode or len(lines) != 3 or Path(lines[0]) != checkout:
         return None
     worktree_dir, common_dir = map(Path, lines[1:])
     if not worktree_dir.is_relative_to(common_dir):
         return None
     metadata = (
-        cwd / ".git", worktree_dir / "HEAD", worktree_dir / "index",
+        checkout / ".git", worktree_dir / "HEAD", worktree_dir / "index",
         common_dir / "config", common_dir / "objects", common_dir / "refs",
     )
-    if any(_scope(str(path), cwd, (path.parent,)) is None for path in metadata):
+    if any(_scope(str(path), checkout, (path.parent,)) is None for path in metadata):
         return None
     return worktree_dir, common_dir
 
@@ -537,11 +539,14 @@ class Workspace:
                 return None
             del argv[1:3]
             cwd = self.cwd
-        if cwd != self.cwd or len(argv) < 2:
+        if len(argv) < 2:
             return None
-        if self.git_metadata is None or _git_metadata(cwd) != self.git_metadata:
-            return None
+        # Status can inspect the checkout from a subdirectory. Keep other commands at its root.
         subcommand, args = argv[1], argv[2:]
+        if cwd != self.cwd and subcommand != "status":
+            return None
+        if self.git_metadata is None or _git_metadata(cwd, checkout=self.cwd) != self.git_metadata:
+            return None
         if not _git_execution_is_local(
             cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge"}, merge=subcommand == "merge",
         ):

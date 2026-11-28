@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -174,6 +175,34 @@ def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ti
     with pytest.raises(_registry.OwnerDecisionRequired, match=r"class delete_files"):
         registry.decide(ticket, "approved", "ceo", None, ceo=True)
     assert registry.inspect(ticket.approval_id).status == "pending"
+
+
+def test_compound_directory_changes_require_literal_checkout_paths(autonomy_registry):
+    cwd, registry = autonomy_registry
+    (cwd / "sub").mkdir()
+    deeper = cwd / "nested" / "deeper"
+    (deeper / "child").mkdir(parents=True)
+    alias = cwd / "alias"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(deeper)], check=True, capture_output=True)
+    else:
+        alias.symlink_to(deeper, target_is_directory=True)
+
+    assert configure(registry, "total", "--preset", "solo-dev") == 0
+    channel = channel_for(registry, cwd, "compound-cwd")
+    status = "cd sub && git status"
+    assert isinstance(channel._submit(request(cwd, status), status), CardApproval)
+
+    git(cwd / "sub", "init")
+    for command in (
+        "cd alias && cd .. && rm -rf -- scratch",
+        "cd alias/child && pwd",
+        "cd nested/deeper && cd .. && pwd",
+        status,
+    ):
+        ticket, _ = channel._submit(request(cwd, command), command)
+        assert ticket.status == "pending", command
+        assert ticket.request.payload["arguments"]["command"] == command
 
 
 def test_mode_switch_revokes_cards_in_existing_hand(autonomy_registry):
