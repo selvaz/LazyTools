@@ -2232,6 +2232,35 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if any(item.severity == "error" for item in findings) else 0
 
 
+def _cmd_dispatch_status(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge._mcp_dispatch import dispatch_status
+    from lazytools.connectors.projects.tools import _resolve_store_db
+
+    payload = dispatch_status(
+        args.project,
+        projects_db=_resolve_store_db(None),
+        last_n=args.last,
+        db=args.db,
+        registry_db=args.registry_db,
+    )
+    if args.json:
+        _print_json(payload)
+    else:
+        counts = ", ".join(f"{status}={count}" for status, count in payload["task_counts"].items()) or "no tasks"
+        state = "running" if payload["running"] else "stopped"
+        print(f"{args.project}: {state}; {counts}; {len(payload['running_jobs'])} running job(s); "
+              f"{len(payload['pending_tickets'])} pending ticket(s)")
+    return 0
+
+
+def _cmd_dispatch_stop(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge._mcp_dispatch import dispatch_stop
+    from lazytools.connectors.projects.tools import _resolve_store_db
+
+    _print_json(dispatch_stop(args.project, projects_db=_resolve_store_db(None)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lazytools-code-bridge",
@@ -2282,6 +2311,19 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_p.add_argument("--land", action="store_true",
                             help="Push each published task branch to origin and open its PR (or update an open one).")
     dispatch_p.set_defaults(func=_dispatch.dispatch)
+
+    dispatch_status_p = sub.add_parser("dispatch-status", help="Show a project's dispatcher status.")
+    dispatch_status_p.add_argument("--project", required=True, help="Projects board identifier.")
+    dispatch_status_p.add_argument("--last", type=int, default=50, metavar="N",
+                                   help="Number of recent dispatcher events (default 50).")
+    dispatch_status_p.add_argument("--json", action="store_true", help="Print the full MCP status payload.")
+    _add_registry_option(dispatch_status_p)
+    dispatch_status_p.set_defaults(func=_cmd_dispatch_status)
+
+    dispatch_stop_p = sub.add_parser("dispatch-stop", help="Request graceful dispatcher shutdown.")
+    dispatch_stop_p.add_argument("--project", required=True, help="Projects board identifier.")
+    _add_registry_option(dispatch_stop_p)
+    dispatch_stop_p.set_defaults(func=_cmd_dispatch_stop)
 
     watch_p = sub.add_parser("watch", help="Print new events for one or more GitHub pull requests.")
     watch_p.add_argument("pulls", nargs="+", metavar="owner/repo#pr")
