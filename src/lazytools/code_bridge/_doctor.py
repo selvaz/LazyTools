@@ -188,14 +188,15 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             environments, errors = _cloud_environments(slug, config)
             env_id = environments.get("codex")
             if not environments:
-                findings.append(_finding("error", "cloud-env-missing", task.task_id,
+                findings.append(_finding("warning" if placement == "auto" else "error", "cloud-env-missing", task.task_id,
                     f"no cloud environment is available for {slug}: {' | '.join(errors)}",
                     "Configure a Codex environment or a Claude routine for this repository."))
             elif env_id and root is not None:
                 result = _cloud_preflight.check(repo=slug, env_id=env_id, brief=str(data.get("text") or ""), root=root,
                                                 network=str(data.get("requested_network") or "off") == "on")
                 severity: Literal["error", "warning"] = (
-                    "warning" if "manifest is missing" in result.reason or len(environments) > 1 else "error"
+                    "warning" if placement == "auto" or "manifest is missing" in result.reason
+                    or len(environments) > 1 else "error"
                 )
                 if not result.eligible:
                     findings.append(_finding(severity, "cloud-preflight", task.task_id, result.reason,

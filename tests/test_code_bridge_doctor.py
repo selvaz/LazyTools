@@ -159,3 +159,17 @@ def test_claude_routine_satisfies_cloud_environment(monkeypatch, tmp_path: Path)
     assert not any(f.code in {"cloud-env-missing", "cloud-preflight"} for f in findings)
     config = _cloud.CloudConfig(default_routine="work", routines={"work": {"repo": "other/repo"}})
     assert any(f.code == "cloud-env-missing" for f in _doctor.check_project("p", _args(tmp_path)))
+
+
+def test_auto_cloud_problems_are_warnings(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "auto"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "load_config", lambda: _cloud.CloudConfig())
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert any(f.code == "cloud-env-missing" and f.severity == "warning" for f in findings)
+    monkeypatch.setattr(_doctor._cloud, "load_config",
+                        lambda: _cloud.CloudConfig(envs={"codex": {"owner/repo": "env"}}))
+    monkeypatch.setattr(_doctor._cloud_preflight, "check",
+                        lambda **_kwargs: _doctor._cloud_preflight.Result(False, "network mismatch"))
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert any(f.code == "cloud-preflight" and f.severity == "warning" for f in findings)
