@@ -438,7 +438,8 @@ def test_external_and_unconfined_requests_file_one_use_tickets(writer, monkeypat
     meta = _store.read_meta(registry.job_store, result.job_id)
     assert len(meta["registry_ticket_ids"]) == len(commands) + 3
     assert all(registry.inspect(ticket).operator_only for ticket in meta["registry_ticket_ids"])
-    assert registry.card_audit(meta) == []
+    # The status segment is checked before the push requires a ticket.
+    assert [entry["command"] for entry in registry.card_audit(meta)] == ["git status"]
 
 
 def test_original_revocation_and_registry_isolation(writer, monkeypatch):
@@ -489,3 +490,44 @@ def test_edit_through_in_checkout_link_to_production_is_a_production_task(writer
     assert workspace.classify(write(production / "settings.yml")) == "production_task"
     assert workspace.classify(write(alias / "settings.yml")) == "production_task"
     assert workspace.classify(write(repo / "notes.txt")) == "edit_in_checkout"
+
+
+def test_compound_cards_and_tickets(writer, monkeypatch):
+    repo, db, registry_db, flags = writer
+    assert cli.main(["approver-credential", "autonomy", "--mode", "supervised", "--preset", "solo-dev", *flags]) == 0
+    (repo / "child").mkdir()
+    checkout = repo.as_posix()
+    bash_checkout = f"/{checkout[0].lower()}{checkout[2:]}" if os.name == "nt" else checkout
+    approved = [
+        (f'cd "{checkout}" && git status --short', "claude-code"),
+        ("cd child && pwd", "claude-code"),
+        (f'cd "{checkout}" 2>/dev/null || cd {bash_checkout}; pwd; git status --short; '
+         'git log --oneline -5; ls -la', "claude-code"),
+        ("powershell -Command 'git add -- a.py b.py; git commit -m \"x\"'", "codex"),
+    ]
+    held = [
+        ("cd C:/Users; ls", "claude-code"),
+        ("git status; git push origin main", "claude-code"),
+        ("echo $(whoami)", "claude-code"),
+        ("git status & git push", "claude-code"),
+        ("cd child; pwd", "claude-code"),
+        ("pwd | cd child && pwd", "claude-code"),
+        ("powershell -Command 'git add a; git push origin main'", "codex"),
+    ]
+
+    async def turn(engine, prompt, name):
+        gate = engine.kwargs["config"].approval_gate
+        for command, provider in approved + held:
+            expected = "allow" if (command, provider) in approved else "deny"
+            assert (await gate(request(repo, command, provider=provider))).action == expected, command
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    tickets = [registry.inspect(ticket).request for ticket in meta["registry_ticket_ids"]]
+    assert len(tickets) == len(held)
+    assert [ticket.payload["arguments"]["command"] for ticket in tickets] == [c for c, _ in held]
+    assert tickets[1].payload["ticket_class"] == "push_default_branch"
+    assert tickets[-1].payload["ticket_class"] == "push_default_branch"

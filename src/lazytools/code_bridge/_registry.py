@@ -27,7 +27,7 @@ from lazybridge.ext.approval import (
 )
 from lazybridge.policy import policy_scope
 
-from lazytools.code_bridge import _coder, _credentials, _store
+from lazytools.code_bridge import _coder, _coder_actions, _credentials, _store
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_store import transaction
 
@@ -275,6 +275,31 @@ class ApprovalChannel:
             _request.reset(token)
 
     def _submit(self, request: ApprovalRequest, prompt: str) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
+        hand = self.hand
+        segments = _coder_actions.compound_requests(request, hand.workspace.cwd) if hand else None
+        if segments is None:
+            return self._submit_one(request, prompt)
+        assert hand is not None
+        kinds = [hand.workspace.classify(segment) for segment in segments]
+
+        def rank(kind: str) -> int:
+            if kind in _coder_actions.OWNER_CLASSES:
+                return 2
+            return 1 if _coder.TIERS.get(kind) == "sensitive" else 0
+
+        kind = max(kinds, key=rank)
+        decision = None
+        for segment in segments:
+            decision = self._submit_one(segment, prompt, ticket_request=request, ticket_kind=kind)
+            if not isinstance(decision, CardApproval):
+                return decision
+        assert decision is not None
+        return decision
+
+    def _submit_one(
+        self, request: ApprovalRequest, prompt: str, *, ticket_request: ApprovalRequest | None = None,
+        ticket_kind: str | None = None,
+    ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
         self.validate()
         hand = self.hand
         selection = hand.selection if hand else None
@@ -318,6 +343,22 @@ class ApprovalChannel:
                 return decision
             ticket = decision
         else:
+            ticket = None
+        if ticket_request is not None:
+            if ticket is not None:
+                self.registry.close(ticket, "Compound command requires a single ticket")
+            target = ApprovalTarget(path=ticket_request.cwd)
+            typed = TypedApprovalRequest.create(
+                task_id=self.task_id or self.job_id, attempt=self.attempt, requested_by=self.actor,
+                action="native_" + ticket_request.kind, target=target, policy_revision=self.policy_revision,
+                payload={
+                    "registry": _SOURCE, "job_ref": self.job_id, "invocation_id": uuid4().hex,
+                    "policy_digest": self.policy_digest, "provider": ticket_request.provider, "tool": ticket_request.name,
+                    "arguments": dict(ticket_request.arguments), "rule_id": None, "ticket_class": ticket_kind,
+                },
+            )
+            ticket = None
+        if ticket is None:
             ticket = self.registry.queue.create_typed_ticket(typed, prompt=prompt, ttl=self.ttl, operator_only=True)
         try:
             meta = _store.read_meta(self.registry.job_store, self.job_id) or {}

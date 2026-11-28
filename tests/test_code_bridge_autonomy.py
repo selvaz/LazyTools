@@ -337,6 +337,8 @@ def test_windows_shell_wrappers_use_the_direct_cards(checks_channel):
         ("powershell.exe -Command", "gh pr create --fill --head feature/work", "gh_pr_create"),
         ("cmd.exe /c", "git status --short", "checks_in_checkout"),
     ]
+    compound = channel._submit(request(cwd, "pwsh -Command 'git status; git status'", provider="codex"), "status")
+    assert isinstance(compound, CardApproval)
     for launcher, command, kind in cases:
         wrapped = f'{launcher} "{command}"' if launcher == "cmd.exe /c" else f"{launcher} '{command}'"
         for text in (command, wrapped):
@@ -357,7 +359,6 @@ def test_windows_shell_wrappers_keep_unsafe_commands_pending(checks_channel):
         "pwsh -Command 'powershell.exe -Command git status'",
         'powershell.exe -Command "cmd.exe /c git add -- src/mod.py"',
         "cmd.exe /c 'git status | arbitrary-command'",
-        "pwsh -Command 'git status; git status'",
         "pwsh -Command 'git status' > out.log",
         "pwsh -File git status",
         "pwsh -Command 'git push origin other/branch'",
