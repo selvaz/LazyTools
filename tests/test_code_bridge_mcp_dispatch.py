@@ -121,7 +121,33 @@ def test_start_reports_early_child_exit(tmp_path: Path, monkeypatch: pytest.Monk
     result = tools.dispatch_start("p")
     assert result["ok"] is False
     assert result["pid"] == 123
+    assert result["error"] == "dispatcher exited before acquiring ownership"
     assert "startup failed" in result["log_tail"]
+
+
+def test_start_waits_for_owner_while_process_alive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda *a, **k: 123)
+    owners = iter([None, None, {"pid": 456}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    monkeypatch.setattr(_dispatch._lockfile, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(_mcp_dispatch.time, "sleep", lambda seconds: None)
+    result = tools.dispatch_start("p")
+    assert result["ok"] is True
+    assert result["pid"] == 456
+    assert result["launcher_pid"] == 123
+
+
+def test_start_reports_still_starting_at_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda *a, **k: 123)
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: None)
+    monkeypatch.setattr(_dispatch._lockfile, "_pid_alive", lambda pid: True)
+    times = iter([0.0, 60.0])
+    monkeypatch.setattr(_mcp_dispatch.time, "monotonic", lambda: next(times))
+    result = tools.dispatch_start("p")
+    assert result == {"ok": True, "status": "starting", "pid": 123, "launcher_pid": 123,
+                      "log_path": str(tools._log("p"))}
 
 
 def test_supervise_restarts_once(monkeypatch: pytest.MonkeyPatch) -> None:

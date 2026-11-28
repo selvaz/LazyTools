@@ -13,7 +13,7 @@ from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _store, cl
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
-_START_WAIT_SECONDS = 10.0
+_START_WAIT_SECONDS = 60.0
 
 
 class DispatchTools:
@@ -71,7 +71,10 @@ class DispatchTools:
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
                        cwd: str | None = None) -> dict[str, Any]:
-        """Start a detached supervised dispatcher; cwd is the checkout for tasks without a repo."""
+        """Start a detached dispatcher; confirm startup with dispatch_status's running field.
+
+        cwd is the checkout for tasks without a repo.
+        """
         if not self.allow_write:
             raise PermissionError("dispatch_start requires --allow-unsafe")
         if not self.projects_db:
@@ -104,8 +107,11 @@ class DispatchTools:
             if owner:
                 return {"ok": True, "pid": owner["pid"], "launcher_pid": pid,
                         "log_path": str(log), "owner": owner}
-            if not _dispatch._lockfile._pid_alive(pid) or time.monotonic() >= deadline:
+            if not _dispatch._lockfile._pid_alive(pid):
                 break
+            if time.monotonic() >= deadline:
+                return {"ok": True, "status": "starting", "pid": pid,
+                        "launcher_pid": pid, "log_path": str(log)}
             time.sleep(0.1)
         tail = ""
         try:
@@ -115,7 +121,7 @@ class DispatchTools:
         except OSError:
             pass
         return {"ok": False, "pid": pid, "log_path": str(log),
-                "error": "dispatcher did not acquire ownership", "log_tail": tail}
+                "error": "dispatcher exited before acquiring ownership", "log_tail": tail}
 
     def dispatch_stop(self, project: str) -> dict[str, Any]:
         """Request graceful shutdown and wait briefly for the owner to exit."""
