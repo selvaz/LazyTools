@@ -267,10 +267,29 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         try:
             from lazytools.projects.task_store import transaction
             with transaction(registry_path) as store:
-                configured = isinstance(store.read(_coder._HAND_KEY), dict)
+                raw_hand = store.read(_coder._HAND_KEY)
+                configured = isinstance(raw_hand, dict)
+                if configured:
+                    hand, live, _ = _coder.live_authority(store)
             if not configured:
                 findings.append(_finding("error", "autonomy-preset-missing", "autonomy", "no autonomy preset is configured",
                                          "Run approver-credential autonomy --mode supervised --preset with-production for this registry."))
+            else:
+                reissue = (f"Run approver-credential autonomy --mode {hand.mode} --preset {hand.preset} "
+                           "for this registry to re-issue the hand.")
+                # F107: a class the preset delegates but no live owner card backs is never auto-approved,
+                # so every such ticket silently waits for a human.
+                unbacked = sorted(_coder.delegated_classes(hand.mode, hand.preset)
+                                  - {card.action_class for card in live})
+                if unbacked:
+                    findings.append(_finding("warning", "autonomy-class-without-card", "autonomy",
+                                             f"preset {hand.preset} ({hand.mode}) delegates {', '.join(unbacked)} "
+                                             "but no live owner card backs them; their tickets will wait for a human",
+                                             reissue))
+                if raw_hand.get("digest") != _coder.definitions_digest():
+                    findings.append(_finding("warning", "autonomy-hand-stale", "autonomy",
+                                             "the coder hand was issued from older ticket classes, presets or command rules",
+                                             reissue))
         except Exception as exc:
             findings.append(_finding("error", "autonomy-unreadable", "autonomy", str(exc), "Repair the approval registry."))
     # This is the same bounded/cache-backed reader used by route and dispatch.

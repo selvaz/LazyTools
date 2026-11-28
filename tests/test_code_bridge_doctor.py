@@ -239,3 +239,42 @@ def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) 
     monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
     codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
     assert "repo-root-unresolved" in codes
+
+
+def test_preset_class_without_a_live_card_is_flagged(monkeypatch, tmp_path: Path, provision_bridge_approver) -> None:
+    from typing import Any, cast
+
+    from lazybridge.ext.approval import ApprovalQueue
+
+    from lazytools.code_bridge import _coder, _credentials
+    from lazytools.projects.task_store import transaction
+
+    registry = tmp_path / "registry.sqlite"
+    provision_bridge_approver(registry)
+    _coder.configure(registry, "supervised", "solo-dev")
+    task = Task("p/t", "1", "done", {}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+
+    def codes() -> dict[str, str]:
+        return {item.code: item.message for item in _doctor.check_project("p", _args(tmp_path, registry_db=registry))}
+
+    assert "autonomy-class-without-card" not in codes()
+    assert "autonomy-hand-stale" not in codes()
+
+    # F107: the owner's edit_in_checkout cards are revoked, so the preset delegates a class nobody backs.
+    credential = _credentials.load(registry)
+    hand = _coder.show(registry)
+    with transaction(registry, write=True) as store:
+        queue = ApprovalQueue(cast(Any, store), action_tiers=_coder.TIERS)
+        for card in hand.cards:
+            if card.action_class == "edit_in_checkout":
+                assert queue.revoke_card(card.card_id, credential=credential)
+
+    found = codes()
+    assert "edit_in_checkout" in found["autonomy-class-without-card"]
+    assert "git_local" not in found["autonomy-class-without-card"]
+
+    # The recovery the warning recommends (same mode and preset) must actually replace the revoked cards.
+    _coder.configure(registry, "supervised", "solo-dev")
+    assert "autonomy-class-without-card" not in codes()
+    assert _coder.show(registry) != hand
