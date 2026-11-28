@@ -74,6 +74,16 @@ def test_doctor_returns_findings(
     assert calls[0][2] == str(tmp_path / "projects.db")
 
 
+def test_doctor_converts_configured_registry_path_to_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    registry_db = tmp_path / "approval-registry.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", str(registry_db))
+    tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
+
+    result = tools.dispatch_doctor("p")
+
+    assert isinstance(result["findings"], list)
+
+
 def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"),
                                         launch_mode="legacy")

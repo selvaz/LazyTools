@@ -110,7 +110,8 @@ class DispatchTools:
             repo_root=self._repo_root_args(repo_roots),
             land=land,
             db=env.get("LAZYTOOLS_CODE_BRIDGE_DB"),
-            registry_db=env.get("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"),
+            registry_db=Path(env["LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"])
+            if env.get("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB") else None,
             knowledge_db=env.get("LAZYTOOLS_KNOWLEDGE_DB"),
         )
         with patch.dict(os.environ, env, clear=True):
