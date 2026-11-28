@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -154,6 +155,54 @@ def channel_for(registry, cwd, job_id, *, network="on"):
         registry, job_id, "revision", "digest", timedelta(minutes=5), 0.01,
         lambda: None, lambda: None, lambda: None, actor="ceo", hand=hand,
     )
+
+
+@pytest.mark.parametrize(("preset", "ticket_class"), [
+    ("with-production", "delete_files"),
+    ("solo-dev", "package_install"),
+])
+def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ticket_class):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "total", "--preset", preset) == 0
+    channel = channel_for(registry, cwd, "compound")
+    command = "python -m pip install x; rm -rf build"
+    ticket, _ = channel._submit(request(cwd, command), command)
+    assert ticket.status == "pending"
+    assert ticket.request.payload["ticket_class"] == ticket_class
+
+    if preset == "solo-dev":
+        assert configure(registry, "total", "--preset", "with-production") == 0
+    with pytest.raises(_registry.OwnerDecisionRequired, match=r"class delete_files"):
+        registry.decide(ticket, "approved", "ceo", None, ceo=True)
+    assert registry.inspect(ticket.approval_id).status == "pending"
+
+
+def test_compound_directory_changes_require_literal_checkout_paths(autonomy_registry):
+    cwd, registry = autonomy_registry
+    (cwd / "sub").mkdir()
+    deeper = cwd / "nested" / "deeper"
+    (deeper / "child").mkdir(parents=True)
+    alias = cwd / "alias"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(deeper)], check=True, capture_output=True)
+    else:
+        alias.symlink_to(deeper, target_is_directory=True)
+
+    assert configure(registry, "total", "--preset", "solo-dev") == 0
+    channel = channel_for(registry, cwd, "compound-cwd")
+    status = "cd sub && git status"
+    assert isinstance(channel._submit(request(cwd, status), status), CardApproval)
+
+    git(cwd / "sub", "init")
+    for command in (
+        "cd alias && cd .. && rm -rf -- scratch",
+        "cd alias/child && pwd",
+        "cd nested/deeper && cd .. && pwd",
+        status,
+    ):
+        ticket, _ = channel._submit(request(cwd, command), command)
+        assert ticket.status == "pending", command
+        assert ticket.request.payload["arguments"]["command"] == command
 
 
 def test_mode_switch_revokes_cards_in_existing_hand(autonomy_registry):
@@ -337,6 +386,8 @@ def test_windows_shell_wrappers_use_the_direct_cards(checks_channel):
         ("powershell.exe -Command", "gh pr create --fill --head feature/work", "gh_pr_create"),
         ("cmd.exe /c", "git status --short", "checks_in_checkout"),
     ]
+    compound = channel._submit(request(cwd, "pwsh -Command 'git status; git status'", provider="codex"), "status")
+    assert isinstance(compound, CardApproval)
     for launcher, command, kind in cases:
         wrapped = f'{launcher} "{command}"' if launcher == "cmd.exe /c" else f"{launcher} '{command}'"
         for text in (command, wrapped):
@@ -357,7 +408,6 @@ def test_windows_shell_wrappers_keep_unsafe_commands_pending(checks_channel):
         "pwsh -Command 'powershell.exe -Command git status'",
         'powershell.exe -Command "cmd.exe /c git add -- src/mod.py"',
         "cmd.exe /c 'git status | arbitrary-command'",
-        "pwsh -Command 'git status; git status'",
         "pwsh -Command 'git status' > out.log",
         "pwsh -File git status",
         "pwsh -Command 'git push origin other/branch'",
@@ -439,7 +489,7 @@ def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
         "python -m pip install example": "package_install",
         "sed -n 1w src/mod.py": "checks_in_checkout",
         "sed 1p src/mod.py": "checks_in_checkout",
-        "git status; rm -rf src": "unknown",
+        "git status; rm -rf src": "delete_files",
     }
     for command, kind in commands.items():
         decision = channel._submit(request(cwd, command), command)

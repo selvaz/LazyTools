@@ -9,12 +9,13 @@ import stat
 import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
 
 from lazybridge.engines.coding import ApprovalRequest
+from lazybridge.ext.approval import split_command
 from lazybridge.policy import CardAction
 
 from lazytools.code_bridge import _readonly
@@ -179,10 +180,10 @@ def _argv_class(
     return "unknown"
 
 
-def _args(
-    command: str, *, powershell: bool, normalize_windows_paths: bool = False, allow_redirects: bool = False,
-) -> tuple[list[str], list[tuple[str, str]], Literal["powershell", "cmd"] | None] | None:
-    """Parse a direct command or one literal Windows shell invocation."""
+def _unwrap(
+    command: str, *, powershell: bool, normalize_windows_paths: bool = False,
+) -> tuple[str, Literal["powershell", "cmd"] | None] | None:
+    """Unwrap at most one literal Windows shell invocation."""
     command = command.strip(" ")
     shell: Literal["powershell", "cmd"] | None = None
     if powershell:
@@ -208,7 +209,17 @@ def _args(
                 command = command.strip(" ").removeprefix("& ")
         elif os.name == "nt" or normalize_windows_paths:
             command = windows
-    command = command.strip(" ")
+    return command.strip(" "), shell
+
+
+def _args(
+    command: str, *, powershell: bool, normalize_windows_paths: bool = False, allow_redirects: bool = False,
+) -> tuple[list[str], list[tuple[str, str]], Literal["powershell", "cmd"] | None] | None:
+    """Parse a direct command or one literal Windows shell invocation."""
+    unwrapped = _unwrap(command, powershell=powershell, normalize_windows_paths=normalize_windows_paths)
+    if unwrapped is None:
+        return None
+    command, shell = unwrapped
     redirects: list[tuple[str, str]] = []
     if allow_redirects and (tail := _REDIRECTS.search(command)):
         redirects.extend((m[1], m[2]) for m in _REDIRECT.finditer(tail[0]) if m[1])
@@ -220,6 +231,63 @@ def _args(
     if shell and argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe") in _SHELL_BINARIES:
         return None
     return argv, redirects, shell
+
+
+def compound_requests(request: ApprovalRequest, checkout: Path) -> list[ApprovalRequest] | None:
+    """Split supported compounds and confine directory changes to the checkout."""
+    command = request.arguments.get("command")
+    if not isinstance(command, str) or (request.kind != "command" and request.name != "Bash"):
+        return None
+    if request.kind == "command" and (request.raw.get("command") != command or any(
+        request.raw.get(key) for key in ("additionalPermissions", "proposedNetworkPolicyAmendment")
+    )):
+        return None
+    unwrapped = _unwrap(command, powershell=request.provider == "codex")
+    if unwrapped is None:
+        return None
+    text, shell = unwrapped
+    # cmd.exe has different command and quoting semantics.
+    if shell == "cmd":
+        return None
+    split = split_command(text)
+    if split is None or len(split.segments) < 2:
+        return None
+    cwd = _scope(request.cwd or str(checkout), checkout, (checkout,))
+    if cwd is None or not cwd.is_dir():
+        return None
+    result = []
+    for index, segment in enumerate(split.segments):
+        parsed = _args(segment.command, powershell=request.provider == "codex", allow_redirects=True)
+        if parsed is None:
+            return None
+        argv, redirects, nested = parsed
+        if nested or (shell and argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe") in _SHELL_BINARIES):
+            return None
+        if argv[0].casefold() in {"cd", "set-location", "pushd"}:
+            if len(argv) != 2 or any(target != "/dev/null" for _, target in redirects):
+                return None
+            target = argv[1]
+            # Git Bash spells a Windows drive as /d/path.
+            if os.name == "nt" and re.match(r"^/[A-Za-z]/", target):
+                target = target[1] + ":" + target[2:]
+            # The shell can track a logical cwd, so don't resolve links or parent traversal.
+            new_cwd = _scope(target, cwd, (checkout,))
+            if new_cwd is None or not new_cwd.is_dir() or (shell and redirects):
+                return None
+            # If a change can fail, later commands must only run after it succeeds.
+            # A pipe executes cd in a subshell and cannot change the caller's cwd.
+            if (index and split.segments[index - 1].operator == "|") or segment.operator == "|":
+                return None
+            if new_cwd != cwd and (
+                any(part.operator == "||" for part in split.segments[:index])
+                or any(part.operator != "&&" for part in split.segments[index:-1])
+            ):
+                return None
+            cwd = new_cwd
+            continue
+        result.append(replace(request, cwd=str(cwd), arguments={**request.arguments, "command": segment.command},
+                              raw={**request.raw, "command": segment.command}))
+    return result or None
 
 
 def _linked(info: os.stat_result) -> bool:
@@ -290,8 +358,9 @@ def _same_device(info: os.stat_result, device: int) -> bool:
     return os.name == "nt" or info.st_dev == device
 
 
-def _git_metadata(cwd: Path) -> tuple[Path, Path] | None:
+def _git_metadata(cwd: Path, *, checkout: Path | None = None) -> tuple[Path, Path] | None:
     """Pin Git reads and writes to this checkout and its linked metadata."""
+    checkout = cwd if checkout is None else checkout
     if any(os.environ.get(key) for key in (
         "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -305,16 +374,16 @@ def _git_metadata(cwd: Path) -> tuple[Path, Path] | None:
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     lines = result.stdout.splitlines()
-    if result.returncode or len(lines) != 3 or Path(lines[0]) != cwd:
+    if result.returncode or len(lines) != 3 or Path(lines[0]) != checkout:
         return None
     worktree_dir, common_dir = map(Path, lines[1:])
     if not worktree_dir.is_relative_to(common_dir):
         return None
     metadata = (
-        cwd / ".git", worktree_dir / "HEAD", worktree_dir / "index",
+        checkout / ".git", worktree_dir / "HEAD", worktree_dir / "index",
         common_dir / "config", common_dir / "objects", common_dir / "refs",
     )
-    if any(_scope(str(path), cwd, (path.parent,)) is None for path in metadata):
+    if any(_scope(str(path), checkout, (path.parent,)) is None for path in metadata):
         return None
     return worktree_dir, common_dir
 
@@ -470,11 +539,14 @@ class Workspace:
                 return None
             del argv[1:3]
             cwd = self.cwd
-        if cwd != self.cwd or len(argv) < 2:
+        if len(argv) < 2:
             return None
-        if self.git_metadata is None or _git_metadata(cwd) != self.git_metadata:
-            return None
+        # Status can inspect the checkout from a subdirectory. Keep other commands at its root.
         subcommand, args = argv[1], argv[2:]
+        if cwd != self.cwd and subcommand != "status":
+            return None
+        if self.git_metadata is None or _git_metadata(cwd, checkout=self.cwd) != self.git_metadata:
+            return None
         if not _git_execution_is_local(
             cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge"}, merge=subcommand == "merge",
         ):

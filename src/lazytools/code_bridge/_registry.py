@@ -27,7 +27,7 @@ from lazybridge.ext.approval import (
 )
 from lazybridge.policy import policy_scope
 
-from lazytools.code_bridge import _coder, _credentials, _store
+from lazytools.code_bridge import _coder, _coder_actions, _credentials, _store
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_store import transaction
 
@@ -145,7 +145,8 @@ class Registry:
         read in the same write transaction that records the decision, so an owner revocation or
         mode change committed first always wins. A refusal raises OwnerDecisionRequired.
         """
-        ticket_class = str((ticket.request.payload if ticket.request else {}).get("ticket_class") or "unknown")
+        payload = ticket.request.payload if ticket.request else {}
+        ticket_class = str(payload.get("ticket_class") or "unknown")
         if _operator_ticket(ticket):
             if self.path is None or not self.path.is_file() or ticket.status != "pending":
                 return False
@@ -156,8 +157,15 @@ class Registry:
                 if approver is None or approver.actor != "owner" or "owner" not in approver.roles:
                     raise ValueError("Invalid owner approver credential for this registry")
                 if ceo:
-                    mode, delegated = _coder.ceo_authority(store, ticket_class)
-                    reason = _ceo_reason(verdict, mode, delegated, ticket_class, reason)
+                    segment_classes = payload.get("segment_ticket_classes")
+                    if verdict == "approved" and segment_classes:
+                        # Recheck every class if the owner changed the mode, preset or cards after filing.
+                        mode, classes = _coder.ceo_delegation(store)
+                        held = next((kind for kind in (ticket_class, *segment_classes) if kind not in classes), None)
+                        reason = _ceo_reason(verdict, mode, held is None, held or ticket_class, reason)
+                    else:
+                        mode, delegated = _coder.ceo_authority(store, ticket_class)
+                        reason = _ceo_reason(verdict, mode, delegated, ticket_class, reason)
                 return queue.decide_typed_ticket(
                     ticket.approval_id, credential=credential, verdict=verdict, reason=reason,
                 )
@@ -245,6 +253,14 @@ class Registry:
         elif not self.legacy.reject_ticket(ticket.approval_id, actor="bridge-cleanup", channel="cli", reason=reason):
             self.legacy.expire_ticket(ticket.approval_id)
 
+    def compound_ticket_class(self, kinds: tuple[str, ...]) -> str:
+        with transaction(self.path) as store:
+            _, delegated = _coder.ceo_delegation(store)
+        # Owner decisions take precedence, then retain the existing class and segment order.
+        return max(kinds, key=lambda kind: (
+            kind not in delegated, kind in _coder_actions.OWNER_CLASSES, _coder.TIERS.get(kind) == "sensitive",
+        ))
+
 
 @dataclass
 class ApprovalChannel:
@@ -275,6 +291,24 @@ class ApprovalChannel:
             _request.reset(token)
 
     def _submit(self, request: ApprovalRequest, prompt: str) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
+        hand = self.hand
+        segments = _coder_actions.compound_requests(request, hand.workspace.cwd) if hand else None
+        if segments is None:
+            return self._submit_one(request, prompt)
+        assert hand is not None
+        kinds = tuple(hand.workspace.classify(segment) for segment in segments)
+        decision = None
+        for segment in segments:
+            decision = self._submit_one(segment, prompt, ticket_request=request, segment_classes=kinds)
+            if not isinstance(decision, CardApproval):
+                return decision
+        assert decision is not None
+        return decision
+
+    def _submit_one(
+        self, request: ApprovalRequest, prompt: str, *, ticket_request: ApprovalRequest | None = None,
+        segment_classes: tuple[str, ...] = (),
+    ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
         self.validate()
         hand = self.hand
         selection = hand.selection if hand else None
@@ -318,6 +352,24 @@ class ApprovalChannel:
                 return decision
             ticket = decision
         else:
+            ticket = None
+        if ticket_request is not None:
+            if ticket is not None:
+                self.registry.close(ticket, "Compound command requires a single ticket")
+            ticket_kind = self.registry.compound_ticket_class(segment_classes)
+            target = ApprovalTarget(path=ticket_request.cwd)
+            typed = TypedApprovalRequest.create(
+                task_id=self.task_id or self.job_id, attempt=self.attempt, requested_by=self.actor,
+                action="native_" + ticket_request.kind, target=target, policy_revision=self.policy_revision,
+                payload={
+                    "registry": _SOURCE, "job_ref": self.job_id, "invocation_id": uuid4().hex,
+                    "policy_digest": self.policy_digest, "provider": ticket_request.provider, "tool": ticket_request.name,
+                    "arguments": dict(ticket_request.arguments), "rule_id": None, "ticket_class": ticket_kind,
+                    "segment_ticket_classes": segment_classes,
+                },
+            )
+            ticket = None
+        if ticket is None:
             ticket = self.registry.queue.create_typed_ticket(typed, prompt=prompt, ttl=self.ttl, operator_only=True)
         try:
             meta = _store.read_meta(self.registry.job_store, self.job_id) or {}

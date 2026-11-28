@@ -169,8 +169,14 @@ def ceo_may_approve(path: Path | None, ticket_class: str) -> tuple[str, bool]:
 
 def ceo_authority(store: Any, ticket_class: str) -> tuple[str, bool]:
     """``ceo_may_approve`` read from an open registry store, so a decision can share its transaction."""
+    mode, delegated = ceo_delegation(store)
+    return mode, ticket_class in delegated
+
+
+def ceo_delegation(store: Any) -> tuple[str, frozenset[str]]:
+    """Return the live mode and all classes the CEO may approve."""
     selection, live, configured = live_authority(store)
-    return selection.mode, configured and any(card.action_class == ticket_class for card in live)
+    return selection.mode, frozenset(card.action_class for card in live) if configured else frozenset()
 
 
 def provision(path: Path) -> bool:

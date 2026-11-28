@@ -1037,7 +1037,7 @@ staging explicit file paths, committing the index with an inline or scoped file 
 running pytest and creating scratch virtual environments. They cover ordinary
 native file edits and literal cleanup targets created during the job. Cleanup
 checks the worktree at launch and checks the live path and its contents for
-links and reparse points. Use separate commands with literal paths. Examples:
+links and reparse points. Commands use literal paths. Examples:
 
 \`\`\`console
 git add -- src/example.py
@@ -1045,6 +1045,19 @@ git commit -m "Update example"
 python -m pytest -q -p no:cacheprovider tests
 python -m venv --copies .trial-venv
 \`\`\`
+
+Compound commands can use `;`, `&&`, `||`, `|`, or newlines when LazyBridge's
+splitter accepts the syntax. Each command must independently pass its usual
+card and workspace checks; otherwise the complete request becomes a ticket.
+For example, `cd <checkout> && git status --short` can use cards, while
+`git status; git push origin main` needs a ticket. `cd`, `Set-Location`, and
+`pushd` may only name the checkout or a directory inside it. Targets with a
+`..` component or a symlink or junction anywhere in the path require a ticket.
+Following commands are checked from that directory. A change to a different directory
+must be followed only by `&&` commands, so a failed change cannot alter the
+assumed directory. Literal PowerShell `-Command '...'` wrappers are unwrapped
+once before splitting. Unsupported shell syntax, including command substitution
+and background `&`, remains a ticket. Card receipts are recorded per segment.
 
 Use \`rm -rf -- PATH\` on POSIX or
 \`Remove-Item -LiteralPath PATH -Recurse -Force\` in PowerShell for scratch cleanup.
