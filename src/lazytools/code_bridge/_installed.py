@@ -50,6 +50,16 @@ def installed_engines(
     return frozenset(found) or ENGINES
 
 
+def engine_available(engine: str) -> bool:
+    """Whether this machine can launch ``engine`` with the same resolver the job uses (not just PATH)."""
+    if engine in {"codex", "codex_cloud"}:
+        return _codex_resolvable()
+    configured = os.environ.get("CLAUDE_BIN")
+    if configured:
+        return bool(shutil.which(configured) or Path(configured).is_file())
+    return shutil.which("claude") is not None
+
+
 def _codex_resolvable() -> bool:
     """Use the resolver the engine launches with: CODEX_BIN, PATH, then the Codex app install directory."""
     try:
