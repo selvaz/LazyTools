@@ -298,7 +298,12 @@ def test_cloud_preflight_probe_bootstraps_from_report_diff(cloud, tmp_path, monk
     assert f"waiting for probe {job_id}" in out
     assert not (cloud.repo / ".bridge/report.md").exists()
     submit, status, fetch = cloud.calls()
-    assert submit["argv"] == ["cloud", "exec", "--env", "env_widgets", "--branch", "main"]
+    assert submit["argv"] == [
+        "cloud", "exec", "--env", "env_widgets", "--branch", "main", "--repo", "acme/widgets"
+    ]
+    assert cloud.repo != Path(submit["cwd"]) and cloud.repo not in Path(submit["cwd"]).parents
+    assert cloud.repo != Path(status["cwd"]) and cloud.repo not in Path(status["cwd"]).parents
+    assert cloud.repo != Path(fetch["cwd"]) and cloud.repo not in Path(fetch["cwd"]).parents
     assert status["argv"][1] == "status" and fetch["argv"][1] == "diff"
     assert 'Import names to test: ["httpx", "private_lib"]' in submit["stdin"]
     assert "https://pypi.org/" in submit["stdin"]
@@ -417,7 +422,10 @@ def test_submit_stores_handle_and_where_cloud(cloud, capsys):
     (call,) = cloud.calls()
     argv = call["argv"]
     # The brief travels on stdin, never as a command-line argument.
-    assert argv == ["cloud", "exec", "--env", "env_widgets", "--branch", "feature-x"]
+    assert argv == [
+        "cloud", "exec", "--env", "env_widgets", "--branch", "feature-x", "--repo", "acme/widgets"
+    ]
+    assert cloud.repo != Path(call["cwd"]) and cloud.repo not in Path(call["cwd"]).parents
     assert call["stdin"].startswith(_cloud.CLOUD_PREAMBLE)
     assert call["stdin"].endswith("Add a feature" + _cloud.CLOUD_REPORT_SUFFIX)
 
@@ -433,7 +441,7 @@ def test_submit_passes_a_long_brief_on_stdin(cloud, capsys):
     brief.write_text("# Goal\n\n" + "x" * 40_000 + "\nEND-OF-BRIEF\n", encoding="utf-8")
     assert _run_cloud(cloud, "--task", "@" + str(brief)) == 0
     (call,) = cloud.calls()
-    assert len(call["argv"]) == 6
+    assert len(call["argv"]) == 8
     assert "END-OF-BRIEF" in call["stdin"] and len(call["stdin"]) > 40_000
 
 
@@ -691,6 +699,20 @@ def test_apply_runs_in_a_separate_worktree_and_does_not_push(cloud, capsys):
     # A second apply is refused rather than clobbering the first worktree.
     assert cli.main(["apply", job_id, "--db", str(cloud.db)]) == 1
     assert "already applied" in capsys.readouterr().err
+
+
+def test_apply_moves_codex_error_log_out_of_worktree(cloud, monkeypatch, capsys):
+    job_id = _submit(cloud, capsys)
+    cloud.set_status("status: ready\nok\n")
+    monkeypatch.setenv("FAKE_CODEX_ERROR_LOG", "1")
+
+    assert cli.main(["apply", job_id, "--db", str(cloud.db), "--json"]) == 0
+    outcome = json.loads(capsys.readouterr().out)
+    worktree = Path(outcome["worktree"])
+    assert not (worktree / "error.log").exists()
+    assert not (cloud.repo / "error.log").exists()
+    moved = list((_concurrency.config_path().parent / "results" / "codex-cloud").glob("apply-error-*.log"))
+    assert len(moved) == 1
 
 
 def test_apply_refuses_local_jobs(cloud, capsys):

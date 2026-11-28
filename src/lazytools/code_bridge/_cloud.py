@@ -793,6 +793,13 @@ class CodexCloud:
 
     name = "codex"
 
+    @staticmethod
+    def _cli_dir() -> Path:
+        """Return a bridge-owned cwd so Codex cannot write logs into a checkout."""
+        path = _concurrency.config_path().parent / "results" / "codex-cloud"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def env_for(self, repo: str, config: CloudConfig, routine: str | None = None) -> str:
         if routine is not None:
             raise CloudError("--routine is only for --engine claude (claude.ai routines)")
@@ -805,6 +812,7 @@ class CodexCloud:
     def _run(self, *args: str, cwd: Path | None = None, allow_failure: bool = False,
              input: str | None = None) -> tuple[int, str, str]:
         argv = [*_codex_argv(), "cloud", *args]
+        cwd = cwd or self._cli_dir()
         try:
             proc = subprocess.run(
                 argv,
@@ -830,7 +838,9 @@ class CodexCloud:
         # The brief goes on stdin, never on the command line: Windows caps a
         # command line at ~32K characters and long briefs are normal.
         # `codex cloud exec` without a QUERY argument reads it from stdin.
-        _, out, _ = self._run("exec", "--env", env_id, "--branch", branch, cwd=repo_dir, input=prompt)
+        _, out, _ = self._run(
+            "exec", "--env", env_id, "--branch", branch, "--repo", repo_slug(repo_dir), input=prompt
+        )
         handle, url = parse_submit(out)
         return Submission(handle=url or handle, url=url, env_id=env_id, raw=redact(out))
 
@@ -938,7 +948,13 @@ class CodexCloud:
         return self._run("diff", handle)[1]
 
     def apply(self, handle: str, *, worktree: Path) -> str:
-        return redact(self._run("apply", handle, cwd=worktree)[1])
+        try:
+            return redact(self._run("apply", handle, cwd=worktree)[1])
+        finally:
+            log = worktree / "error.log"
+            if log.is_file():
+                destination = self._cli_dir() / f"apply-error-{os.getpid()}-{time.time_ns()}.log"
+                log.replace(destination)
 
 
 def _claude_provider() -> CloudProvider:
