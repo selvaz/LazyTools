@@ -10,10 +10,36 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
-- `lazytools-orchestration-mcp --allow-unsafe` sends each new approval ticket to the client as `notifications/message`, read from the same event source as `bridge_events`.
 
 ### Fixed
 - `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
+
+## [0.16.0] - 2026-11-28
+
+Requires LazyBridge >= 1.11.0.
+
+### Added
+- Orchestration MCP server `lazytools-orchestration-mcp` (#413) with fleet tools (#408), `bridge_events` ticket and job event channel (#418), knowledge `lessons_*` (#419), `pr_*` (#424), approval tickets pushed as MCP notifications (#445), and the `dispatch` provider: `dispatch_status`, `dispatch_start`, `dispatch_stop` (#468).
+- `lazytools-code-bridge doctor --project P`: checks repo roots, cloud environments, engine CLIs, stores, approver credential, cards and preset, gh auth and check paths before dispatching; `dispatch` refuses to start on errors (#471).
+- `dispatch --land` pushes accepted task branches and opens their PRs (#414); `dispatch --supervise` restarts after unexpected errors (#468); per-project dispatcher owner lock (#468).
+- CEO autonomy modes (supervised, total) on owner approval cards (#411); card class `edit_in_checkout` for file edits inside the job checkout, delegated by `solo-dev` (#470); compound shell commands approved segment by segment with LazyBridge `split_command` (#473); PowerShell-wrapped commands recognised (#452).
+- Bounded verify loop: a failed acceptance check goes back to the same agent, then escalates (#447, #460); edit a queued task in place (#454); record work landed by another path (#455).
+- `watch --no-ci` (#407); orchestrator overview document (#463, #464).
+
+### Changed
+- Capacity-driven dispatch: every runnable task within real local and cloud capacity (#462); never two tasks with overlapping `touches` at once (#461).
+- Routing waits for a busy preferred engine instead of falling back over budget (#451); a repair retry resumes its session only when a fresh attempt would pick the same engine (#469); a retry with nothing to resume is routed again (#459).
+- Dispatcher split into launch, workspace and loop modules (#443).
+- Heartbeat Store writes throttled to one per 15 s plus tool start/finish (#472).
+
+### Fixed
+- Recovery from any dispatcher or job interruption within one short lease (#453, #441, #446); jobs waiting for approval are not cancelled as stale (#466); a failed dependency blocks its dependents and the run ends (#467).
+- A busy projects store is retryable, not a task failure (#444, #412); failure classification after native-session retries (#458).
+- Short PR titles and no local paths in PR bodies (#449, #457).
+- Doctor: tasks without `repo` (local) use the dispatcher's checkout, and engines are detected with the bridge's own resolver (#476).
+
+### Also in this release
+- `lazytools-orchestration-mcp --allow-unsafe` sends each new approval ticket to the client as `notifications/message`, read from the same event source as `bridge_events`.
 - `dispatch --land` titles the PR with the task's `title` (plans now keep that field) or the first sentence of its first line, at most 72 characters, and hides absolute local paths in the published check list.
 - `dispatch` fetches the source repository's origin and fast-forwards its clean base branch before creating a task clone, so later tasks include PRs merged meanwhile; a source it cannot update is reported as `waiting <task> source base is stale: <why>`, and the dispatch receipt records `base_commit`.
 
