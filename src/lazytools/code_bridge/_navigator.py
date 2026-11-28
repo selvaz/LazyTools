@@ -200,6 +200,8 @@ def _split_command(command: str) -> list[str]:
     ``"C:\path\python.exe"`` with its quotes is not an executable name.
     Strip one pair of surrounding double quotes from each token there.
     """
+    if os.name != "nt":
+        return shlex.split(command, posix=True)
     tokens = shlex.split(command, posix=False)
     return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] == '"' else t for t in tokens]
 

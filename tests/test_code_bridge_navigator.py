@@ -290,3 +290,12 @@ def test_split_command_keeps_windows_path_backslashes():
         r"C:\bin\build.cmd",
         "argument with spaces",
     ]
+
+
+def test_split_command_preserves_posix_single_quote_grouping(monkeypatch):
+    from lazytools.code_bridge import _navigator
+
+    monkeypatch.setattr(_navigator.os, "name", "posix")
+    assert _navigator._split_command("python -c 'import sys; sys.exit(1)'") == [
+        "python", "-c", "import sys; sys.exit(1)"
+    ]
