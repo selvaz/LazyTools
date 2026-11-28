@@ -373,6 +373,49 @@ def test_supervised_cards_approve_checks_in_the_checkout(checks_channel):
     assert isinstance(temp_cwd, CardApproval)
 
 
+@pytest.mark.parametrize("separator", ["\\", "\\\\", "/", "//"])
+def test_windows_shell_wrapper_separators(tmp_path, separator):
+    script = 'git add -- loadkit/mcp_lcm.py tests/test_mcp_lcm.py; git commit -m "Add least common multiple helper"'
+    executables = [
+        ('C:/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe', "powershell"),
+        ('C:/Program Files/PowerShell/7/pwsh.exe', "powershell"),
+        ('C:/Windows/System32/cmd.exe', "cmd"),
+    ]
+    for path, shell in executables:
+        launcher = f'"{path.replace("/", separator)}"'
+        option = "-Command" if shell == "powershell" else "/c"
+        command = f"{launcher} {option} '{script}'"
+        single = f'{launcher} {option} "git status --short"'
+        assert _coder_actions._unwrap(single, powershell=True) == ("git status --short", shell)
+        assert _coder_actions.ticket_class(single, powershell=True) == "checks_in_checkout"
+        segments = _coder_actions.compound_requests(request(tmp_path, command, provider="codex"), tmp_path)
+        if shell == "cmd":
+            assert _coder_actions._unwrap(command, powershell=True) is None
+            assert segments is None
+        else:
+            assert _coder_actions._unwrap(command, powershell=True) == (script, shell)
+            assert segments is not None
+            assert [segment.arguments["command"] for segment in segments] == [
+                "git add -- loadkit/mcp_lcm.py tests/test_mcp_lcm.py",
+                'git commit -m "Add least common multiple helper"',
+            ]
+            assert all(segment.cwd == str(tmp_path) for segment in segments)
+
+
+def test_doubled_shell_paths_keep_unsafe_payloads_refused(tmp_path):
+    ps = r'"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command'
+    cmd = r'"C:\\Windows\\System32\\cmd.exe" /c'
+    for command in (
+        f"{ps} 'pwsh -Command git status; git status'",
+        f'{cmd} "git commit -m \'message\'"',
+        f"{ps} \"git status \\'escaped\"",
+        f"{ps} 'git status \\\"escaped'",
+        r'"C:\\Windows\\System32\\other.exe" -Command "git status; git status"',
+    ):
+        assert _coder_actions.compound_requests(request(tmp_path, command, provider="codex"), tmp_path) is None
+        assert _coder_actions._args(command, powershell=True) is None
+
+
 def test_windows_shell_wrappers_use_the_direct_cards(checks_channel):
     cwd, _, channel = checks_channel
     git(cwd, "update-ref", "refs/remotes/origin/main", "HEAD")
