@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from lazytools.code_bridge import _dispatch, _mcp_dispatch
+from lazytools.mcp_server.providers import PROVIDER_FACTORIES
 from lazytools.mcp_server.server import _scoped_tools, expand_tools
 
 
@@ -35,6 +36,30 @@ def test_status_uses_board_jobs_tickets_and_log(tmp_path: Path, monkeypatch: pyt
     assert [t["approval_id"] for t in status["pending_tickets"]] == ["ticket"]
     assert status["events"] == [{"kind": "launched"}]
     assert not status["running"]
+    assert status["launch_mode"] is None
+    tools.launch_mode = "legacy"
+    assert tools.dispatch_status("p")["launch_mode"] == "legacy"
+
+
+def test_launch_mode_validation_and_provider(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="launch_mode"):
+        _mcp_dispatch.DispatchTools(launch_mode="invalid")
+    tools = PROVIDER_FACTORIES["dispatch"](
+        True, data_source={"projects_store_db": str(tmp_path / "projects.db"),
+                           "dispatch_launch_mode": "legacy"},
+    )
+    assert tools.launch_mode == "legacy"
+
+
+def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"),
+                                        launch_mode="legacy")
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(argv) or 123)
+    owners = iter([None, {"pid": 123}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p")["ok"]
+    assert calls[0][-2:] == ["--launch-mode", "legacy"]
 
 
 def test_write_gate_and_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

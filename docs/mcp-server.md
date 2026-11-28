@@ -52,6 +52,8 @@ The optional `code_bridge_db`, `code_bridge_registry_db`, and `knowledge_db` key
 set `LAZYTOOLS_CODE_BRIDGE_DB`, `LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB`, and
 `LAZYTOOLS_KNOWLEDGE_DB` respectively for providers and child processes. An explicit
 config key overrides the caller's environment; an omitted key leaves it unchanged.
+The optional `dispatch_launch_mode` key sets the dispatcher launch mode to `auto`,
+`governed`, or `legacy`; when omitted, the dispatcher's default applies.
 Sign in to the local coding runtimes; with a subscription login their turns use
 plan quota. Authentication can also follow another runtime-configured billing
 path. Coding providers require explicit selection and `--allow-unsafe`.
@@ -469,6 +471,9 @@ to confirm ownership. `repo_roots` maps repository slugs to checkout paths;
 `land` opts into publication. `cwd` selects an existing checkout directory for tasks
 that name no repository; when omitted, the dispatcher inherits the server's working
 directory. A live project owner prevents another dispatcher.
+The operator sets `dispatch_launch_mode` in the server configuration, and
+`dispatch_status` reports it. `legacy` permits ungoverned launches exactly like
+`dispatch --launch-mode legacy`.
 
 `dispatch_stop(project)` requests a clean stop and waits up to 10 seconds; if it
 returns `running: true`, the request remains pending. Running jobs continue and can

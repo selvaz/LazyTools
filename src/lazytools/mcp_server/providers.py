@@ -959,7 +959,9 @@ def _code_bridge(allow_write: bool = False, *, data_source: dict[str, Any] | Non
 def _dispatch_provider(allow_write: bool = False, *, data_source: dict[str, Any] | None = None) -> Any:
     from lazytools.code_bridge._mcp_dispatch import DispatchTools
 
-    return DispatchTools(allow_write=allow_write, projects_db=(data_source or {}).get("projects_store_db"))
+    config = data_source or {}
+    return DispatchTools(allow_write=allow_write, projects_db=config.get("projects_store_db"),
+                         launch_mode=config.get("dispatch_launch_mode"))
 
 
 @_register("fleet")

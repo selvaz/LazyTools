@@ -9,7 +9,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
-from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _store, cli
+from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _launch, _store, cli
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
@@ -19,9 +19,13 @@ _START_WAIT_SECONDS = 60.0
 class DispatchTools:
     _is_lazy_tool_provider = True
 
-    def __init__(self, *, allow_write: bool = False, projects_db: str | None = None) -> None:
+    def __init__(self, *, allow_write: bool = False, projects_db: str | None = None,
+                 launch_mode: str | None = None) -> None:
+        if launch_mode is not None and launch_mode not in _launch.MODES:
+            raise ValueError(f"launch_mode must be one of {_launch.MODES}")
         self.allow_write = allow_write
         self.projects_db = _resolve_store_db(projects_db)
+        self.launch_mode = launch_mode
 
     @staticmethod
     def _project(project: str) -> str:
@@ -66,7 +70,8 @@ class DispatchTools:
         return {"project": project, "tasks_by_status": grouped,
                 "task_counts": dict(Counter(task.status for task in tasks)),
                 "running_jobs": jobs, "pending_tickets": tickets, "running": owner is not None,
-                "owner": owner, "events": events, "log_path": str(self._log(project))}
+                "owner": owner, "events": events, "log_path": str(self._log(project)),
+                "launch_mode": self.launch_mode}
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
@@ -86,6 +91,8 @@ class DispatchTools:
         if owner := _dispatch.live_owner(self._lock(project)):
             return {"ok": False, "error": "dispatcher already running", "owner": owner}
         argv = [sys.executable, "-m", "lazytools.code_bridge", "dispatch", "--project", project, "--supervise", "--json"]
+        if self.launch_mode is not None:
+            argv.extend(["--launch-mode", self.launch_mode])
         for slug, path in (repo_roots or {}).items():
             if not slug or not path or "=" in slug:
                 raise ValueError("repo_roots must map repository slugs to paths")
