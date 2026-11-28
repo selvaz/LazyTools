@@ -125,11 +125,15 @@ MAX_CONSECUTIVE_POLL_ERRORS = 5
 #: gives up after this many seconds (exit 3).
 DEFAULT_CLOUD_WAIT_TIMEOUT = 2 * 3600.0
 MAX_POLL_BACKOFF = 60.0
+PROVIDER_RETRY_BASE_DELAY = 1.0
 POLL_CLOCK_PREFIX = "code-bridge:cloud-poll-clock:"
 _RETRY_AFTER_RE = re.compile(r"(?i)retry-after(?:\s+header)?\s*[:=]?\s*(\d+(?:\.\d+)?)")
 _TRANSIENT_TRANSPORT_RE = re.compile(
     r"(?im)^\s*(?:(?:cloud task[ \t]+)?(?:http[ \t]+)?error:[ \t]*)*get_task_details failed:[ \t]*[^\r\n]*"
     r"(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
+)
+_TRANSIENT_PROVIDER_RE = re.compile(
+    r"(?i)(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
 )
 _ENV_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _ROUTINE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -164,6 +168,23 @@ def redact(text: str) -> str:
 def _is_transient_transport_error(text: str) -> bool:
     """Match the CLI's polling-error line, not status titles or messages."""
     return _TRANSIENT_TRANSPORT_RE.search(text) is not None
+
+
+def _retry_transient_provider_call(call: Any) -> Any:
+    """Retry a diff/apply provider call with backoff inside its existing call timeout."""
+    deadline = time.monotonic() + CLI_TIMEOUT
+    delay = PROVIDER_RETRY_BASE_DELAY
+    while True:
+        try:
+            return call()
+        except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
+            if not _TRANSIENT_PROVIDER_RE.search(str(exc)):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(MAX_POLL_BACKOFF, delay * 2)
 
 
 def redact_obj(value: Any) -> Any:
@@ -1090,10 +1111,6 @@ def refresh(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
     if poll_error is not None:
         errors = int(job.get("poll_errors_in_a_row") or 0) + 1
         updates = {"last_poll_error": poll_error, "last_polled_at": time.time(), "poll_errors_in_a_row": errors}
-        if errors >= MAX_CONSECUTIVE_POLL_ERRORS and _is_transient_transport_error(poll_error):
-            _write_unless_terminal(store, registry, job_id, updates, status="failed",
-                                   error=f"cloud status failed after {errors} attempts: {poll_error}")
-            return _merged(store, registry, job_id)
         _write_unless_terminal(store, registry, job_id, updates, status=str(job.get("status") or "running"))
         return _merged(store, registry, job_id)
     updates = {
@@ -1517,7 +1534,7 @@ def clean_bridge_artifacts(worktree: Path, base: str) -> list[str]:
 def _completed_task_diff(prov: Any, job: dict[str, Any]) -> str:
     """Fetch a completed task diff, normalizing only Codex's no-diff diagnostic."""
     try:
-        return prov.diff(str(job["cloud_handle"]))
+        return _retry_transient_provider_call(lambda: prov.diff(str(job["cloud_handle"])))
     except CloudError as exc:
         detail = str(exc).partition(": ")[2]
         if str(job.get("status")) != "done" or not detail.startswith("No diff available for task "):
@@ -1676,7 +1693,9 @@ def apply_job(
         # The provider's diff is the authority for what landing may stage.  In
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
-        output = prov.apply(str(job["cloud_handle"]), worktree=worktree) if applied_files else ""
+        output = (_retry_transient_provider_call(
+            lambda: prov.apply(str(job["cloud_handle"]), worktree=worktree)
+        ) if applied_files else "")
         # Current Codex CLI versions write this diagnostic beside the files
         # they apply.  It can contain account identifiers and is tool output,
         # never task output.
