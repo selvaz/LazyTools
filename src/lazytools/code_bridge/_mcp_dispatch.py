@@ -9,19 +9,31 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
-from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _store, cli
+from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _launch, _store, cli
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 
-_START_WAIT_SECONDS = 10.0
+_START_WAIT_SECONDS = 60.0
+_STORE_ENV_VARS = ("LAZYTOOLS_PROJECTS_STORE_DB", "LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB",
+                   "LAZYTOOLS_KNOWLEDGE_DB")
+
+
+def _absolute(path: str) -> str:
+    return str(Path(path).expanduser().resolve())
 
 
 class DispatchTools:
     _is_lazy_tool_provider = True
 
-    def __init__(self, *, allow_write: bool = False, projects_db: str | None = None) -> None:
+    def __init__(self, *, allow_write: bool = False, projects_db: str | None = None,
+                 launch_mode: str | None = None) -> None:
+        if launch_mode is not None and launch_mode not in _launch.MODES:
+            raise ValueError(f"launch_mode must be one of {_launch.MODES}")
         self.allow_write = allow_write
-        self.projects_db = _resolve_store_db(projects_db)
+        resolved = _resolve_store_db(projects_db)
+        # Absolute, so the dispatcher (possibly in another cwd) opens this store and computes the same owner lock.
+        self.projects_db = _absolute(resolved) if resolved and resolved != ":memory:" else resolved
+        self.launch_mode = launch_mode
 
     @staticmethod
     def _project(project: str) -> str:
@@ -66,41 +78,59 @@ class DispatchTools:
         return {"project": project, "tasks_by_status": grouped,
                 "task_counts": dict(Counter(task.status for task in tasks)),
                 "running_jobs": jobs, "pending_tickets": tickets, "running": owner is not None,
-                "owner": owner, "events": events, "log_path": str(self._log(project))}
+                "owner": owner, "events": events, "log_path": str(self._log(project)),
+                "launch_mode": self.launch_mode}
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
-                       worktree_root: str | None = None, land: bool = False) -> dict[str, Any]:
-        """Start a detached supervised dispatcher for the project."""
+                       worktree_root: str | None = None, land: bool = False,
+                       cwd: str | None = None) -> dict[str, Any]:
+        """Start a detached dispatcher; confirm startup with dispatch_status's running field.
+
+        cwd is the checkout for tasks without a repo.
+        """
         if not self.allow_write:
             raise PermissionError("dispatch_start requires --allow-unsafe")
         if not self.projects_db:
             raise ValueError("dispatch_start requires a file-backed projects store")
         project = self._project(project)
+        resolved_cwd = Path(cwd).resolve() if cwd is not None else None
+        if resolved_cwd is not None and not resolved_cwd.is_dir():
+            raise ValueError("cwd must be an existing directory")
         if owner := _dispatch.live_owner(self._lock(project)):
             return {"ok": False, "error": "dispatcher already running", "owner": owner}
         argv = [sys.executable, "-m", "lazytools.code_bridge", "dispatch", "--project", project, "--supervise", "--json"]
+        if self.launch_mode is not None:
+            argv.extend(["--launch-mode", self.launch_mode])
         for slug, path in (repo_roots or {}).items():
             if not slug or not path or "=" in slug:
                 raise ValueError("repo_roots must map repository slugs to paths")
-            argv.extend(["--repo-root", f"{slug}={path}"])
+            argv.extend(["--repo-root", f"{slug}={_absolute(path)}"])
         if worktree_root:
-            argv.extend(["--worktree-root", worktree_root])
+            argv.extend(["--worktree-root", _absolute(worktree_root)])
         if land:
             argv.append("--land")
         env = dict(os.environ)
         if self.projects_db:
             env["LAZYTOOLS_PROJECTS_STORE_DB"] = self.projects_db
+        # The child may run in another directory (cwd): pass every path as this server resolves it.
+        for name in _STORE_ENV_VARS:
+            if env.get(name) and env[name] != ":memory:":
+                env[name] = _absolute(env[name])
         log = self._log(project)
         offset = log.stat().st_size if log.exists() else 0
-        pid = cli._spawn_detached(argv, log, env=env)
+        pid = cli._spawn_detached(argv, log, env=env, cwd=resolved_cwd)
         deadline = time.monotonic() + _START_WAIT_SECONDS
         lock = self._lock(project)
         while True:
             owner = _dispatch.live_owner(lock)
-            if owner and owner.get("pid") == pid:
-                return {"ok": True, "pid": pid, "log_path": str(log), "owner": owner}
-            if not _dispatch._lockfile._pid_alive(pid) or time.monotonic() >= deadline:
+            if owner:
+                return {"ok": True, "pid": owner["pid"], "launcher_pid": pid,
+                        "log_path": str(log), "owner": owner}
+            if not _dispatch._lockfile._pid_alive(pid):
                 break
+            if time.monotonic() >= deadline:
+                return {"ok": True, "status": "starting", "pid": pid,
+                        "launcher_pid": pid, "log_path": str(log)}
             time.sleep(0.1)
         tail = ""
         try:
@@ -110,7 +140,7 @@ class DispatchTools:
         except OSError:
             pass
         return {"ok": False, "pid": pid, "log_path": str(log),
-                "error": "dispatcher did not acquire ownership", "log_tail": tail}
+                "error": "dispatcher exited before acquiring ownership", "log_tail": tail}
 
     def dispatch_stop(self, project: str) -> dict[str, Any]:
         """Request graceful shutdown and wait briefly for the owner to exit."""

@@ -84,7 +84,8 @@ def _add_registry_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--registry-db",
         type=Path,
-        help="Approval registry path (default: sibling <db stem>.registry.sqlite for a non-default --db, "
+        help="Approval registry path (default: $LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB, then sibling "
+        "<db stem>.registry.sqlite for a non-default --db, "
         "otherwise the shared projects registry).",
     )
 
@@ -286,7 +287,8 @@ def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
     return argv
 
 
-def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | None = None) -> int:
+def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | None = None,
+                    cwd: Path | None = None) -> int:
     """Start ``argv`` as a process that survives this one and its supervisor."""
     from lazytools.code_bridge._credentials import job_environment
 
@@ -298,6 +300,7 @@ def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | No
             "stderr": subprocess.STDOUT,
             "close_fds": True,
             "env": job_environment(env if env is not None else os.environ),
+            "cwd": cwd,
         }
         if os.name == "nt":
             flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP

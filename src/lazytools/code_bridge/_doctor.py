@@ -232,12 +232,17 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
     if not slot_anchor.is_dir() or not os.access(slot_anchor, os.W_OK):
         findings.append(_finding("error", "slot-dir-unwritable", str(slot_dir), "local engine slot directory is not writable",
                                  "Create it and grant the dispatcher write access."))
-    registry_path = Path(getattr(args, "registry_db", None) or _registry._registry_path() or "")
+    from lazytools.code_bridge._mcp_knowledge import DB_ENV_VAR
+
+    db = getattr(args, "db", None)
+    registry_path = Path(_registry.isolated_path(Path(db) if db else None, getattr(args, "registry_db", None))
+                         or _registry._registry_path() or "")
     bridge_path = Path(getattr(args, "db", None) or _store.default_db_path()).expanduser().resolve()
     stores = [(bridge_path, "bridge-store-missing", "bridge"),
               (registry_path, "registry-store-missing", "registry")]
-    if getattr(args, "knowledge_db", None) is not None:
-        knowledge_path = Path(args.knowledge_db).expanduser().resolve()
+    knowledge_db = getattr(args, "knowledge_db", None) or os.environ.get(DB_ENV_VAR)
+    if knowledge_db:
+        knowledge_path = Path(knowledge_db).expanduser().resolve()
         stores.append((knowledge_path, "knowledge-store-missing", "knowledge"))
     for path, code, label in stores:
         problem = _writable_store(path, code, label)

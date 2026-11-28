@@ -144,12 +144,27 @@ def test_knowledge_store_checked_only_when_enabled(monkeypatch, tmp_path: Path) 
     blocker = tmp_path / "blocker"
     blocker.write_text("file")
     knowledge = blocker / "knowledge.sqlite"
-    monkeypatch.setenv("LAZYTOOLS_KNOWLEDGE_DB", str(knowledge))
+    monkeypatch.delenv("LAZYTOOLS_KNOWLEDGE_DB", raising=False)
     assert "knowledge-store-missing" not in {f.code for f in _doctor.check_project("p", _args(tmp_path))}
-    findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=str(knowledge)))
+    monkeypatch.setenv("LAZYTOOLS_KNOWLEDGE_DB", str(knowledge))
+    findings = _doctor.check_project("p", _args(tmp_path))
     assert any(f.code == "knowledge-store-missing" and f.severity == "error" for f in findings)
-    findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=""))
-    assert any(f.code == "knowledge-store-missing" for f in findings)
+    findings = _doctor.check_project("p", _args(tmp_path, knowledge_db=str(tmp_path / "valid.sqlite")))
+    assert not any(f.code == "knowledge-store-missing" for f in findings)
+
+
+def test_doctor_checks_selected_registry(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "done", {}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    checked = []
+    monkeypatch.setattr(_doctor, "_writable_store", lambda path, code, label: checked.append((path, label)))
+    monkeypatch.delenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", raising=False)
+    _doctor.check_project("p", _args(tmp_path, db=str(tmp_path / "jobs.sqlite")))
+    assert (tmp_path / "jobs.registry.sqlite", "registry") in checked
+    checked.clear()
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", str(tmp_path / "env.sqlite"))
+    _doctor.check_project("p", _args(tmp_path, db=str(tmp_path / "jobs.sqlite")))
+    assert (tmp_path / "env.sqlite", "registry") in checked
 
 
 def test_claude_routine_satisfies_cloud_environment(monkeypatch, tmp_path: Path) -> None:

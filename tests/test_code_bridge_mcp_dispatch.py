@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from lazytools.code_bridge import _dispatch, _mcp_dispatch
+from lazytools.mcp_server.providers import PROVIDER_FACTORIES
 from lazytools.mcp_server.server import _scoped_tools, expand_tools
 
 
@@ -35,6 +36,30 @@ def test_status_uses_board_jobs_tickets_and_log(tmp_path: Path, monkeypatch: pyt
     assert [t["approval_id"] for t in status["pending_tickets"]] == ["ticket"]
     assert status["events"] == [{"kind": "launched"}]
     assert not status["running"]
+    assert status["launch_mode"] is None
+    tools.launch_mode = "legacy"
+    assert tools.dispatch_status("p")["launch_mode"] == "legacy"
+
+
+def test_launch_mode_validation_and_provider(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="launch_mode"):
+        _mcp_dispatch.DispatchTools(launch_mode="invalid")
+    tools = PROVIDER_FACTORIES["dispatch"](
+        True, data_source={"projects_store_db": str(tmp_path / "projects.db"),
+                           "dispatch_launch_mode": "legacy"},
+    )
+    assert tools.launch_mode == "legacy"
+
+
+def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"),
+                                        launch_mode="legacy")
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(argv) or 123)
+    owners = iter([None, {"pid": 123}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p")["ok"]
+    assert calls[0][-2:] == ["--launch-mode", "legacy"]
 
 
 def test_write_gate_and_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,19 +84,41 @@ def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pyt
     tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
     calls = []
     monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append((argv, path, kw)) or 123)
-    owners = iter([None, {"pid": 123, "instance_id": "abc"}])
+    owners = iter([None, {"pid": 456, "instance_id": "abc"}])
     monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
     result = tools.dispatch_start("p", {"repo": "checkout"}, "worktrees", True)
     assert result["ok"]
-    assert result["pid"] == 123
+    assert result["pid"] == 456
+    assert result["launcher_pid"] == 123
+    assert result["owner"] == {"pid": 456, "instance_id": "abc"}
+    assert calls[0][2]["cwd"] is None
     assert calls[0][0][3:] == ["dispatch", "--project", "p", "--supervise", "--json", "--repo-root",
-                              "repo=checkout", "--worktree-root", "worktrees", "--land"]
-    owner = {"pid": 123, "instance_id": "abc"}
+                              f"repo={Path('checkout').resolve()}", "--worktree-root", str(Path("worktrees").resolve()),
+                              "--land"]
+    owner = {"pid": 456, "instance_id": "abc"}
     owners = iter([owner, None])
     monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
     tools._lock("p").lock_dir.mkdir(parents=True, exist_ok=True)
     assert tools.dispatch_stop("p")["running"] is False
     assert _dispatch.stop_path(tools._lock("p")).read_text() == "abc"
+
+
+def test_start_resolves_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
+    monkeypatch.chdir(tmp_path)
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(kw) or 123)
+    owners = iter([None, {"pid": 123, "instance_id": "abc"}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p", cwd=".")["ok"]
+    assert calls[0]["cwd"] == tmp_path.resolve()
+
+
+def test_start_rejects_missing_cwd(tmp_path: Path) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    with pytest.raises(ValueError, match="cwd must be an existing directory"):
+        tools.dispatch_start("p", cwd=str(tmp_path / "missing"))
 
 
 def test_reused_pid_owner_is_reclaimed(tmp_path: Path) -> None:
@@ -100,7 +147,33 @@ def test_start_reports_early_child_exit(tmp_path: Path, monkeypatch: pytest.Monk
     result = tools.dispatch_start("p")
     assert result["ok"] is False
     assert result["pid"] == 123
+    assert result["error"] == "dispatcher exited before acquiring ownership"
     assert "startup failed" in result["log_tail"]
+
+
+def test_start_waits_for_owner_while_process_alive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda *a, **k: 123)
+    owners = iter([None, None, {"pid": 456}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    monkeypatch.setattr(_dispatch._lockfile, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(_mcp_dispatch.time, "sleep", lambda seconds: None)
+    result = tools.dispatch_start("p")
+    assert result["ok"] is True
+    assert result["pid"] == 456
+    assert result["launcher_pid"] == 123
+
+
+def test_start_reports_still_starting_at_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda *a, **k: 123)
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: None)
+    monkeypatch.setattr(_dispatch._lockfile, "_pid_alive", lambda pid: True)
+    times = iter([0.0, 60.0])
+    monkeypatch.setattr(_mcp_dispatch.time, "monotonic", lambda: next(times))
+    result = tools.dispatch_start("p")
+    assert result == {"ok": True, "status": "starting", "pid": 123, "launcher_pid": 123,
+                      "log_path": str(tools._log("p"))}
 
 
 def test_supervise_restarts_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,3 +195,49 @@ def test_supervise_restarts_once(monkeypatch: pytest.MonkeyPatch) -> None:
                               parallel=None, once=False, supervise=True)
     assert _dispatch._dispatch_main(args) == 0
     assert calls[0] == "run" and calls[1][0] == "restart" and calls[2:] == [5.0, "run"]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_dispatch_knowledge_store_env_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    env_path = tmp_path / "env.sqlite"
+    explicit_path = tmp_path / "explicit.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_KNOWLEDGE_DB", str(env_path))
+    stores = []
+    class Store:
+        def close(self) -> None:
+            pass
+    monkeypatch.setattr(_dispatch._store, "build_store", lambda path: stores.append(path) or Store())
+    class FakeDispatcher:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            assert isinstance(kwargs["knowledge_store"], Store)
+        def run(self, **kwargs: object) -> int:
+            return 0
+    monkeypatch.setattr(_dispatch, "Dispatcher", FakeDispatcher)
+    monkeypatch.setattr(_dispatch, "_routers", lambda *a: (None, None))
+    monkeypatch.setattr(_dispatch._concurrency, "load_config", lambda: SimpleNamespace(limits={}))
+    args = argparse.Namespace(project="p", dry_run=False, repo_root=[], worktree_root=None, db=None,
+                              parallel=None, once=False, supervise=False,
+                              knowledge_db=explicit_path if explicit else None)
+    assert _dispatch._dispatch_main(args) == 0
+    assert stores == [explicit_path if explicit else env_path]
+
+
+def test_start_passes_absolute_store_paths_to_another_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "LAZYTOOLS_KNOWLEDGE_DB"):
+        monkeypatch.setenv(name, f"{name.lower()}.sqlite")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db="projects.sqlite")
+    assert tools.projects_db == str(tmp_path / "projects.sqlite")
+    calls = []
+    monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append(kw) or 123)
+    owners = iter([None, {"pid": 456, "instance_id": "abc"}])
+    monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
+    assert tools.dispatch_start("p", cwd=str(checkout))["ok"]
+    env = calls[0]["env"]
+    assert env["LAZYTOOLS_PROJECTS_STORE_DB"] == str(tmp_path / "projects.sqlite")
+    for name in ("LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "LAZYTOOLS_KNOWLEDGE_DB"):
+        assert env[name] == str(tmp_path / f"{name.lower()}.sqlite")

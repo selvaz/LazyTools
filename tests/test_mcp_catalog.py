@@ -10,6 +10,23 @@ from lazytools.mcp_server.providers import PROVIDER_FACTORIES
 from lazytools.mcp_server.server import expand_tools, is_unsafe_tool_name
 
 
+def test_store_config_exports_only_explicit_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lazytools.mcp_server.__main__ import _export_store_config
+
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", "old")
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB", "kept")
+    monkeypatch.delenv("LAZYTOOLS_KNOWLEDGE_DB", raising=False)
+    _export_store_config({"code_bridge_db": "jobs", "knowledge_db": "lessons"})
+    import os
+    assert os.environ["LAZYTOOLS_CODE_BRIDGE_DB"] == "jobs"
+    assert os.environ["LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"] == "kept"
+    assert os.environ["LAZYTOOLS_KNOWLEDGE_DB"] == "lessons"
+    _export_store_config({"code_bridge_registry_db": "registry"})
+    assert os.environ["LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"] == "registry"
+    with pytest.raises(ValueError, match="knowledge_db"):
+        _export_store_config({"knowledge_db": None})
+
+
 @dataclass
 class _Tool:
     name: str

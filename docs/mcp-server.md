@@ -48,6 +48,12 @@ lazytools-mcp projects code_review claude_review code_write code_sessions --allo
 `projects_store_db` makes state durable; without config or the Store env vars,
 Projects uses memory. Core project tools are on by default. For contracts and
 verification tools, set `LAZYTOOLS_PROJECTS_TOOLS=full` in the server environment.
+The optional `code_bridge_db`, `code_bridge_registry_db`, and `knowledge_db` keys
+set `LAZYTOOLS_CODE_BRIDGE_DB`, `LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB`, and
+`LAZYTOOLS_KNOWLEDGE_DB` respectively for providers and child processes. An explicit
+config key overrides the caller's environment; an omitted key leaves it unchanged.
+The optional `dispatch_launch_mode` key sets the dispatcher launch mode to `auto`,
+`governed`, or `legacy`; when omitted, the dispatcher's default applies.
 Sign in to the local coding runtimes; with a subscription login their turns use
 plan quota. Authentication can also follow another runtime-configured billing
 path. Coding providers require explicit selection and `--allow-unsafe`.
@@ -457,11 +463,17 @@ with `--allow-unsafe`.
 `dispatch_status(project, last_n=50)` reports task IDs and counts by status, active project jobs,
 their pending tickets, the live dispatcher owner and recent JSON events. `last_n` is
 bounded to 1,000. With `--allow-unsafe`, `dispatch_start(project, repo_roots=None,
-worktree_root=None, land=False)` starts a detached supervised dispatcher and returns
-its PID and event log path after confirming ownership. If the child exits or does
-not acquire ownership within 10 seconds, the result reports failure and includes
-the new log tail. `repo_roots` maps repository slugs to checkout paths;
-`land` opts into publication. A live project owner prevents another dispatcher.
+worktree_root=None, land=False, cwd=None)` starts a detached supervised dispatcher and returns
+the owner PID, launcher PID, and event log path after confirming ownership. If the child exits
+first, the result reports failure and includes the new log tail. After 60 seconds a live
+child without an owner returns `status: "starting"`; check `dispatch_status.running`
+to confirm ownership. `repo_roots` maps repository slugs to checkout paths;
+`land` opts into publication. `cwd` selects an existing checkout directory for tasks
+that name no repository; when omitted, the dispatcher inherits the server's working
+directory. A live project owner prevents another dispatcher.
+The operator sets `dispatch_launch_mode` in the server configuration, and
+`dispatch_status` reports it. `legacy` permits ungoverned launches exactly like
+`dispatch --launch-mode legacy`.
 
 `dispatch_stop(project)` requests a clean stop and waits up to 10 seconds; if it
 returns `running: true`, the request remains pending. Running jobs continue and can
@@ -471,6 +483,10 @@ exit or a shutdown request. Follow job and approval changes with `bridge_events`
 and decide tickets with `bridge_approve` or `bridge_reject`. These tools are never
 available on task-scoped servers. Configure the same file-backed projects store for
 the server and dispatcher with `projects_store_db` or `LAZYTOOLS_PROJECTS_STORE_DB`.
+Configure the job, approval registry and lessons stores with the three config keys above
+or their environment variables. The MCP server, dispatcher, doctor and child jobs inherit
+these paths; use the same environment or CLI `--db`, `--registry-db` and `--knowledge-db`
+options for CLI commands to share the same stores.
 
 ### `fleet` — read-only code-bridge views
 
@@ -587,8 +603,8 @@ lessons_record(topic, what_worked, gotchas="") -> text     # --allow-unsafe only
 
 The store is the `knowledge_db` key of the `--config` file, else
 `LAZYTOOLS_KNOWLEDGE_DB`, else `~/.lazytools/knowledge.sqlite`. The dispatcher
-has no default store: to share lessons, start it with `--knowledge-db` pointing
-at the same file.
+uses `--knowledge-db` or `LAZYTOOLS_KNOWLEDGE_DB`; without either it does not use a
+lessons store.
 
 Topics follow the dispatcher's form, `<repository>: <subject>`. Recording an
 existing topic revises that lesson; empty `gotchas` keeps the stored ones.

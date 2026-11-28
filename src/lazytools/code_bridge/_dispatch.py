@@ -1662,7 +1662,9 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
         engine = _routing.bridge_engine(_routing.provider(engine_family))
         return {str(holder["job_id"]) for holder in _concurrency.live_holders(engine, config.slot_dir)}
 
-    knowledge_db = getattr(args, "knowledge_db", None)
+    from lazytools.code_bridge._mcp_knowledge import DB_ENV_VAR
+
+    knowledge_db = getattr(args, "knowledge_db", None) or os.environ.get(DB_ENV_VAR)
     knowledge_store = _store.build_store(Path(knowledge_db).expanduser()) if knowledge_db is not None else None
     try:
         dispatcher = Dispatcher(service, principal, launcher, args.project, parallel=args.parallel, router=router,
