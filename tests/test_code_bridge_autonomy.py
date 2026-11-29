@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -10,12 +11,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from lazybridge.engines.coding import ApprovalRequest
+from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
 from lazybridge.ext.approval import CardApproval
 from lazybridge.policy import CardMatcher
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _coder, _coder_actions, _credentials, _registry, _store, cli
+from lazytools.code_bridge._approvals import RejectionReasonGate
 from test_code_bridge_coder_cards import request
 from test_code_bridge_continuations import git
 
@@ -157,6 +159,28 @@ def channel_for(registry, cwd, job_id, *, network="on"):
         registry, job_id, "revision", "digest", timedelta(minutes=5), 0.01,
         lambda: None, lambda: None, lambda: None, actor="ceo", hand=hand,
     )
+
+
+def test_ceo_rejection_actor_and_reason_reach_gate(autonomy_registry):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "ceo-rejection")
+    approval_request = request(cwd, "arbitrary-command")
+    ticket, _ = channel._submit(approval_request, "run arbitrary command")
+    assert registry.decide(ticket, "rejected", "owner", "explain the risk", ceo=True)
+    rejected = registry.inspect(ticket.approval_id)
+    assert rejected is not None
+
+    class DecidedTicketGate:
+        async def __call__(self, request):
+            reason = rejected.decision.reason if rejected.decision else rejected.reason
+            channel._record_outcome(_registry.WaitOutcome("rejected", rejected.actor, reason))
+            return ApprovalDecision.deny()
+
+    decision = asyncio.run(RejectionReasonGate(DecidedTicketGate())(approval_request))
+
+    assert rejected.actor == "owner"
+    assert decision.message == "Rejected by ceo: explain the risk"
 
 
 @pytest.mark.parametrize("wrapper", ['{}', 'powershell -Command "{}"'])

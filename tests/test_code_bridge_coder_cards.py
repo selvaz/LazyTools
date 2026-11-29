@@ -13,10 +13,11 @@ from types import SimpleNamespace
 import pytest
 from lazybridge import Envelope
 from lazybridge.engines.coding import ApprovalRequest
-from lazybridge.ext.approval import DEFAULT_PREFIX, ApprovalTicket, CardApproval
+from lazybridge.ext.approval import DEFAULT_PREFIX, ApprovalQueue, ApprovalTicket, CardApproval
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _coder_actions, _credentials, _jobs, _lockfile, _registry, _store, _tempdir, cli
+from test_code_bridge import _run_in_thread, _wait_for_one_ticket
 from test_code_bridge_continuations import git
 
 
@@ -58,6 +59,30 @@ def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="de
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="Exercise the coder hand",
         db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile,
     )
+
+
+def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch):
+    repo, db, registry_db, _ = writer
+    monkeypatch.setattr(_jobs, "ticket_ttl", lambda: timedelta(seconds=30))
+    script = fakes.install(monkeypatch)
+    script.request_approval = True
+
+    thread, box = _run_in_thread(
+        engine_name="claude", cwd=str(repo), root=str(repo.parent), task="run a risky tool",
+        db_path=db, registry_db=registry_db, timeout=30,
+    )
+    try:
+        queue = ApprovalQueue(_registry.registry_store(registry_db))
+        ticket = _wait_for_one_ticket(queue, thread=thread, box=box)
+        registry = _registry.Registry(_store.build_store(db), registry_db)
+        assert registry.decide(ticket, "rejected", "owner", "use a safer command")
+        thread.join(timeout=10)
+    finally:
+        assert not thread.is_alive()
+
+    result = box["result"]
+    assert result.status == "failed"
+    assert "Rejected by owner: use a safer command" in result.error
 
 
 def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):

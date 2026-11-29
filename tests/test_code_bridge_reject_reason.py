@@ -123,37 +123,63 @@ def test_rejection_redacts_actor_and_secret_reason_and_truncates() -> None:
     assert len(result.message.removeprefix("Rejected by token=[redacted]: ")) == 500
 
 
-def test_ceo_audit_prefix_is_not_shown_to_agent() -> None:
+@pytest.mark.parametrize(("reason", "expected"), [
+    (
+        "actor=ceo mode=supervised class=push_branch: explain the change",
+        "Rejected by ceo: explain the change",
+    ),
+    (
+        "actor=ceo mode=supervised class=push_branch",
+        "Rejected by ceo: ticket rejected without a reason",
+    ),
+])
+def test_ceo_audit_prefix_is_not_shown_to_agent(reason: str, expected: str) -> None:
     ticket = SimpleNamespace(
         approval_id="ceo", status="rejected", actor="ceo", decision=None,
-        reason="actor=ceo mode=supervised class=push_branch: explain the change",
+        reason=reason,
     )
 
     result = _run(_channel(ticket))
 
-    assert result.message == "Rejected by ceo: explain the change"
+    assert result.message == expected
 
 
 def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
-    rejected = SimpleNamespace(
+    expires = datetime.now(UTC) + timedelta(minutes=1)
+    pending_one = SimpleNamespace(approval_id="r1", status="pending", expires_at=expires)
+    pending_two = SimpleNamespace(approval_id="r2", status="pending", expires_at=expires)
+    rejected_one = SimpleNamespace(
         approval_id="r1", status="rejected", actor="operator", decision=None, reason="R1"
     )
-    expired = SimpleNamespace(
-        approval_id="expired", status="expired",
-        expires_at=datetime.now(UTC) + timedelta(minutes=1),
+    rejected_two = SimpleNamespace(
+        approval_id="r2", status="rejected", actor="operator", decision=None, reason="R2"
+    )
+    queue = _Queue({
+        "r1": [pending_one, pending_one, pending_one, rejected_one],
+        "r2": [pending_two, rejected_two],
+    })
+    registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
+    channel = ApprovalChannel(
+        registry, "job", "revision", "digest", timedelta(minutes=5), 0.001,
+        lambda: None, lambda: None, lambda: None,
     )
 
+    def submit(request: ApprovalRequest, _prompt: str) -> tuple[Any, Any]:
+        approval_id = "r1" if request.arguments["command"] == "command one" else "r2"
+        return SimpleNamespace(approval_id=approval_id), SimpleNamespace()
+
+    channel._submit = submit  # type: ignore[method-assign]
+
     async def run_both() -> tuple[ApprovalDecision, ApprovalDecision]:
-        first = RejectionReasonGate(_AskGate(_channel(rejected)))(_request("command one"))
-        second = RejectionReasonGate(_AskGate(_channel(expired)))(_request("command two"))
+        first = RejectionReasonGate(_AskGate(channel))(_request("command one"))
+        second = RejectionReasonGate(_AskGate(channel))(_request("command two"))
         one, two = await asyncio.gather(first, second)
         return one, two
 
     one, two = asyncio.run(run_both())
+    # A channel-level shared outcome field is overwritten by R2 before the first call reads R1.
     assert one.message == "Rejected by operator: R1"
-    assert two.message == (
-        "Approval ticket expired without a decision; do not retry the same command"
-    )
+    assert two.message == "Rejected by operator: R2"
 
 
 def test_real_card_approval_still_allows() -> None:

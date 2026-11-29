@@ -613,9 +613,15 @@ class RejectionReasonGate:
         if outcome.status == "rejected":
             from lazytools.code_bridge._cloud import redact
 
-            actor = redact(outcome.actor or "unknown approver")
             reason = outcome.reason or "ticket rejected without a reason"
-            reason = re.sub(r"^actor=ceo mode=\S+ class=\S+:\s*", "", reason)
+            audit = re.match(
+                r"^actor=(?P<actor>\S+) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
+                reason,
+            )
+            actor = audit.group("actor") if audit else outcome.actor or "unknown approver"
+            reason = audit.group("reason") if audit else reason
+            reason = reason or "ticket rejected without a reason"
+            actor = redact(actor)
             reason = redact(reason)[:500]
             return replace(decision, message=f"Rejected by {actor}: {reason}")
         return decision
