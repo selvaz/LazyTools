@@ -2480,7 +2480,7 @@ def test_verification_recovers_on_the_same_checkout_without_launching_an_agent(
 
 @pytest.mark.parametrize("first", ["flaky", "infra", "timeout"])
 def test_timeout_in_any_check_invocation_never_starts_repair(
-    first: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    first: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, knowledge_store: Store,
 ) -> None:
     from lazytools.code_bridge import _dispatch_workspace
 
@@ -2490,6 +2490,7 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
     results = iter([initial, timeout] if first == "timeout" else [initial, timeout, timeout])
     monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *args, **kwargs: next(results))
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.knowledge_store = knowledge_store
     delays: list[float] = []
     dispatch.sleep = delays.append
     service.rows["A"]["checks"] = ["pytest"]
@@ -2504,6 +2505,9 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
     assert service.evidence[-1].continuation is None
     assert sum(event.startswith("check-timeout ") for event in events) == 2
     assert 30 in delays
+    lesson, = DurableKnowledgeBase(knowledge_store).find_lessons("check timeout")
+    assert lesson["topic"] == "r: check timeout"
+    assert lesson["gotchas"] == "check timed out"
 
 
 @pytest.mark.parametrize("step", ["check", "publish"])

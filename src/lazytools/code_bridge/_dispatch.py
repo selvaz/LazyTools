@@ -533,8 +533,9 @@ class Dispatcher:
         if evidence.state == "accepted":
             self._event("done", task.task_id, job_id=job_ref)
             return
-        if cls in ("check", "infra", "policy"):
-            lesson = {"check": "check failure", "infra": "engine crash", "policy": "rejected ticket"}[cls]
+        if cls in ("check", "check-timeout", "infra", "policy"):
+            lesson = {"check": "check failure", "check-timeout": "check timeout",
+                      "infra": "engine crash", "policy": "rejected ticket"}[cls]
             self._record_lesson(task, lesson, reason)
         detail = f"{reason.splitlines()[0]} [{cls}]"
         tier = (task.data.get("attempt_continuation") or {}).get("escalation_tier")
