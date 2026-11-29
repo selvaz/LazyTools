@@ -342,10 +342,10 @@ class ClaudeCloud:
     def status(self, handle: str) -> CloudStatus:
         raise CloudError("Claude cloud sessions have no status API; use job_status(job)")
 
-    def diff(self, handle: str) -> str:
+    def diff(self, handle: str, *, timeout: float = CLI_TIMEOUT) -> str:
         raise CloudError("Claude cloud sessions have no diff API; use job_diff(job)")
 
-    def apply(self, handle: str, *, worktree: Path) -> str:
+    def apply(self, handle: str, *, worktree: Path, timeout: float = CLI_TIMEOUT) -> str:
         raise CloudError("Claude cloud results are applied from their claude/ branch; use apply_job(...)")
 
     def job_status(self, job: dict[str, Any], *, claimed: set[str] | frozenset[str] = frozenset()) -> CloudStatus:
