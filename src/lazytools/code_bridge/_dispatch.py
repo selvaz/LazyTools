@@ -1695,6 +1695,8 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
                           stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
+        dispatcher._event("started", args.project,
+                          f"launch_mode={getattr(args, 'launch_mode', None) or 'auto'}")
         if lock is not None:
             def stop_requested() -> bool:
                 try:
