@@ -184,7 +184,7 @@ def test_start_passes_configured_launch_mode(tmp_path: Path, monkeypatch: pytest
 def test_write_gate_and_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     tools = _mcp_dispatch.DispatchTools(projects_db=str(tmp_path / "projects.db"))
-    assert set(expand_tools([tools], read_only=True)) == {"dispatch_status", "dispatch_doctor"}
+    assert set(expand_tools([tools], read_only=True)) == {"dispatch_status", "dispatch_wait", "dispatch_doctor"}
     assert not _scoped_tools(expand_tools([_mcp_dispatch.DispatchTools(allow_write=True)], read_only=False))
     with pytest.raises(PermissionError):
         tools.dispatch_start("p")

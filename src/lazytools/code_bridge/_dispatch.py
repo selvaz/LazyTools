@@ -60,6 +60,14 @@ from lazytools.projects.task_store import TaskServiceError, transaction
 from lazytools.routing.router import Fallback, RoutingDecision
 
 TERMINAL = frozenset({"done", "partial", "failed", "interrupted", "cancelled"})
+# Dispatcher events which require an orchestrator to re-evaluate the project.
+# The review/merge values are forward-compatible with the review flow from PR
+# #530 and the planned merge-card dispatcher work.
+ACTIONABLE_EVENT_KINDS = frozenset({
+    "escalation_failed", "rebase-land-failed", "preserve-failed", "land-failed",
+    "failed", "blocked", "landed", "rebase-landed", "published", "done", "restart",
+    "reviewed", "review-blocked", "review-unavailable", "merged", "merge-held",
+})
 DEFAULT_STALE_MINUTES = 10
 DEFAULT_TOOL_STALE_MINUTES = 60  # one tool call running longer than this is stale
 DEFAULT_MAX_CHECK_RETRIES = 2

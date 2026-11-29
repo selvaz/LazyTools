@@ -2321,6 +2321,28 @@ def _cmd_dispatch_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dispatch_wait(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge._mcp_dispatch import dispatch_wait
+    from lazytools.connectors.projects.tools import _resolve_store_db
+
+    payload = dispatch_wait(
+        args.project,
+        projects_db=_resolve_store_db(None),
+        timeout_s=args.timeout,
+        cursor=args.cursor,
+        db=args.db,
+        registry_db=args.registry_db,
+    )
+    if args.json:
+        _print_json(payload)
+    else:
+        print(payload["summary"])
+        for event in payload["events"]:
+            print(json.dumps(event, sort_keys=True))
+        print(f"cursor: {payload['cursor']}")
+    return 0 if payload["events"] else 3
+
+
 def _cmd_dispatch_stop(args: argparse.Namespace) -> int:
     from lazytools.code_bridge._mcp_dispatch import dispatch_stop
     from lazytools.connectors.projects.tools import _resolve_store_db
@@ -2401,6 +2423,15 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_status_p.add_argument("--json", action="store_true", help="Print the full MCP status payload.")
     _add_registry_option(dispatch_status_p)
     dispatch_status_p.set_defaults(func=_cmd_dispatch_status)
+
+    dispatch_wait_p = sub.add_parser("dispatch-wait", help="Wait for actionable project activity.")
+    dispatch_wait_p.add_argument("--project", required=True, help="Projects board identifier.")
+    dispatch_wait_p.add_argument("--timeout", type=int, default=300, metavar="SECONDS",
+                                 help="Wait for at most 300 seconds (default 300).")
+    dispatch_wait_p.add_argument("--cursor", default="", help="Cursor returned by the previous wait.")
+    dispatch_wait_p.add_argument("--json", action="store_true", help="Print the full MCP wait payload.")
+    _add_registry_option(dispatch_wait_p)
+    dispatch_wait_p.set_defaults(func=_cmd_dispatch_wait)
 
     dispatch_stop_p = sub.add_parser("dispatch-stop", help="Request graceful dispatcher shutdown.")
     dispatch_stop_p.add_argument("--project", required=True, help="Projects board identifier.")
