@@ -33,7 +33,8 @@ def release_recovered_dependents(tasks: list[dict[str, Any]]) -> list[str]:
     released = []
     for key, task in indexed.items():
         root = task.get("failed_dependency_id")
-        if root and task.get("status") == "failed" and indexed.get(root, {}).get("status") not in ("failed", "cancelled"):
+        if (root and task.get("status") == "failed"
+                and indexed.get(root, {}).get("status") not in ("failed", "cancelled")):
             task.update(status="todo", error="", completed_at=None)
             task.pop("failed_dependency_id", None)
             released.append(key)
