@@ -129,12 +129,70 @@ def test_wait_for_slot_queues_until_the_running_job_ends(env):
         assert waiting.wait(10)
         time.sleep(0.2)
         assert thread.is_alive()
-        assert _jobs.list_jobs(_store.build_store(db), all_jobs=True) == []  # queued, not started
+        queued = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+        assert len(queued) == 1 and queued[0]["status"] == "queued"
     finally:
         holder.release()
     thread.join(10)
     assert not thread.is_alive()
     assert box["result"].status == "done"
+
+
+def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
+    _, (_, repo_b), db = env
+    objective = "Review the queued launch and preserve its brief"
+    _jobs.record_queued(db, "dead-waiter", objective, "codex", repo_b, pid=987654)
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: False)
+
+    store = _store.build_store(db)
+    [job] = _jobs.list_jobs(store, all_jobs=True)
+
+    assert job["status"] == "failed"
+    assert "died while waiting for an engine slot" in job["error"]
+    assert job["objective"] == objective
+    assert _store.build_job_registry(store).find("dead-waiter")["objective"] == objective
+
+
+def test_waiting_slots_are_granted_in_submission_order(env):
+    holder = hold("codex", "job-ahead")
+    started: list[str] = []
+    threads = []
+
+    def wait(name: str) -> None:
+        slot = EngineSlot("codex", 1, slot_dir())
+        slot.acquire(name, wait=True, poll_seconds=0.01)
+        started.append(name)
+        time.sleep(0.03)
+        slot.release()
+
+    try:
+        for name in ("first", "second", "third"):
+            thread = threading.Thread(target=wait, args=(name,), daemon=True)
+            thread.start()
+            threads.append(thread)
+            time.sleep(0.03)
+    finally:
+        holder.release()
+    for thread in threads:
+        thread.join(5)
+
+    assert started == ["first", "second", "third"]
+
+
+def test_waiter_with_a_reused_pid_does_not_block_the_queue(env, monkeypatch):
+    process_start_time = "original-process"
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: process_start_time)
+    first = EngineSlot("codex", 1, slot_dir())
+    first._join_queue("first")
+    assert _lockfile._pid_alive(os.getpid())
+
+    # The next process has the same live PID and a different OS start time.
+    process_start_time = "replacement-process"
+    second = EngineSlot("codex", 1, slot_dir())
+    second._join_queue("second")
+
+    assert second._queue_head()
+    assert not (slot_dir() / "codex-first.queue").exists()
 
 
 @pytest.fixture
@@ -622,6 +680,109 @@ def test_cli_detach_refuses_early_and_queues_with_wait_for_slot(env, monkeypatch
     finally:
         holder.release()
     assert "--wait-for-slot" in spawned[0]
+    store = _store.build_store(db)
+    [job] = _store.all_job_records(store)
+    assert job["status"] == "queued"
+    assert _store.read_meta(store, job["job_id"])["pid"] == 4321
+
+
+def test_cli_detach_pid_publication_preserves_a_concurrent_child_result(env, monkeypatch):
+    _, (_, repo_b), db = env
+    store = _store.build_store(db)
+    registry = _store.build_job_registry(store)
+    read = type(store).read
+    child_pid = 4321
+    job_id = None
+    child_finished = False
+
+    def spawn(argv, log):
+        nonlocal job_id
+        job_id = argv[argv.index("--job-id") + 1]
+        assert registry.find(job_id)["status"] == "queued"
+        return child_pid
+
+    def read_during_handoff(self, key, *args, **kwargs):
+        nonlocal child_finished
+        raw = read(self, key, *args, **kwargs)
+        if job_id is not None and key == _store.META_PREFIX + job_id and not child_finished:
+            # The parent has read the queued metadata. Let the child finish
+            # before the parent can use that snapshot to publish its PID.
+            child_finished = True
+            _store.write_meta(store, job_id, {**raw, "pid": child_pid, "completed_at": 123.0})
+            registry.write(job_id, "t", tool_name="codex", status="done", result="completed")
+        return raw
+
+    monkeypatch.setattr(cli, "_spawn_detached", spawn)
+    monkeypatch.setattr(type(store), "read", read_during_handoff)
+
+    assert cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot")) == 0
+
+    assert child_finished
+    job = registry.find(job_id)
+    assert job["status"] == "done"
+    assert job["result"] == "completed"
+    meta = _store.read_meta(store, job_id)
+    assert meta["pid"] == child_pid
+    assert meta["completed_at"] == 123.0
+
+
+@pytest.mark.parametrize("result_writable", [True, False])
+def test_cli_detach_spawn_error_marks_queued_launch_failed(env, monkeypatch, result_writable):
+    _, (_, repo_b), db = env
+
+    def spawn(argv, log):
+        raise OSError("process creation denied")
+
+    def fail_write_result(*args, **kwargs):
+        raise OSError("cannot write result file")
+
+    monkeypatch.setattr(cli, "_spawn_detached", spawn)
+    if not result_writable:
+        monkeypatch.setattr(_jobs, "_write_result", fail_write_result)
+    with pytest.raises(OSError, match="process creation denied"):
+        cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot"))
+
+    store = _store.build_store(db)
+    [job] = _store.all_job_records(store)
+    assert job["status"] == "failed"
+    assert "process creation denied" in job["error"]
+    assert _store.read_meta(store, job["job_id"])["completed_at"] is not None
+
+
+def test_cli_detach_recovers_when_launcher_dies_before_pid_publication(env, monkeypatch):
+    _, (_, repo_b), db = env
+
+    def stop_before_handoff(*args, **kwargs):
+        raise SystemExit(1)
+
+    monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: 4321)
+    monkeypatch.setattr(_store, "publish_detached_pid", stop_before_handoff)
+    with pytest.raises(SystemExit):
+        cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot"))
+
+    launcher_pid = os.getpid()
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: pid != launcher_pid)
+    [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+    assert job["status"] == "failed"
+    assert f"queued launch process {launcher_pid} died" in job["error"]
+
+
+def test_cli_detached_worker_refusal_marks_queued_launch_failed(env, monkeypatch):
+    _, (_, repo_b), db = env
+    child = []
+    monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: child.extend(argv[3:]) or 4321)
+    assert cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot")) == 0
+
+    lock = _lockfile.JobLock(_store.locks_dir(db), repo_b)
+    lock.acquire("existing-writer")
+    try:
+        assert cli.main(child) == 2
+    finally:
+        lock.release()
+
+    [job] = _store.all_job_records(_store.build_store(db))
+    assert job["status"] == "failed"
+    assert "existing-writer" in job["error"]
 
 
 def test_cli_bad_config_is_a_clean_error(env, monkeypatch, capsys):

@@ -469,9 +469,11 @@ class ProjectTaskService:
         identifier = f"{project}/{task_id}"
 
         def eligible(task: BoardTask) -> str:
-            if (task.data.get("status") not in ("failed", "todo") or task.data.get("owner")
+            if task.data.get("status") == "cancelled" and task.data.get("cancel_disposition") is not None:
+                raise TaskServiceError("conflict", "Cannot mark a retired task with a cancel disposition as landed")
+            if (task.data.get("status") not in ("failed", "todo", "cancelled") or task.data.get("owner")
                     or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
-                raise TaskServiceError("conflict", "Task must be failed or todo and unclaimed")
+                raise TaskServiceError("conflict", "Task must be failed, todo or cancelled and unclaimed")
             repo = task.data.get("repo")
             if not isinstance(repo, str) or not repo:
                 raise TaskServiceError("invalid", "Task must specify a repository")
@@ -490,6 +492,7 @@ class ProjectTaskService:
             now = self.clock()
             landing = {"pr_url": pr_url, "merge_commit": merge_commit, "actor": principal.actor,
                        "reason": reason.strip(), "revision": revision, "at": now,
+                       "previous_status": task.data["status"],
                        "dispatch_count": len(task.data.get("dispatches", []))}
             task.data.update(status="done", completed_at=now, result=pr_url, error="", landing_evidence=landing)
             reopened = release_recovered_dependents(task.board["tasks"])

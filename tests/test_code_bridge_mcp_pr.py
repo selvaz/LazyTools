@@ -16,7 +16,7 @@ from lazytools.code_bridge._mcp_pr import NAVIGATE_ROUND_TIMEOUT, PrTools
 from lazytools.mcp_server.providers import PROVIDER_FACTORIES
 from lazytools.mcp_server.server import _scoped_tools, expand_tools
 
-WRITE_TOOLS = {"pr_navigate", "bridge_publish", "bridge_apply"}
+WRITE_TOOLS = {"pr_update", "pr_navigate", "bridge_publish", "bridge_apply"}
 HEAD = "a" * 40
 
 

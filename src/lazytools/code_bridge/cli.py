@@ -22,7 +22,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from lazybridge import Store
 from lazybridge.ext.approval import ApprovalTicket
@@ -394,7 +394,18 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             registry_db=registry_db,
         ),
     )
-    pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    launcher_pid = os.getpid()
+    if args.wait_for_slot:
+        _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid)
+    try:
+        pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    except BaseException as exc:
+        if args.wait_for_slot:
+            reason = f"could not spawn detached worker: {type(exc).__name__}: {exc}"
+            _jobs.record_detached_refusal(_db_path(args), job_id, task, reason)
+        raise
+    if args.wait_for_slot:
+        _store.publish_detached_pid(store, job_id, pid, owner_pid=launcher_pid)
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
@@ -2228,6 +2239,24 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 1
 
 
+def _cmd_pr_update(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge import _pr_update
+
+    try:
+        pull = _watch.parse_pull(args.pull)
+        result = _pr_update.update_pull_request(pull.repo, pull.number)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json(result)
+    elif result["status"] == "conflict":
+        print(f"conflict: {pull.label}: {', '.join(cast(list[str], result['conflicts']))}")
+    else:
+        print(f"{result['status']}: {pull.label}")
+    return 0
+
+
 def _add_routing_options(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
     parser.add_argument("--tier", choices=["basic", "writing", "thinking", "critical"], required=required)
     parser.add_argument(
@@ -2364,6 +2393,11 @@ def build_parser() -> argparse.ArgumentParser:
                               "and confirmed mergeability alone. CI that does report must still be green.")
     _add_db_option(watch_p)
     watch_p.set_defaults(func=_cmd_watch)
+
+    pr_update_p = sub.add_parser("pr-update", help="Merge the default branch into a pull-request head branch.")
+    pr_update_p.add_argument("pull", metavar="owner/repo#pr")
+    pr_update_p.add_argument("--json", action="store_true")
+    pr_update_p.set_defaults(func=_cmd_pr_update)
 
     run_p = sub.add_parser("run", help="Run one coding-engine job to completion in this process.")
     run_p.add_argument("--engine", choices=list(_jobs.ENGINES))

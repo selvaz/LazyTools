@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -32,6 +32,7 @@ from lazytools.code_bridge import (
     _credentials,
     _engines,
     _launch,
+    _lockfile,
     _progress,
     _registry,
     _store,
@@ -123,15 +124,38 @@ def record_detached_refusal(db_path: Path | None, job_id: str | None, task: str,
         return
     store = _store.build_store(db_path)
     binding = store.read(_launch.DETACH_PREFIX + job_id)
+    if not isinstance(binding, dict):
+        return
     registry = _store.build_job_registry(store)
-    if not isinstance(binding, dict) or _store.read_meta(store, job_id) or registry.find(job_id):
+    job = registry.find(job_id)
+    meta = _store.read_meta(store, job_id) or {}
+    if (job is None and meta) or (job is not None and job.get("status") != "queued"):
         return
     now = time.time()
     _store.write_meta(store, job_id, {
-        **binding, "job_id": job_id, "created_at": now, "updated_at": now, "completed_at": now,
+        **binding, **meta, "job_id": job_id, "created_at": meta.get("created_at", now),
+        "updated_at": now, "completed_at": now,
     })
-    _write_result(db_path, job_id, f"[failed] {reason}")
-    registry.write(job_id, task, tool_name=binding["engine"], status="failed", error=reason)
+    with suppress(OSError):  # A log directory failure can also prevent writing the result file.
+        _write_result(db_path, job_id, f"[failed] {reason}")
+    registry.write(job_id, job["objective"] if job is not None else task,
+                   tool_name=binding["engine"], status="failed", error=reason)
+
+
+def record_queued(
+    db_path: Path | None, job_id: str, task: str, engine: str, cwd: Path, *, pid: int
+) -> None:
+    """Persist a launch before its process starts waiting for an engine slot."""
+    store = _store.build_store(db_path)
+    registry = _store.build_job_registry(store)
+    now = time.time()
+    existing = _store.read_meta(store, job_id) or {}
+    _store.write_meta(store, job_id, {
+        **existing, "job_id": job_id, "engine": engine, "cwd": str(cwd),
+        "pid": pid,
+        "created_at": existing.get("created_at", now), "updated_at": now,
+    })
+    registry.write(job_id, task, tool_name=engine, status="queued")
 
 
 @dataclass
@@ -493,7 +517,11 @@ def run_job(
         )
     # A caller-chosen id must be new: writing its records would otherwise
     # silently replace an earlier job's history.
-    if _store.read_meta(store, job_id) is not None:
+    existing_meta = _store.read_meta(store, job_id)
+    existing_job = registry.find(job_id)
+    if existing_meta is not None and not (
+        detached_binding and existing_job is not None and existing_job.get("status") == "queued"
+    ):
         raise ValueError(f"job id {job_id!r} already exists -- refusing to overwrite its record")
     writer_job = find_job(store, registry, review_of) if review_of else None
     if review_of and writer_job is None:
@@ -512,10 +540,12 @@ def run_job(
     lock = JobLock(_store.locks_dir(db_path), _git_repo_root(resolved_cwd))
     stale_job_id = lock.acquire(job_id)  # raises LockHeld -- job_id was reported but nothing else is recorded
 
+    if wait_for_slot:
+        record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid())
+
     # Engine slot AFTER the repo lock: the repo lock never waits (it raises),
     # so a job queued here cannot deadlock against one holding a slot. Taken
-    # before anything is recorded, like the repo lock: a refused or
-    # interrupted wait leaves no job record behind.
+    # after a waiting launch has been recorded as queued.
     store_path = (db_path or _store.default_db_path()).expanduser().resolve()
     approval_registry = _registry.Registry(store, registry_db)
     try:
@@ -525,7 +555,14 @@ def run_job(
         )
         slot.acquire(job_id, wait=wait_for_slot, on_wait=on_slot_wait,
                      deadline=None if max_wall is None else wall_started + max_wall)
-    except BaseException:
+    except BaseException as exc:
+        if wait_for_slot:
+            reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
+            now = time.time()
+            meta = _store.read_meta(store, job_id) or {}
+            meta.update({"updated_at": now, "completed_at": now})
+            _store.write_meta(store, job_id, meta)
+            registry.write(job_id, task, tool_name=engine_name, status="failed", error=reason)
         lock.release()
         raise
 
@@ -1036,7 +1073,25 @@ def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
             return None
         job = matches[0]
     meta = _store.read_meta(store, str(job.get("job_id", ""))) or {}
-    return {**meta, **job}
+    return _fail_dead_waiter(store, registry, {**meta, **job})
+
+
+def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
+    """Turn a queued record whose detached waiter died into a durable failure."""
+    pid = job.get("pid")
+    if job.get("status") != "queued" or type(pid) is not int or _lockfile._pid_alive(pid):
+        return job
+    job_id = str(job["job_id"])
+    reason = f"queued launch process {pid} died while waiting for an engine slot"
+    now = time.time()
+    meta = _store.read_meta(store, job_id) or {}
+    meta.update({"updated_at": now, "completed_at": now})
+    _store.write_meta(store, job_id, meta)
+    registry.write(
+        job_id, job["objective"], tool_name=str(job.get("tool_name") or job.get("engine", "")),
+        status="failed", error=reason,
+    )
+    return {**meta, **registry.find(job_id)}
 
 
 def list_jobs(store: Any, *, all_jobs: bool = False) -> list[dict[str, Any]]:
@@ -1047,11 +1102,12 @@ def list_jobs(store: Any, *, all_jobs: bool = False) -> list[dict[str, Any]]:
     session actually wants; pass ``all_jobs=True`` for the full history.
     """
     rows = []
+    registry = _store.build_job_registry(store)
     for job in _store.all_job_records(store):
         meta = _store.read_meta(store, str(job.get("job_id", ""))) or {}
-        rows.append({**meta, **job})
+        rows.append(_fail_dead_waiter(store, registry, {**meta, **job}))
     if not all_jobs:
-        rows = [r for r in rows if r.get("status") in ("running", "checkpoint", "awaiting_approval")]
+        rows = [r for r in rows if r.get("status") in ("queued", "running", "checkpoint", "awaiting_approval")]
     rows.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
     return rows
 
