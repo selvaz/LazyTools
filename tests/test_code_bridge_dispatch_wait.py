@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-import threading
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -34,34 +34,55 @@ def test_ticket_wakes_wait(wait_tools: _mcp_dispatch.DispatchTools, monkeypatch:
     assert result["summary"] == "running=1, todo=1"
 
 
+def test_ticket_for_terminal_job_does_not_wake_wait(
+    wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_dispatch._jobs, "list_jobs", lambda *args, **kwargs: [
+        {"job_id": "finished", "task_id": "p/done", "status": "done"},
+    ])
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [
+        {"approval_id": "stale", "job_id": "finished"},
+    ])
+
+    result = wait_tools.dispatch_wait("p", timeout_s=0)
+
+    assert result["events"] == []
+
+
 def test_landed_event_wakes_wait(wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
     log = wait_tools._log("p")
     log.write_text('{"kind":"ready"}\n', encoding="utf-8")
-    timer = threading.Timer(
-        0.05, lambda: log.open("a", encoding="utf-8").write(
-            '{"kind":"unknown-future-kind"}\n{"kind":"landed","task_id":"p/todo"}\n'
-        ),
-    )
-    timer.start()
-    try:
-        result = wait_tools.dispatch_wait("p", timeout_s=2)
-    finally:
-        timer.join()
+    appended = False
+
+    def append_on_first_sleep(_seconds: float) -> None:
+        nonlocal appended
+        if not appended:
+            appended = True
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    '{"kind":"unknown-future-kind"}\n{"kind":"landed","task_id":"p/todo"}\n'
+                )
+
+    monkeypatch.setattr(_mcp_dispatch.time, "sleep", append_on_first_sleep)
+    result = wait_tools.dispatch_wait("p", timeout_s=2)
 
     assert result["events"] == [{"kind": "landed", "task_id": "p/todo"}]
 
 
-def test_timeout_returns_advanced_cursor(
+def test_timeout_advances_cursor_past_complete_log_lines(
     wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
 
-    result = wait_tools.dispatch_wait("p", timeout_s=0, cursor="")
+    initial = wait_tools.dispatch_wait("p", timeout_s=0)
+    line = '{"kind":"ready"}\n'
+    wait_tools._log("p").write_text(line, encoding="utf-8")
+    result = wait_tools.dispatch_wait("p", timeout_s=0, cursor=initial["cursor"])
 
     assert result["events"] == []
     assert result["cursor"]
-    assert _mcp_dispatch._read_wait_cursor("p", result["cursor"])[0] == 0
+    assert _mcp_dispatch._read_wait_cursor("p", result["cursor"])[0] == len(line.encode())
 
 
 def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
@@ -139,3 +160,48 @@ def test_all_literal_failure_events_are_actionable() -> None:
     emitted_failures = set(re.findall(r'_event\("([^"\n]*fail(?:ed|ure)[^"\n]*)"', source))
 
     assert emitted_failures <= _dispatch.ACTIONABLE_EVENT_KINDS
+
+
+def test_store_busy_returns_dispatcher_events_without_losing_them(
+    wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
+    initial = wait_tools.dispatch_wait("p", timeout_s=0)
+    wait_tools._log("p").write_text('{"kind":"landed","task_id":"p/todo"}\n', encoding="utf-8")
+    monkeypatch.setattr(
+        _dispatch, "_tasks", lambda service, project: (_ for _ in ()).throw(sqlite3.OperationalError("database locked")),
+    )
+
+    result = wait_tools.dispatch_wait("p", timeout_s=0, cursor=initial["cursor"])
+
+    assert result["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+
+
+def test_non_transient_store_error_is_not_hidden(
+    wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_dispatch, "_tasks", lambda service, project: (_ for _ in ()).throw(RuntimeError("bug")))
+
+    with pytest.raises(RuntimeError, match="bug"):
+        wait_tools.dispatch_wait("p", timeout_s=0)
+
+
+@pytest.mark.parametrize("cursor", ["not-a-cursor", ""])
+def test_invalid_cursor_is_rejected(
+    wait_tools: _mcp_dispatch.DispatchTools, cursor: str,
+) -> None:
+    if not cursor:
+        cursor = _mcp_dispatch._wait_cursor("other", 0, set())
+
+    with pytest.raises(ValueError, match="invalid or belongs to another project"):
+        wait_tools.dispatch_wait("p", timeout_s=0, cursor=cursor)
+
+
+@pytest.mark.parametrize("offset", [-1, True])
+def test_invalid_cursor_offset_is_rejected(offset: int) -> None:
+    state = _mcp_dispatch._events.WatchState(
+        watched=[], started_at=offset, seen_jobs={"project": "p"},
+    )
+
+    with pytest.raises(ValueError, match="invalid or belongs to another project"):
+        _mcp_dispatch._read_wait_cursor("p", _mcp_dispatch._events.encode_cursor(state))

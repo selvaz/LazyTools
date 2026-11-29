@@ -1,9 +1,9 @@
 """Project dispatcher control for the orchestration MCP server."""
 from __future__ import annotations
 
-import base64
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -11,14 +11,24 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
-from lazytools.code_bridge import _dispatch, _dispatch_launch, _jobs, _launch, _store, cli
+from lazytools.code_bridge import _dispatch, _dispatch_launch, _events, _jobs, _launch, _store, cli
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
+from lazytools.projects.task_store import TaskServiceError
 
 _START_WAIT_SECONDS = 60.0
 _STORE_ENV_VARS = ("LAZYTOOLS_PROJECTS_STORE_DB", "LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB",
                    "LAZYTOOLS_KNOWLEDGE_DB")
 _EVENTS_MAX_WAIT = 300
+
+
+def _transient_store_error(exc: Exception) -> bool:
+    """Return whether a store read failed only because it is temporarily busy."""
+    if isinstance(exc, TaskServiceError):
+        return exc.code in {"busy", "unavailable"}
+    return isinstance(exc, sqlite3.OperationalError) and any(
+        marker in str(exc).casefold() for marker in ("busy", "locked")
+    )
 
 
 def _absolute(path: str) -> str:
@@ -68,19 +78,21 @@ def dispatch_status(project: str, *, projects_db: str | None = None, last_n: int
 
 
 def _wait_cursor(project: str, offset: int, tickets: set[str]) -> str:
-    raw = json.dumps({"project": project, "offset": offset, "tickets": sorted(tickets)},
-                     separators=(",", ":")).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return _events.encode_cursor(_events.WatchState(
+        watched=[], follow=True, started_at=offset,
+        seen_jobs={"project": project}, seen_tickets={ticket: project for ticket in tickets},
+    ))
 
 
 def _read_wait_cursor(project: str, cursor: str) -> tuple[int, set[str]]:
     try:
-        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        value = json.loads(raw)
-        if value["project"] != project or not isinstance(value["offset"], int):
+        state = _events.decode_cursor(cursor)
+        if (state.seen_jobs != {"project": project}
+                or any(value != project for value in state.seen_tickets.values())
+                or state.started_at < 0 or not state.started_at.is_integer()):
             raise ValueError
-        return value["offset"], {str(item) for item in value.get("tickets", [])}
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return int(state.started_at), set(state.seen_tickets)
+    except (TypeError, ValueError, _events.CursorError) as exc:
         raise ValueError("cursor is invalid or belongs to another project") from exc
 
 
@@ -120,6 +132,7 @@ def dispatch_wait(project: str, *, timeout_s: int = _EVENTS_MAX_WAIT, cursor: st
                         continue
                     if isinstance(event, dict) and event.get("kind") in _dispatch.ACTIONABLE_EVENT_KINDS:
                         dispatcher_events.append(event)
+                offset = next_offset
         except FileNotFoundError:
             end_offset = 0
             next_offset = 0
@@ -128,7 +141,8 @@ def dispatch_wait(project: str, *, timeout_s: int = _EVENTS_MAX_WAIT, cursor: st
             tasks = _dispatch._tasks(ProjectTaskService(projects_db), project)
             with _store.build_store(Path(db).expanduser() if db else None) as store:
                 project_jobs = {str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=True)
-                                if str(job.get("task_id") or "").startswith(project + "/")}
+                                if str(job.get("task_id") or "").startswith(project + "/")
+                                and job.get("status") not in _dispatch.TERMINAL}
             principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(project,))
             launcher = _dispatch_launch.BridgeLauncher(
                 str(db) if db else None, principal, project,
@@ -142,19 +156,25 @@ def dispatch_wait(project: str, *, timeout_s: int = _EVENTS_MAX_WAIT, cursor: st
             counts = dict(Counter(task.status for task in tasks))
             summary = (", ".join(f"{status}={count}" for status, count in sorted(counts.items()))
                        or "no tasks")
-        except Exception:  # A transient store lock/read failure must not end a long poll.
+        except Exception as exc:
+            if not _transient_store_error(exc):
+                raise
+            if dispatcher_events:
+                return {"events": dispatcher_events,
+                        "cursor": _wait_cursor(project, offset, seen_tickets),
+                        "summary": summary}
             if time.monotonic() >= deadline:
-                return {"events": [], "cursor": _wait_cursor(project, next_offset, seen_tickets),
+                return {"events": [], "cursor": _wait_cursor(project, offset, seen_tickets),
                         "summary": summary}
             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             delay = min(delay * 2, 5.0)
             continue
         events = [*dispatcher_events, *({"kind": "ticket", "ticket": ticket} for ticket in new_tickets)]
         if events:
-            return {"events": events, "cursor": _wait_cursor(project, next_offset, ticket_ids),
+            return {"events": events, "cursor": _wait_cursor(project, offset, ticket_ids),
                     "summary": summary}
         if time.monotonic() >= deadline:
-            return {"events": [], "cursor": _wait_cursor(project, next_offset, ticket_ids),
+            return {"events": [], "cursor": _wait_cursor(project, offset, ticket_ids),
                     "summary": summary}
         time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
         delay = min(delay * 2, 5.0)
