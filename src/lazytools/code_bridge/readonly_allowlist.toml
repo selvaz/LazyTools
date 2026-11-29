@@ -87,18 +87,19 @@ id = "git-log"
 command = ["git", "log"]
 validator = "git-log"
 flags = ["--oneline", "--stat", "--name-only", "--name-status", "--graph", "--all", "--decorate", "--no-decorate", "-p", "--patch", "--no-patch", "--no-ext-diff", "--no-textconv"]
-values = ["-n", "--max-count", "--format", "--pretty", "--since", "--until", "--author", "--grep"]
+values = ["-n", "--max-count", "--format", "--pretty", "--date", "--since", "--until", "--author", "--grep"]
 
 [[rules]]
 id = "git-diff"
 command = ["git", "diff"]
 flags = ["--stat", "--shortstat", "--name-only", "--name-status", "--cached", "--staged", "--check", "--quiet", "--exit-code", "--no-ext-diff", "--no-textconv", "--numstat", "--summary", "--patch", "-p", "--no-patch"]
+values = ["--format", "--pretty", "--date"]
 
 [[rules]]
 id = "git-show"
 command = ["git", "show"]
 flags = ["--stat", "--name-only", "--name-status", "--no-patch", "--patch", "-p", "--no-ext-diff", "--no-textconv"]
-values = ["--format", "--pretty"]
+values = ["--format", "--pretty", "--date"]
 
 [[rules]]
 id = "git-branch-list"

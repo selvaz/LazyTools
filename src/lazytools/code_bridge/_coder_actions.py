@@ -64,6 +64,8 @@ _POWERSHELL_EXIT_GUARD = re.compile(
 )
 _POWERSHELL_VERTICAL_SPACE = re.compile(r''''[^']*'|"[^"]*"|([\x0b\x0c\x1c-\x1e\x85\u2028\u2029])''')
 _SHELL_META = re.compile(r'[;&|<>()`$%!^*?\[\]{}"\x00-\x1f\x7f]')
+_GIT_FORMAT_COMMANDS = {("git", subcommand) for subcommand in ("log", "show", "status", "diff", "rev-parse")}
+_GIT_FORMAT_OPTIONS = ("--format=", "--pretty=", "--date=")
 # Trailing `> file`, `>> file`, `2> file` and `2>&1`. The targets hold no quotes,
 # so a match cannot start inside a quoted argument that is closed later.
 _REDIRECTS = re.compile(r"(?: +(?:2>&1|[12]?>>? *[A-Za-z0-9_./:=+-]+))+ *$")
@@ -211,13 +213,29 @@ def _unwrap(
                 # own rules for stripping double quotes after /c.
                 if shell == "cmd" and ("'" in command or '"' in command):
                     return None
-            elif "'" in command or _SHELL_META.search(command):
+            elif "'" in command or _SHELL_META.search(command.replace("%", "") if shell == "powershell" else command):
                 return None
             if shell == "powershell":
                 command = command.strip(" ").removeprefix("& ")
         elif os.name == "nt" or normalize_windows_paths:
             command = windows
     return command.strip(" "), shell
+
+
+def _git_format_percents(argv: list[str]) -> bool:
+    command = tuple(argv[:2])
+    if command not in _GIT_FORMAT_COMMANDS or not any(
+        rule.command == command and rule.matches(argv) for rule in _readonly.packaged_policy()
+    ):
+        return False
+    # Only --date also accepts a separate value. After --, Git takes pathspecs.
+    paths_only = False
+    for index, arg in enumerate(argv[2:], start=2):
+        if arg == "--":
+            paths_only = True
+        if "%" in arg and (paths_only or not (arg.startswith(_GIT_FORMAT_OPTIONS) or argv[index - 1] == "--date")):
+            return False
+    return True
 
 
 def _args(
@@ -237,14 +255,18 @@ def _args(
         r"(?<=--source=)([A-Za-z0-9_./~+-]*)\^([A-Za-z0-9_./~^+-]*)",
         lambda match: match[1] + source_caret + match[2], command,
     )
-    words = _tokenize(protected)
-    if not words or any(
-        _SHELL_META.search(word.text)
-        and not (word.text.startswith("--source=") and re.fullmatch(r"--source=[A-Za-z0-9_./~^+-]+", word.text))
-        for word in words
+    words = _tokenize(protected, allow_percent=shell != "cmd")
+    if not words:
+        return None
+    tokens = [word.text for word in words]
+    allow_percent = "%" in command and shell != "cmd" and _git_format_percents(tokens)
+    if any(
+        _SHELL_META.search(token.replace("%", "") if allow_percent else token)
+        and not re.fullmatch(r"--source=[A-Za-z0-9_./~^+-]+", token)
+        for token in tokens
     ):
         return None
-    argv = [word.text.replace(source_caret, "^") for word in words]
+    argv = [token.replace(source_caret, "^") for token in tokens]
     if shell and argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe") in _SHELL_BINARIES:
         return None
     return argv, redirects, shell

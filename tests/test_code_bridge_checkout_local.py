@@ -41,6 +41,41 @@ def test_real_checkout_local_commands(checkout):
         assert workspace.classify(request(repo, command, provider="codex")) == "checkout_local", command
 
 
+@pytest.mark.parametrize("command", [
+    "git log -4 --format=%h",
+    'git log -4 --format="%h %s"',
+    "git show --pretty=format:%h",
+    "git log --date=format:%Y-%m-%d",
+    "git log --date format:%Y-%m-%d",
+    "git diff --format=%h --check",
+    "powershell -Command git log -4 --format=%h",
+])
+def test_git_read_only_format_options(checkout, command):
+    repo, workspace = checkout
+    req = request(repo, command, provider="codex")
+    assert workspace.classify(req) == "checks_in_checkout"
+    assert workspace.action(req, ticket_kind="checks_in_checkout") is not None
+
+
+@pytest.mark.parametrize("command", [
+    'Remove-Item "%VAR%"',
+    'git log --grep="%AUTHOR%"',
+    "git log -- --format=%h",
+    "git diff --output=patch.txt --format=%h",
+    "git status %h",
+    'git rev-parse "%REF%"',
+    "git commit --format=%h",
+    'cmd.exe /c "git log --format=%FMT%"',
+    'git log --format=%h "%REF%"',
+    'git log --format="%h & %s"',
+])
+def test_percent_remains_shell_meta_outside_read_only_git_format_values(checkout, command):
+    repo, workspace = checkout
+    req = request(repo, command, provider="codex")
+    assert workspace.classify(req) == "unknown"
+    assert workspace.action(req, ticket_kind="checks_in_checkout") is None
+
+
 def test_real_read_only_powershell_compound(checkout):
     repo, workspace = checkout
     command = (
