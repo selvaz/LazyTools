@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Kept the MCP server importable without the optional MCP SDK and its AnyIO dependency.
+
 ## [0.17.0] - 2026-11-29
 
 Requires LazyBridge >= 1.11.0.
