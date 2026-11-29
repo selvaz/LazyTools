@@ -201,12 +201,10 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             if launch_mode != "legacy":
                 if launch_mode == "auto":
                     launch_mode = "governed"  # Dispatcher launches carry a task claim.
-                engines = data.get("engine_preference") or ("codex", "claude")
-                if isinstance(engines, str):
-                    engines = (engines,)
                 profile = str(data.get("requested_profile") or "default")
                 network = "on" if data.get("requested_network") else "off"
-                for engine in engines:
+                # Preference ranks engines; it does not prevent the router from falling back.
+                for engine in ("codex", "claude"):
                     try:
                         _launch.resolve_launch(_engine_name(str(engine)), root, profile, network, launch_mode,
                                                review=bool(data.get("review_of")))
