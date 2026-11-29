@@ -1201,10 +1201,12 @@ claude = 2   # absent or 0 = unlimited
 ```
 
 - `run` with the engine at its limit is refused with a message naming the
-  running job id(s) and pid(s). `run --wait-for-slot` queues instead: it
-  takes the repository lock, then polls until a slot frees, then starts (it
-  prints `waiting for a codex slot ...`; a detached child prints it to its
-  log, and `wait` reports it as still starting).
+  running job id(s) and pid(s). `run --wait-for-slot` records the launch as
+  `queued` and holds the repository lock while waiting. Waiting jobs get slots
+  in the order they join the engine queue. With `--detach`, the launcher records
+  the job before spawning the worker, which writes any waiting message to its
+  log. A queued launch that is refused, interrupted while waiting, or reaches
+  `--max-wall` before starting leaves a `failed` record with the reason.
 - `--detach` refuses in the launcher, where you see it, unless
   `--wait-for-slot` is given; the child holds the slot for as long as it runs.
 - `--tier` routing excludes an engine at its limit, so a busy Codex sends the
