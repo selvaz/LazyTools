@@ -8,17 +8,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-11-29
+
+Requires LazyBridge >= 1.11.0.
+
 ### Added
-- Added `lazytools-code-bridge quick` and the `bridge_quick` MCP tool for a checked, opposite-engine-reviewed speed path for small low-risk changes.
-- Updated the verified LazyTools ecosystem ref to `v0.17.1`.
+- `lazytools-code-bridge quick` and the `bridge_quick` MCP tool: a checked, opposite-engine-reviewed speed path for small low-risk changes (#519); it waits for a free local slot (#524) and its review covers the full base..head diff (#525).
 
 ### Changed
-- Classified checkout-confined cleanup and Git index/worktree restoration as delegated `checkout_local` actions, including read-only compound commands.
-- Fixed Windows approval test fixtures by using LF line endings and a directory junction.
+- Updated the verified LazyTools ecosystem ref to `v0.17.1` (#518).
+- Classified checkout-confined cleanup and Git index/worktree restoration as delegated `checkout_local` actions, including read-only compound commands (#520).
+- Fixed Windows approval test fixtures by using LF line endings and a directory junction (#520).
 
 ### Fixed
-- Allowed opposite-engine reviews with missing telemetry warnings and surfaced underlying quick job failures ahead of bridge warnings.
-- Made expired Claude CLI authentication explicit in quota telemetry, routing, dispatch events, and doctor findings.
+- Made expired Claude CLI authentication explicit in quota telemetry, routing, dispatch events and doctor findings, and redacted credentials in those messages (#521).
+- Allowed opposite-engine reviews with stale or unreadable telemetry (with a warning) and surfaced the underlying quick job failure ahead of bridge warnings (#526).
 
 ## [0.17.1] - 2026-11-29
 
