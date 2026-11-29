@@ -32,6 +32,7 @@ from lazytools.code_bridge import (
     _store,
 )
 from lazytools.code_bridge._cloud import CloudError
+from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.code_bridge._lockfile import _pid_alive
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
@@ -66,7 +67,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
-    "turn was accepted but its outcome is unknown",
+    UNKNOWN_OUTCOME_MARKER,
 )
 BUDGET_ERRORS = (
     "quota exceeded", "quota exhausted", "insufficient quota", "insufficient_quota", "quota limit",
@@ -1117,7 +1118,7 @@ class Dispatcher:
             return True
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
-        unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
+        unknown_outcome = UNKNOWN_OUTCOME_MARKER in str(job.get("error") or "").casefold()
         previous = AttemptContinuation.model_validate(continuation or {})
         # The retry starts at the preserved tip. The task's original base still governs settlement.
         recovery_base = previous.preserved_commit if previous.preserved_branch else "refs/tags/dispatch-base"

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from lazytools.code_bridge import _cloud, _cloud_land, _jobs, _registry, _store, _task
+from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
 CLOUD_POLL_SECONDS = 30.0  # minimum spacing of provider status polls for one cloud job
@@ -24,7 +25,7 @@ RESUME_FAILURES = ("use a new session alias", "Local launch binding changed", "G
                    "No conversation found", "thread not found", "no rollout found",
                    "thread-store internal error", "failed to read session metadata")
 UNCERTAIN_SESSION_FAILURES = ("app server exited", "engine exited", "engine aborted", "unknown outcome",
-                              "thread-store internal error", "failed to read session metadata")
+                              UNKNOWN_OUTCOME_MARKER, "thread-store internal error", "failed to read session metadata")
 RESUME_PROMPT = ("Your previous turn on this task was interrupted by the system (an engine or dispatcher "
                  "failure, not a review). Your work so far is kept in this checkout. Continue the task from "
                  "where you stopped: check `git status` and `git log`, finish the work, run the tests and commit.")

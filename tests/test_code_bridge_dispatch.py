@@ -1932,15 +1932,23 @@ UNKNOWN_OUTCOME = (
 )
 
 
-def test_unknown_outcome_without_commit_relaunches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [UNKNOWN_OUTCOME, UNKNOWN_OUTCOME.partition(":")[0]])
+def test_unknown_outcome_without_commit_relaunches_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str,
+) -> None:
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    jobs["job-A"].update(status="failed", error=error, cwd=str(clone), engine="codex",
+                         session_name="dispatch-attempt-1", native_id="thread-1")
 
     dispatch.pass_once()
 
     assert len(launched) == 2
     assert service.rows["A"]["status"] == "claimed"
+    continuation = service.rows["A"]["attempt_continuation"]
+    assert continuation["native_id"] is None and continuation["fresh"] is True
+    assert continuation["infra_retries"] == 1
+    assert _flag(launched[1], "--session") == "dispatch-attempt-2"
     assert any(event.startswith("retry p/A ") and "[infra]" in event for event in events)
 
 
@@ -1982,6 +1990,7 @@ def test_unknown_outcome_with_commit_runs_checks_and_finishes(
 
     assert checked.read_text() == "yes"
     assert service.rows["A"]["status"] == "done"
+    assert service.evidence[-1].state == "accepted"
     assert len(launched) == 1
 
 
