@@ -405,7 +405,13 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             _jobs.record_detached_refusal(_db_path(args), job_id, task, reason)
         raise
     if args.wait_for_slot:
-        _store.publish_detached_pid(store, job_id, pid, owner_pid=launcher_pid)
+        try:
+            _store.publish_detached_pid(store, job_id, pid, owner_pid=launcher_pid)
+        except RuntimeError as exc:
+            print(
+                f"warning: {exc}; job {job_id} is still running as pid {pid}",
+                file=sys.stderr,
+            )
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
