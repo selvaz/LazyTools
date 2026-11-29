@@ -72,14 +72,8 @@ def _claude_auth_finding(active: list[Any], readings: Mapping[str, Any]) -> Find
     reading = readings.get("claude_code")
     if reading is None or not str(reading.error or "").startswith("claude_auth_expired:"):
         return None
-    claude_needed = any(
-        task.data.get("review_of") or bool({"claude", "claude_code"} & set(
-            (task.data.get("engine_preference"),)
-            if isinstance(task.data.get("engine_preference"), str)
-            else (task.data.get("engine_preference") or ("codex", "claude"))
-        ))
-        for task in active
-    )
+    # Preferences rank engines; they do not restrict routing or independent reviews.
+    claude_needed = bool(active)
     return _finding(
         "error" if claude_needed else "warning", "claude-auth-expired", "claude",
         str(reading.error), CLAUDE_LOGIN_FIX,

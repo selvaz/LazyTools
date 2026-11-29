@@ -86,7 +86,7 @@ def test_dispatch_placement_detail_names_claude_exclusion() -> None:
 
 
 @pytest.mark.parametrize(("data", "severity"), [
-    ({"engine_preference": ("codex",)}, "warning"),
+    ({"engine_preference": ("codex",)}, "error"),
     ({}, "error"),
     ({"engine_preference": ("codex",), "review_of": "writer"}, "error"),
 ])
@@ -97,3 +97,9 @@ def test_doctor_auth_finding_severity_and_fix(data: dict[str, object], severity:
     assert finding is not None
     assert (finding.code, finding.severity) == ("claude-auth-expired", severity)
     assert finding.fix == "run claude then /login in a terminal"
+
+
+def test_doctor_auth_finding_warns_without_open_tasks() -> None:
+    reading = SimpleNamespace(error="claude_auth_expired: run claude then /login in a terminal")
+    finding = _doctor._claude_auth_finding([], {"claude_code": reading})
+    assert finding is not None and finding.severity == "warning"
