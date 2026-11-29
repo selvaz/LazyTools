@@ -625,6 +625,8 @@ class Workspace:
 
     def _git_checkout_local(self, subcommand: str, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
         """Return paths for index/worktree-only Git operations."""
+        source = None
+        staged = False
         if subcommand == "rm":
             index = 0
             cached = False
@@ -641,11 +643,16 @@ class Workspace:
             index = 0
             while index < len(args) and args[index] != "--":
                 option = args[index]
-                if option in {"--staged", "--worktree", "-S", "-W", "--ignore-unmerged", "--overlay", "--no-overlay"}:
+                if option in {"--staged", "-S"}:
+                    staged = True
+                    index += 1
+                elif option in {"--worktree", "-W", "--ignore-unmerged", "--overlay", "--no-overlay"}:
                     index += 1
                 elif option == "--source" and index + 1 < len(args):
+                    source = args[index + 1]
                     index += 2
                 elif option.startswith("--source="):
+                    source = option.removeprefix("--source=")
                     index += 1
                 else:
                     break
@@ -658,8 +665,37 @@ class Workspace:
         operands = args[index:]
         if not operands or any(path.startswith("-") for path in operands):
             return None
-        paths = tuple(cwd if path == "." else self._write(path, cwd) for path in operands)
-        return None if any(path is None for path in paths) else paths  # type: ignore[return-value]
+        paths = []
+        for operand in operands:
+            path = cwd if subcommand == "rm" and operand == "." else self._write(operand, cwd)
+            if path is None:
+                return None
+            if subcommand != "rm" and (
+                not path.is_relative_to(self.cwd) or not path.is_file() or operand.endswith(("/", "/."))
+                or production_path(path.relative_to(self.cwd).as_posix())
+            ):
+                return None
+            paths.append(path)
+        if subcommand != "rm":
+            # Git may match a directory in the index or source tree even when the
+            # same name is a regular file on disk.
+            names = [path.relative_to(self.cwd).as_posix() for path in paths]
+            prefixes = tuple(name.casefold() + "/" for name in names)
+            indexed = _git_index_paths(cwd)
+            if indexed is None or any(path.casefold().startswith(prefixes) for path in indexed):
+                return None
+            if source is None and staged:
+                source = "HEAD"
+            if source is not None:
+                if not source or source.startswith("-"):
+                    return None
+                trees = subprocess.run(
+                    ["git", "ls-tree", "-d", "--name-only", "-z", source, "--", *names],
+                    cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True, timeout=5, check=False,
+                )
+                if trees.returncode or trees.stdout:
+                    return None
+        return tuple(paths)
 
     def _git_merge(self, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
         # Accept one unambiguous local origin tracking ref and no merge options.
@@ -820,7 +856,7 @@ class Workspace:
         argv, _, _ = parsed
         try:
             paths = self._shell(argv.copy(), cwd, autonomy=True)
-        except (OSError, RecursionError):
+        except (OSError, subprocess.SubprocessError, UnicodeError, RecursionError):
             return False
         if not paths or any(path is None or not path.is_relative_to(self.cwd) for path in paths):
             return False

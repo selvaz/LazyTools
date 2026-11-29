@@ -34,7 +34,8 @@ def test_real_checkout_local_commands(checkout):
         f"Remove-Item {repo / '.test-run'} -Recurse",
         f"Remove-Item {repo / 'pip'} -Recurse",
         f"Remove-Item -LiteralPath {repo / 'pip'} -Recurse",
-        "git restore --source=HEAD^ --staged --worktree .",
+        "git restore --source=HEAD --staged --worktree tracked.txt",
+        "git checkout -- tracked.txt",
     ]
     for command in commands:
         assert workspace.classify(request(repo, command, provider="codex")) == "checkout_local", command
@@ -86,3 +87,69 @@ def test_case_variant_tracked_deletion(checkout, command):
     (repo / "sub" / "tracked.txt").touch()
     git(repo, "add", "sub/tracked.txt")
     assert workspace.classify(request(repo, command.format(repo=repo.as_posix()), provider="codex")) == "delete_files"
+
+
+@pytest.mark.parametrize("command", [
+    "git restore .", "git restore sub", "git checkout -- .", "git checkout -- sub",
+])
+def test_checkout_local_rejects_directory_operands_with_links(checkout, tmp_path, command):
+    repo, workspace = checkout
+    link = repo / "sub" / "linked"
+    link.mkdir(parents=True)
+    tracked = link / "tracked.txt"
+    tracked.write_text("tracked", encoding="utf-8")
+    git(repo, "add", "sub/linked/tracked.txt")
+    tracked.unlink()
+    link.rmdir()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "tracked.txt").write_text("outside", encoding="utf-8")
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+
+    assert workspace.classify(request(repo, command, provider="codex")) == "unknown"
+
+
+@pytest.mark.parametrize("command", [
+    "git restore .", "git checkout -- .",
+])
+def test_checkout_local_rejects_directory_operands_with_protected_files(checkout, command):
+    repo, workspace = checkout
+    settings = repo / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}", encoding="utf-8")
+    git(repo, "add", "-f", ".claude/settings.json")
+    settings.write_text('{"fixture": true}', encoding="utf-8")
+    assert workspace.classify(request(repo, command, provider="codex")) == "unknown"
+
+
+@pytest.mark.parametrize("command", [
+    'git restore -- "*.txt"', 'git checkout -- ":(literal)tracked.txt"',
+    "git restore --pathspec-from-file=tracked.txt", "git restore -- . tracked.txt",
+])
+def test_checkout_local_rejects_nonliteral_restore_operands(checkout, command):
+    repo, workspace = checkout
+    assert workspace.classify(request(repo, command, provider="codex")) == "unknown"
+
+
+@pytest.mark.parametrize("command", [
+    "git restore sub", "git checkout -- sub", "git restore --staged sub",
+    "git restore --source=HEAD sub",
+])
+def test_checkout_local_rejects_directories_in_git_even_when_worktree_has_a_file(checkout, command):
+    repo, workspace = checkout
+    directory = repo / "sub"
+    directory.mkdir()
+    (directory / "tracked.txt").touch()
+    git(repo, "add", "sub/tracked.txt")
+    git(repo, "commit", "-m", "Track directory contents")
+    (directory / "tracked.txt").unlink()
+    directory.rmdir()
+    directory.touch()
+    if "--source" in command or "--staged" in command:
+        git(repo, "add", "sub", "sub/tracked.txt")
+    assert workspace.classify(request(repo, command, provider="codex")) == "unknown"
