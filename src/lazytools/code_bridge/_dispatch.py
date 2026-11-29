@@ -723,9 +723,11 @@ class Dispatcher:
             return False
         return True
 
-    def _latest_cloud_job(self, task_id: str) -> dict[str, Any] | None:
-        latest: Callable[[str], dict[str, Any] | None] | None = getattr(self.launcher, "latest_cloud_job", None)
-        return latest(task_id) if latest is not None else None
+    def _latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
+        latest: Callable[[str, int | None], dict[str, Any] | None] | None = getattr(
+            self.launcher, "latest_cloud_job", None,
+        )
+        return latest(task_id, attempt) if latest is not None else None
 
     def _ready_tasks(self) -> dict[str, dict[str, Any]]:
         page = self.service.next_ready(self.principal, self.project_id, limit=100)
@@ -1017,7 +1019,7 @@ class Dispatcher:
                 self._event("deferred", task_id, str(release_exc))
                 return True
             return False
-        existing = self._latest_cloud_job(task_id)
+        existing = self._latest_cloud_job(task_id, claim["attempt"])
         if existing is not None:
             job_ref = str(existing["job_id"])
             self.service.record_submit(self.principal, task_id, token, job_ref)

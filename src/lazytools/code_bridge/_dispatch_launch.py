@@ -459,11 +459,11 @@ class BridgeLauncher:
             job = {**job, "land_failure": row["detail"]}
         return job
 
-    def latest_cloud_job(self, task_id: str) -> dict[str, Any] | None:
+    def latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
         """Return the newest reusable provider job for a board task.
 
-        A local ``failed`` state is reusable when it came from legacy polling
-        logic; only provider-confirmed terminal failures exclude a handle.
+        Active handles can be reused across attempts. A finished result can
+        only settle the attempt recorded on the job.
         """
         with _store.build_store(Path(self.db) if self.db else None) as store:
             registry = _store.build_job_registry(store)
@@ -479,7 +479,10 @@ class BridgeLauncher:
             for job in sorted(jobs, key=lambda job: float(job.get("created_at") or 0), reverse=True):
                 if job.get("status") == "failed":
                     job = _cloud.resync(store, registry, job)
-                if job.get("status") not in ("failed", "interrupted"):
+                status = job.get("status")
+                if status in ("queued", "running") or (
+                    status in ("done", "partial") and attempt is not None and job.get("task_attempt") == attempt
+                ):
                     return job
             return None
 

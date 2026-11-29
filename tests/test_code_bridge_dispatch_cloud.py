@@ -72,10 +72,11 @@ class FakeCloudLauncher:
     def cloud_job(self, job_ref: str) -> dict[str, Any] | None:
         return self.jobs.get(job_ref)
 
-    def latest_cloud_job(self, task_id: str) -> dict[str, Any] | None:
+    def latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
         candidates = [job for job in self.jobs.values()
                       if job.get("task_id") == task_id and job.get("cloud_handle")
-                      and job.get("status") not in ("failed", "interrupted")]
+                      and (job.get("status") == "running"
+                           or (job.get("status") == "done" and job.get("task_attempt") == attempt))]
         return candidates[-1] if candidates else None
 
     def cloud_checkout(self, task_id: str, job: dict[str, Any]) -> Path:
@@ -169,6 +170,34 @@ def test_landed_cloud_job_with_a_red_check_fails(service: ProjectTaskService, la
     assert "check failed" in data["error"] and "assertion failed" in data["error"]
 
 
+def test_retry_submits_a_new_cloud_job_after_a_finished_job_fails_checks(
+    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path,
+) -> None:
+    admit(service, check("bad.py"))
+    launcher, events = FakeCloudLauncher(*landed), []
+    db = tmp_path / "jobs.sqlite"
+    launcher.latest_cloud_job = BridgeLauncher(str(db), PRINCIPAL, PROJECT).latest_cloud_job
+    task_id = f"{PROJECT}/A"
+    first = launched(service, launcher, events)
+    launcher.land(first)
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), first, {
+            **launcher.jobs[first], "engine": "codex", "task_id": task_id, "task_attempt": 1,
+            "cloud_handle": "first-provider-task",
+        }, status="done")
+    dispatcher(service, launcher, events).pass_once()
+    failed = board_task(service)
+    assert failed["status"] == "failed" and "check failed" in failed["error"]
+
+    service.prepare_attempt(PRINCIPAL, task_id, failed["revision"], "Retry failed checks")
+    dispatcher(service, launcher, events).pass_once()
+
+    attempt = board_task(service)["dispatches"][-1]
+    assert attempt["receipt"]["attempt"] == 2
+    assert len(launcher.launches) == 2, events
+    assert attempt["state"] == "submitted" and attempt["job_ref"] == launcher.launches[1][2] != first
+
+
 def test_cloud_job_that_did_not_land_fails(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
     admit(service, check("ok.py"))
     launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
@@ -211,7 +240,7 @@ def test_retry_adopts_and_collects_a_finished_provider_job(
     launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
     launcher.jobs["existing"] = {
         "job_id": "existing", "task_id": f"{PROJECT}/A", "where": "cloud",
-        "status": "done", "cloud_handle": "provider-task", "land": True,
+        "status": "done", "cloud_handle": "provider-task", "land": True, "task_attempt": 1,
         "landed_at": 1.0, "pr_url": "https://github.com/org/repo/pull/7",
         "pushed_sha": landed[1], "landed_branch": "cloud/existing",
     }
