@@ -307,6 +307,8 @@ class Dispatcher:
             return {**task, "text": prompt, "resume_session": resume.get("session"),
                     "resume_native_id": resume["native_id"]}
         task = self._with_lessons(task)
+        failure = " ".join(str(resume.get("previous_failure") or "").split())[:1000]
+        failure_context = f" The engine failure was: {failure}." if failure else ""
         if check_failures:
             introduction = (
                 f"This is the escalation at tier {tier}. Review all previous acceptance failures below."
@@ -320,30 +322,35 @@ class Dispatcher:
                             f"\n\nPrevious work is kept on branch {branch}. Files it changed: "
                             f"{files or 'none'}. Its last commit message: {message or 'none'}.")
             prompt = (introduction + " Fix the cause in this checkout, rerun the failing checks and commit the fix."
-                      + warning + diff_summary + "\n\n" + "\n\n".join(failures)
+                      + failure_context + warning + diff_summary + "\n\n" + "\n\n".join(failures)
                       + "\n\nOriginal task\n" + str(task["text"]))
             return {**task, "text": prompt}
         if branch:
             changed = list(resume.get("preserved_files") or [])
             files = ", ".join(changed[:50]) + (" ..." if len(changed) > 50 else "")
             message = " ".join(str(resume.get("preserved_message") or "").split())[:500]
-            failure = " ".join(str(resume.get("previous_failure") or "").split())[:1000]
-            failure_context = f" The engine failure was: {failure}." if failure else ""
             task = {**task, "text": (
                 "A previous attempt at this task was interrupted by the system. Its work is kept in this "
                 f"checkout (also on branch {branch}). Files it changed: {files or 'none'}. Its last "
                 f"commit message: {message}.{failure_context}{warning} Review that work, keep what is "
                 "right and finish the task below.\n\n" + str(task["text"]))}
+        elif failure:
+            task = {**task, "text": (
+                "A previous attempt at this task was interrupted by the system."
+                f"{failure_context}\n\n" + str(task["text"]))}
         return task
 
     def _refused_resume(self, task: Task, job: dict[str, Any], continuation: dict[str, Any]) -> bool:
         """Settle a resume the bridge refused before submitting, then start a fresh conversation."""
         receipt = (task.dispatch or {})["receipt"]
         reason = str(job.get("error") or "resume refused").replace("\n", " ")
+        failure_reason = f"resume refused before submit: {reason}"
         self.service.fail_local_launch(
-            self.principal, task.task_id, receipt["claim_token"], f"resume refused before submit: {reason}",
+            self.principal, task.task_id, receipt["claim_token"], failure_reason,
             dispatcher_owner=receipt.get("dispatcher_owner"), failure_class="infra",
-            continuation=AttemptContinuation(**{**continuation, "native_id": None, "fresh": True}),
+            continuation=AttemptContinuation(**{
+                **continuation, "native_id": None, "fresh": True, "previous_failure": failure_reason,
+            }),
         )
         self._event("retry", task.task_id, f"resume failed: {reason} [infra]", job_id=job.get("job_id"))
         return True

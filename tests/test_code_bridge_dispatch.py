@@ -1996,15 +1996,23 @@ def test_unknown_outcome_with_commit_runs_checks_and_finishes(
 
 def test_repeated_unknown_outcomes_fail_at_retry_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.max_retries = 3
     dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
-    dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
 
-    dispatch.pass_once()
+    for attempt in range(1, 5):
+        assert len(launched) == attempt
+        session = f"dispatch-attempt-{attempt}"
+        assert _flag(launched[-1], "--session") == session
+        jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex",
+                             session_name=session, native_id=f"thread-{attempt}")
+        dispatch.pass_once()
 
     assert service.rows["A"]["status"] == "failed"
-    assert len(launched) == 2
+    assert len(launched) == 4
+    assert [item.continuation.infra_retries for item in service.evidence[:-1]] == [1, 2, 3]
+    assert service.evidence[-1].continuation is None
+    for attempt in launched[1:]:
+        assert UNKNOWN_OUTCOME in _flag(attempt, "--task")
 
 
 @pytest.mark.parametrize("commits_on_retry", [False, True])
@@ -2697,6 +2705,29 @@ def test_crash_starts_fresh_without_attempting_a_refused_resume(
     assert git("rev-parse", "HEAD") == preserved
     assert git("rev-list", "--count", "dispatch-base..HEAD") == "1"
     assert board_task()["status"] == "claimed"
+
+
+def test_refused_resume_passes_the_reason_to_the_fresh_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, launched, start, _, placement, _, board_task = _real_retrying_dispatch(
+        tmp_path, monkeypatch, refuse_resume=True)
+    dispatch = start([], error="connection reset")
+    dispatch.pass_once()
+    placement(service, "A")
+    dispatch.pass_once()  # tries to resume the first conversation
+    dispatch.pass_once()  # settles the refusal before submission
+    assert board_task()["dispatches"][1]["state"] == "absent"
+    assert board_task()["attempt_continuation"]["fresh"] is True
+
+    placement(service, "A")
+    dispatch.pass_once()
+
+    assert [_flag(attempt, "--session") for attempt in launched] == [
+        "dispatch-attempt-1", "dispatch-attempt-1", "dispatch-attempt-3",
+    ]
+    assert "use a new session alias" in _flag(launched[-1], "--task")
+    assert board_task()["dispatches"][-1]["state"] == "submitted"
 
 
 def test_engine_pinned_repair_waits_without_usable_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
