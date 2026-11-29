@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from lazybridge.policy import PolicyError
 
 from lazytools.code_bridge import _cloud, _dispatch, _doctor
 from lazytools.code_bridge._dispatch import Task
@@ -269,6 +270,70 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: False)
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
+
+def test_governed_launch_requires_matching_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+
+    def refused(*_args, **_kwargs):
+        raise PolicyError("Governed local launch refused. No green release check matches")
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", refused)
+    governed = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" in {item.code for item in governed}
+    assert "governed-launch-unavailable" not in {
+        item.code for item in _doctor.check_project("p", _args(tmp_path, launch_mode="legacy"))
+    }
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", lambda *_args, **_kwargs: object())
+    matched = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" not in {item.code for item in matched}
+
+
+def test_auto_claim_requires_green_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.delenv("LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT", raising=False)
+    monkeypatch.setattr(_doctor._launch, "_compile", lambda *_args: ({"eligible": False,
+                        "ineligibility_reasons": ["No green release check"]}, None))
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert any(f.code == "governed-launch-unavailable" for f in findings)
+
+
+def test_preferred_engine_does_not_exclude_fallback_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    checked = []
+
+    def compile_policy(engine, _policy, _report):
+        checked.append(engine)
+        return {"eligible": engine == "codex", "ineligibility_reasons": ["No matching release check"]}, (
+            "codex-receipt" if engine == "codex" else None
+        )
+
+    monkeypatch.setattr(_doctor._launch, "_compile", compile_policy)
+    findings = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert checked == ["codex", "claude"]
+    assert any(f.code == "governed-launch-unavailable" for f in findings)
+
+
+def test_review_task_checks_read_policy_release(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"],
+                                      "review_of": "p/writer"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    profiles = []
+    def compile_policy(_engine, policy, _report):
+        profiles.append(policy.profile)
+        eligible = policy.profile == "read"
+        return {"eligible": eligible, "ineligibility_reasons": ["No matching release check"]}, (
+            "read-receipt" if eligible else None
+        )
+    monkeypatch.setattr(_doctor._launch, "_compile", compile_policy)
+    findings = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert profiles == ["read", "read"]
+    assert not any(f.code == "governed-launch-unavailable" for f in findings)
 
 def test_doctor_warns_when_only_prerelease_codex_is_available(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
