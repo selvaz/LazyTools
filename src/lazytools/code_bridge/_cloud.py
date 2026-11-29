@@ -136,8 +136,14 @@ _TRANSIENT_TRANSPORT_RE = re.compile(
     r"(?im)^\s*(?:(?:cloud task[ \t]+)?(?:http[ \t]+)?error:[ \t]*)*get_task_details failed:[ \t]*[^\r\n]*"
     r"(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
 )
+_PROVIDER_TIMEOUT_RE = re.compile(
+    r"(?i)\b(?:timed[ \t]+out|(?:request|connection|operation|gateway)[ \t]+timeout)\b"
+)
 _TRANSIENT_PROVIDER_RE = re.compile(
-    r"(?i)(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?[ \t]+(?:429|5\d\d)\b"
+    r"|\bstatus(?:[ \t]+code)?[ \t:=]+(?:429|5\d\d)\b"
+    r"|\b429[ \t]+too[ \t]+many[ \t]+requests\b"
+    r"|\b(?:timed[ \t]+out|(?:request|connection|operation|gateway)[ \t]+timeout)\b)"
 )
 _ENV_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _ROUTINE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -174,7 +180,7 @@ def _is_transient_transport_error(text: str) -> bool:
     return _TRANSIENT_TRANSPORT_RE.search(text) is not None
 
 
-def _retry_transient_provider_call(call: Any) -> Any:
+def _retry_transient_provider_call(call: Any, *, retry_timeouts: bool = True) -> Any:
     """Retry a diff/apply provider call with backoff inside its existing call timeout."""
     deadline = time.monotonic() + CLI_TIMEOUT
     delay = PROVIDER_RETRY_BASE_DELAY
@@ -190,6 +196,12 @@ def _retry_transient_provider_call(call: Any) -> Any:
         except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
             if not _TRANSIENT_PROVIDER_RE.search(str(exc)):
                 raise
+            if not retry_timeouts and (
+                isinstance(exc, subprocess.TimeoutExpired) or _PROVIDER_TIMEOUT_RE.search(str(exc))
+            ):
+                raise CloudError(
+                    "cloud apply timed out and was not retried because it may have partially changed the worktree"
+                ) from exc
             last_error = exc
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1757,7 +1769,8 @@ def apply_job(
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
         output = (_retry_transient_provider_call(
-            lambda timeout: prov.apply(str(job["cloud_handle"]), worktree=worktree, timeout=timeout)
+            lambda timeout: prov.apply(str(job["cloud_handle"]), worktree=worktree, timeout=timeout),
+            retry_timeouts=False,
         ) if applied_files else "")
         cleaned_artifacts = clean_bridge_artifacts(worktree, base)
         skipped_artifacts = list(dict.fromkeys([*skipped_artifacts, *cleaned_artifacts]))
