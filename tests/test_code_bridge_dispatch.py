@@ -893,11 +893,18 @@ def test_launch_failure_records_a_lesson(knowledge_store: Store, monkeypatch: py
 
 
 @pytest.mark.parametrize("_isolated_git_config", ["error.log"], indirect=True)
-def test_git_subprocesses_ignore_the_users_global_ignore(tmp_path: Path) -> None:
+def test_git_subprocesses_ignore_the_users_global_ignore(tmp_path: Path, _isolated_git_config: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     (repo / "error.log").write_text("not ignored\n", encoding="utf-8")
+
+    ambient = subprocess.run(
+        ["git", "check-ignore", "error.log"], cwd=repo, text=True, capture_output=True,
+        env={**os.environ, "XDG_CONFIG_HOME": str(_isolated_git_config)},
+    )
+    assert ambient.returncode == 0
+    assert ambient.stdout.strip() == "error.log"
 
     status = subprocess.run(
         ["git", "status", "--porcelain"], cwd=repo, text=True, capture_output=True, check=True,
