@@ -230,6 +230,23 @@ def test_cloud_preflight_receives_requested_network(monkeypatch, tmp_path: Path)
     assert networks == [True, False]
 
 
+def test_local_path_cloud_preflight_fix_edits_quoted_task_fragment(tmp_path: Path) -> None:
+    brief = "Installer rule: no fixed C:/ProgramData path; use a configurable directory instead."
+    reason = "brief references a local absolute path unavailable in cloud: C:/ProgramData"
+
+    fix = _doctor._cloud_preflight_fix(reason, brief, tmp_path)
+
+    assert "projects_edit_task" in fix
+    assert repr("ller rule: no fixed C:/ProgramData path; use a configu") in fix
+    assert "cloud-preflight probe" not in fix
+
+
+def test_missing_manifest_cloud_preflight_fix_runs_probe(tmp_path: Path) -> None:
+    fix = _doctor._cloud_preflight_fix("cloud preflight manifest is missing", "ordinary task", tmp_path)
+
+    assert fix == f"Run cloud-preflight probe --repo {tmp_path}."
+
+
 def test_task_without_repo_runs_in_the_dispatcher_repository(monkeypatch, tmp_path: Path) -> None:
     """Load test 5: tasks without `repo` use the dispatcher's own checkout, as dispatch does."""
     task = Task("p/t", "1", "todo", {"requested_placement": "local", "engine_preference": ["codex"]}, None)

@@ -53,6 +53,19 @@ def _engine_name(engine: str) -> str:
     return "claude" if engine in {"claude_code", "claude"} else engine
 
 
+def _cloud_preflight_fix(reason: str, brief: str, root: Path) -> str:
+    if "brief references a local absolute path unavailable in cloud" not in reason:
+        return f"Run cloud-preflight probe --repo {root}."
+    match = _cloud_preflight._LOCAL_PATH.search(brief)
+    if match is None:
+        return "Use projects_edit_task to remove or replace the local absolute path in the task text."
+    context = 20
+    start = max(0, match.start() - context)
+    end = min(len(brief), match.end() + context)
+    fragment = brief[start:end].replace("\n", " ")
+    return f"Use projects_edit_task to edit the task text near {fragment!r}, removing or replacing the local absolute path."
+
+
 def _mappings(args: argparse.Namespace) -> tuple[dict[str, Path], list[Finding]]:
     roots: dict[str, Path] = {}
     findings: list[Finding] = []
@@ -236,7 +249,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 )
                 if not result.eligible:
                     findings.append(_finding(severity, "cloud-preflight", task.task_id, result.reason,
-                                             f"Run cloud-preflight probe --repo {root}."))
+                                             _cloud_preflight_fix(result.reason, str(data.get("text") or ""), root)))
         if placement == "local":
             engines = data.get("engine_preference") or ("codex", "claude")
             if isinstance(engines, str):
