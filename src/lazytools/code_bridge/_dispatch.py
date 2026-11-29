@@ -191,6 +191,10 @@ def _placement_detail(decision: RoutingDecision) -> str:
         projected = f"{percent:g}%" if percent is not None else "unavailable"
         parts.append(f"{_routing.bridge_engine(engine)} weekly projected {projected}")
     parts.extend(decision.busy.values())
+    parts.extend(
+        f"{_routing.bridge_engine(_routing.provider(name.rsplit(':', 1)[-1]))} excluded: {why}"
+        for name, why in decision.ineligible.items()
+    )
     return " | ".join(parts)
 
 
