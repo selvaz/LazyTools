@@ -262,6 +262,22 @@ def test_resync_of_legacy_poll_failure_excludes_provider_terminal_failure(
     assert existing is None
 
 
+
+def test_error_only_legacy_poll_failure_is_resynchronized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+        }, status="failed", error="cloud task Error: Error: get_task_details failed: HTTP 429 Too Many Requests")
+    monkeypatch.setattr(_cloud.CodexCloud, "status",
+                        lambda _self, _handle: _cloud.CloudStatus("running", "running", "", ""))
+
+    job = BridgeLauncher(str(db), PRINCIPAL, PROJECT).latest_cloud_job(f"{PROJECT}/A")
+    assert job is not None and job["job_id"] == "existing" and job["status"] == "running"
+
+
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(
     service: ProjectTaskService, landed: tuple[Path, str],
 ) -> None:

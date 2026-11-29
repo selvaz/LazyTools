@@ -463,7 +463,8 @@ class BridgeLauncher:
                 and job.get("task_id") == task_id
                 and job.get("cloud_handle")
                 and job.get("status") != "interrupted"
-                and (job.get("status") != "failed" or job.get("last_poll_error"))
+                and (job.get("status") != "failed" or job.get("last_poll_error")
+                     or _cloud._is_transient_transport_error(str(job.get("error") or "")))
             ]
             latest = max(jobs, key=lambda job: float(job.get("created_at") or 0), default=None)
             if latest is not None and latest.get("status") == "failed":
