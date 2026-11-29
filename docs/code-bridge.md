@@ -350,6 +350,30 @@ is a stable scripting contract: pre-launch brief-check diagnostics, including
 warnings, are written only to stderr, so commands such as `run ... | head -1`
 can safely capture the id.
 
+## PR update
+
+`pr-update` merges the base repository's default branch into an open pull
+request's head branch and pushes the merge commit back to that head. It never
+rebases and never pushes the base or default branch. For a pull request from a
+fork, the push goes to the fork repository named by the pull request metadata.
+
+```console
+lazytools-code-bridge pr-update owner/repository#123
+lazytools-code-bridge pr-update owner/repository#123 --json
+```
+
+The command uses a temporary clone and configures Git's credential helper as
+`gh auth git-credential` for both clone and push. The GitHub CLI must therefore
+be installed and authenticated; the command refuses before cloning when `gh`
+is unavailable. This supports GitHub CLI token authentication without relying
+on a machine-wide Git credential helper.
+
+An already-current head reports `up-to-date`. A clean merge reports `updated`.
+On a content conflict, the command reports `conflict` and the conflicting paths
+without pushing. It also refuses a same-repository pull request whose head is
+the default branch, and refuses every invocation from an authenticated task
+context. Use `--json` to receive the status and conflict list as one object.
+
 ## Autonomy report
 
 Navigator measures a job as autonomous when it reaches a terminal state

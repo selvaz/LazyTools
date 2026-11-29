@@ -2258,8 +2258,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
 def _cmd_pr_update(args: argparse.Namespace) -> int:
     from lazytools.code_bridge import _pr_update
+    from lazytools.connectors.code_support._policy import current_task
 
     try:
+        if current_task() is not None:
+            raise PermissionError("pr-update is not available inside a task-scoped context")
         pull = _watch.parse_pull(args.pull)
         result = _pr_update.update_pull_request(pull.repo, pull.number)
     except (OSError, ValueError, RuntimeError) as exc:

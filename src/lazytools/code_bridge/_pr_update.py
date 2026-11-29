@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -9,6 +10,11 @@ from typing import Any
 
 from lazytools.code_bridge import _gh
 from lazytools.code_bridge._cloud import CloudError
+
+
+def _credential_args() -> tuple[str, ...]:
+    gh = shlex.quote(_gh.gh_argv()[0])
+    return ("-c", "credential.helper=", "-c", f"credential.helper=!{gh} auth git-credential")
 
 
 def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -52,12 +58,13 @@ def update_pull_request(repo: str, pr: int) -> dict[str, object]:
         raise CloudError(f"refusing to push the default branch {default}")
 
     result: dict[str, object] = {"repo": repo, "pr": pr, "status": "up-to-date", "conflicts": []}
+    credentials = _credential_args()
     with tempfile.TemporaryDirectory(prefix="lazytools-pr-update-") as raw:
         root = Path(raw) / "repo"
-        _git("clone", "--no-checkout", str(pull["head_url"]), str(root))
-        _git("fetch", "origin", f"refs/heads/{head}:refs/remotes/origin/{head}", cwd=root)
+        _git(*credentials, "clone", "--no-checkout", str(pull["head_url"]), str(root))
+        _git(*credentials, "fetch", "origin", f"refs/heads/{head}:refs/remotes/origin/{head}", cwd=root)
         _git("checkout", "-B", head, f"refs/remotes/origin/{head}", cwd=root)
-        _git("fetch", str(pull["base_url"]), f"refs/heads/{default}:refs/remotes/upstream/{default}", cwd=root)
+        _git(*credentials, "fetch", str(pull["base_url"]), f"refs/heads/{default}:refs/remotes/upstream/{default}", cwd=root)
         upstream = f"refs/remotes/upstream/{default}"
         if _git("merge-base", "--is-ancestor", upstream, "HEAD", cwd=root, check=False).returncode == 0:
             return result
@@ -74,7 +81,7 @@ def update_pull_request(repo: str, pr: int) -> dict[str, object]:
             result.update(status="conflict", conflicts=paths)
             return result
 
-        _git("push", "origin", f"HEAD:refs/heads/{head}", cwd=root)
+        _git(*credentials, "push", "origin", f"HEAD:refs/heads/{head}", cwd=root)
         result["status"] = "updated"
         return result
 

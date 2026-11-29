@@ -74,7 +74,9 @@ def test_write_tools_exist_only_with_allow_write(tmp_path: Path) -> None:
 
 def test_read_only_server_drops_writers_of_a_write_enabled_provider(tmp_path: Path) -> None:
     provider = PrTools(str(tmp_path), allow_write=True)
-    assert set(expand_tools([provider], read_only=True)) == {"pr_watch_poll"}
+    tools = expand_tools([provider], read_only=True)
+    assert "pr_update" not in tools
+    assert set(tools) == {"pr_watch_poll"}
 
 
 def test_task_scoped_servers_expose_no_pr_tool(tmp_path: Path) -> None:
