@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Updated the verified LazyTools ecosystem ref to `v0.17.1`.
+
 ## [0.17.1] - 2026-11-29
 
 Requires LazyBridge >= 1.11.0.
