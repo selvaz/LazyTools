@@ -195,10 +195,9 @@ def exit_status(record: NavigatorRecord) -> int:
 def _split_command(command: str) -> list[str]:
     r"""Split a reviewer command line without a shell.
 
-    ``shlex`` runs in non-POSIX mode so backslashes in Windows paths are not
-    treated as escapes. That mode keeps the quotes around a quoted token, and
-    ``"C:\path\python.exe"`` with its quotes is not an executable name.
-    Strip one pair of surrounding double quotes from each token there.
+    POSIX parsing handles shell-style quotes. On Windows, non-POSIX parsing
+    preserves path backslashes but retains surrounding double quotes, so strip
+    those quotes from each token.
     """
     if os.name != "nt":
         return shlex.split(command, posix=True)

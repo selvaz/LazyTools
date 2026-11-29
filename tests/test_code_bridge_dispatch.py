@@ -1802,6 +1802,16 @@ def test_checks_that_change_the_checkout_reject_the_task(
     assert not source_git("branch", "--list", "dispatch/p/A")
 
 
+def test_check_failure_respects_posix_single_quotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from lazytools.code_bridge import _dispatch_workspace, _navigator
+
+    monkeypatch.setattr(_navigator, "os", SimpleNamespace(name="posix"))
+    command = f'"{sys.executable}" -c \'import sys; sys.exit(1)\''
+    assert _dispatch_workspace._check_failure(command, tmp_path) == f"check failed: {command} (exit 1)"
+
+
 def test_check_commands_keep_windows_backslashes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from lazytools.code_bridge import _dispatch_workspace, _navigator
     monkeypatch.setattr(_navigator.os, "name", "nt")
