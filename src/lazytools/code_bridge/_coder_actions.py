@@ -833,6 +833,7 @@ class Workspace:
         return (dest or cwd,)
 
     def classify(self, request: ApprovalRequest) -> str:
+        """Classify a single request. The registry handles compound requests."""
         paths = [request.cwd]
         if request.kind == "tool" and request.name in _EDIT_TOOLS:
             paths.extend(request.arguments.get(key) for key in _EDIT_PATH_KEYS)
@@ -847,10 +848,6 @@ class Workspace:
             return "edit_in_checkout" if self.action(request, ticket_kind="edit_in_checkout") else "unknown"
         command = request.arguments.get("command")
         if isinstance(command, str):
-            segments = compound_requests(request, self.cwd)
-            if segments is not None:
-                kinds = tuple(self.classify(segment) for segment in segments)
-                return kinds[0] if len(set(kinds)) == 1 else "unknown"
             parsed = _args(
                 command, powershell=request.provider == "codex", normalize_windows_paths=True, allow_redirects=True,
             )

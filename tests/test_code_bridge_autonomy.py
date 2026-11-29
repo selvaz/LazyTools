@@ -5,15 +5,17 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from lazybridge.engines.coding import ApprovalRequest
 from lazybridge.ext.approval import CardApproval
+from lazybridge.policy import CardMatcher
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _coder, _coder_actions, _registry, _store, cli
+from lazytools.code_bridge import _coder, _coder_actions, _credentials, _registry, _store, cli
 from test_code_bridge_coder_cards import request
 from test_code_bridge_continuations import git
 
@@ -155,6 +157,41 @@ def channel_for(registry, cwd, job_id, *, network="on"):
         registry, job_id, "revision", "digest", timedelta(minutes=5), 0.01,
         lambda: None, lambda: None, lambda: None, actor="ceo", hand=hand,
     )
+
+
+@pytest.mark.parametrize("wrapper", ['{}', 'powershell -Command "{}"'])
+def test_real_read_only_compound_spends_one_card_per_segment(autonomy_registry, wrapper):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "compound-read")
+    commands = [
+        "git status -sb", "git log -4 --format=%h", "git diff main --check", "git diff --stat main",
+    ]
+    command = wrapper.format("; ".join(commands))
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    audit = registry.card_audit(_store.read_meta(registry.job_store, channel.job_id) or {})
+    assert isinstance(decision, CardApproval), (decision[0].request.payload, audit)
+    assert sorted((receipt["command"], receipt["ticket_class"]) for receipt in audit) == sorted(
+        (segment, "checks_in_checkout") for segment in commands
+    )
+
+
+def test_git_format_card_requires_a_subcommand_wide_grant(autonomy_registry):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "exact-log")
+    card = registry.queue.issue_card(
+        credential=_credentials.load(registry.path), action_class="checks_in_checkout", tier="routine",
+        matcher=CardMatcher(command=("git", "log"), arguments=(), path_prefix=cwd),
+        task_id=channel.job_id,
+    )
+    hand = channel.hand
+    assert hand is not None
+    channel.hand = replace(hand, policies={cwd: replace(hand.policies[cwd], approval_cards=(card,))})
+    assert isinstance(channel._submit(request(cwd, "git log"), "log"), CardApproval)
+    command = "git log --format=%h"
+    decision = channel._submit(request(cwd, command), command)
+    assert isinstance(decision, tuple) and decision[0].status == "pending"
 
 
 @pytest.mark.parametrize(("command", "hook"), [

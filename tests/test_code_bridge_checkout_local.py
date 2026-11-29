@@ -76,15 +76,6 @@ def test_percent_remains_shell_meta_outside_read_only_git_format_values(checkout
     assert workspace.action(req, ticket_kind="checks_in_checkout") is None
 
 
-def test_real_read_only_powershell_compound(checkout):
-    repo, workspace = checkout
-    command = (
-        "powershell -Command \"git status -sb; git log -4 --format=oneline; "
-        "git diff main --check; git diff --stat main\""
-    )
-    assert workspace.classify(request(repo, command, provider="codex")) == "checks_in_checkout"
-
-
 @pytest.mark.parametrize("command", [
     "rm -rf -- ../outside", "Remove-Item /outside -Recurse", "Remove-Item .git -Recurse",
     "git restore -- ../outside", "git checkout -- .git/config",
