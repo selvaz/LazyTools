@@ -1232,6 +1232,12 @@ def test_launch_recreates_a_clone_interrupted_before_checkout(
     launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=checkout.parents[1])
     claim = {"task_id": "p/A", "claim_token": "t", "effective_placement": "local"}
     assert launcher.launch({"repo": "r", "text": "Read the checkout"}, claim) == "a" * 32
+    evidence, = (path for path in checkout.parent.iterdir() if path != checkout)
+    assert git("branch", "--show-current", cwd=evidence) == "main"
+    events: list[str] = []
+    dispatch = Dispatcher(FakeService(), principal, launcher, "p", emit=events.append)  # type: ignore[arg-type]
+    dispatch._record_base("p/A", claim)
+    assert any(event.startswith("checkout-replaced p/A moved ") and str(evidence) in event for event in events)
 
 
 def test_settlement_refuses_preexisting_staged_deletions(tmp_path: Path) -> None:

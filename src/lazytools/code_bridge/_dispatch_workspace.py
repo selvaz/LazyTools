@@ -15,6 +15,17 @@ from lazytools.code_bridge._navigator import _split_command
 COMMIT_EXCLUDES = ("*.log", "**/__pycache__", ".pytest_cache", "**/.pytest_cache")
 
 
+def _checkout_is_clean(cwd: Path) -> bool:
+    status = subprocess.run(
+        ["git", "-C", str(cwd), "status", "--porcelain=v1", "-z", "--no-renames", "-uall"],
+        text=True, capture_output=True, check=False,
+    )
+    return status.returncode == 0 and all(
+        entry[:2] in ("??", "A ", "AM") and _is_litter(entry[3:])
+        for entry in status.stdout.split("\0") if entry
+    )
+
+
 def _conclude_workspace(cwd: Path, task_id: str) -> tuple[str | None, str | None]:
     """Make a finished job's checkout committed, or say why it is not.
 

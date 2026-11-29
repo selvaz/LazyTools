@@ -365,7 +365,9 @@ class Dispatcher:
         return True
 
     def _record_base(self, task_id: str, claim: dict[str, Any]) -> None:
-        """Report a source that stayed stale and keep the checkout's base commit in the receipt."""
+        """Report checkout preparation and keep the base commit in the receipt."""
+        if replaced := getattr(self.launcher, "replaced_checkouts", {}).pop(task_id, None):
+            self._event("checkout-replaced", task_id, replaced)
         why = getattr(self.launcher, "stale_bases", {}).pop(task_id, None)
         if why:
             self._event("waiting", task_id, f"source base is stale: {why}")

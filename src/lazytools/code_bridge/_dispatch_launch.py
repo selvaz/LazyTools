@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-from lazytools.code_bridge import _cloud, _cloud_land, _jobs, _registry, _store, _task
+from lazytools.code_bridge import _cloud, _cloud_land, _dispatch_workspace, _jobs, _registry, _store, _task
 from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
@@ -106,6 +106,7 @@ class BridgeLauncher:
         self.launch_mode = launch_mode
         self.conflicts: dict[str, str] = {}
         self.base_commits: dict[str, str] = {}  # task -> commit its checkout started from
+        self.replaced_checkouts: dict[str, str] = {}
         self.stale_bases: dict[str, str] = {}  # task -> why its source could not be brought up to date
         self._stale_sources: dict[Path, str] = {}  # reported once until the reason changes
         self.principal = principal
@@ -177,6 +178,11 @@ class BridgeLauncher:
         ):
             raise RuntimeError("The checkout prepared for cloud check repair is unavailable")
         preserved = task.get("preserved_commit") or task.get("preserved_branch")
+        if checkout.exists() and not (preserved or repair_checkout):
+            if reason := self._checkout_reuse_error(checkout):
+                evidence = checkout.with_name(f".{checkout.name}~rejected-{time.time_ns()}")
+                checkout.rename(evidence)
+                self.replaced_checkouts[str(task["task_id"])] = f"moved {checkout} to {evidence}: {reason}"
         if not checkout.exists():
             if not preserved:
                 # Only a fresh clone starts from the source base; preserved work keeps its own.
@@ -190,13 +196,26 @@ class BridgeLauncher:
             self._restore_preserved(task, checkout, self._git(checkout, "config", "--get", "dispatch.branch"))
         elif not repair_checkout:
             # A new attempt in an existing checkout must add its own commits.
-            subprocess.run(["git", "-C", str(checkout), "tag", "-f", "dispatch-base", "HEAD"],
-                           text=True, capture_output=True, check=False)
+            self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
         base_tag = subprocess.run(["git", "-C", str(checkout), "rev-parse", "-q", "--verify",
                                    "dispatch-base^{commit}"], text=True, capture_output=True, check=False)
         if base_tag.returncode == 0:
             self.base_commits[str(task["task_id"])] = base_tag.stdout.strip()
         return checkout
+
+    def _checkout_reuse_error(self, checkout: Path) -> str | None:
+        if not (checkout / ".git").is_dir():
+            return "missing checkout Git directory"
+        try:
+            branch = self._git(checkout, "config", "--local", "--get", "dispatch.branch")
+            if not branch or self._git(checkout, "branch", "--show-current") != branch:
+                return "HEAD is not on the configured dispatch branch"
+            self._git(checkout, "rev-parse", "--verify", "HEAD^{commit}")
+        except RuntimeError:
+            return "missing dispatch branch configuration or unreadable HEAD"
+        if not _dispatch_workspace._checkout_is_clean(checkout):
+            return "checkout is dirty or its status could not be read"
+        return None
 
     def _restore_preserved(self, task: dict[str, Any], checkout: Path, branch: str) -> None:
         """Put the interrupted attempt's commit on the task branch with its original dispatch-base.
