@@ -599,7 +599,7 @@ def test_linked_worktree_adds_only_its_external_git_metadata(tmp_path, monkeypat
     common_dir = str((main / ".git").resolve())
     assert script.kwargs["config"].codex.writable_roots == (git_dir, common_dir)
     assert str(main.resolve()) not in script.kwargs["config"].codex.writable_roots
-    assert f"extra_git_writable_roots=('{git_dir}', '{common_dir}')" in capsys.readouterr().err
+    assert f"extra_git_writable_roots={(git_dir, common_dir)!r}" in capsys.readouterr().err
 
 
 def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):
