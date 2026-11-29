@@ -165,4 +165,3 @@ def test_ready_head_requires_commit_and_clean_tree(monkeypatch, tmp_path):
     monkeypatch.setattr(_quick, "_run", dirty)
     with pytest.raises(RuntimeError, match="clean"):
         _quick._ready_head(tmp_path, "base")
-
