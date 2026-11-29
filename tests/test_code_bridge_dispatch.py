@@ -2490,6 +2490,8 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
     results = iter([initial, timeout] if first == "timeout" else [initial, timeout, timeout])
     monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *args, **kwargs: next(results))
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    delays: list[float] = []
+    dispatch.sleep = delays.append
     service.rows["A"]["checks"] = ["pytest"]
     dispatch.pass_once()
     (clone / "work.txt").write_text("done\n")
@@ -2501,6 +2503,7 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
     assert service.evidence[-1].failure_class == "check-timeout"
     assert service.evidence[-1].continuation is None
     assert sum(event.startswith("check-timeout ") for event in events) == 2
+    assert 30 in delays
 
 
 @pytest.mark.parametrize("step", ["check", "publish"])

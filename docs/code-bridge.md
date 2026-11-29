@@ -2055,6 +2055,13 @@ the prepared attempt in the task record, so a dispatcher restart before the
 launch still resumes the kept work. Check failures and other task failures are not retried. Review tasks
 never resume a writer's conversation.
 
+For dispatcher checks, `check_timeout_s` sets the per-invocation timeout
+(default 900 seconds). A timed-out check is retried once after 30 seconds;
+the pair can hold the claim for up to twice the timeout plus that delay.
+Other checks and retries can add more time. The dispatcher's heartbeat renews
+its owned claims during verification. A repeated timeout fails the task as
+`check-timeout` without starting a repair job.
+
 The dispatcher publishes the local branch `dispatch/<project>/<task>` in the source
 checkout (`published TASK BRANCH`) before completing the task (`done TASK`). With
 `--land` the dispatcher then runs `git push origin <branch>` from the task's clone

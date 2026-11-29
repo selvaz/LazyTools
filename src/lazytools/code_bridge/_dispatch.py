@@ -57,6 +57,7 @@ TERMINAL = frozenset({"done", "partial", "failed", "interrupted", "cancelled"})
 DEFAULT_STALE_MINUTES = 10
 DEFAULT_TOOL_STALE_MINUTES = 60  # one tool call running longer than this is stale
 DEFAULT_MAX_CHECK_RETRIES = 2
+CHECK_TIMEOUT_BACKOFF_SECONDS = 30
 PLACEMENT_SECONDS = 3660  # placement stays valid while a detached job waits for its engine slot
 STALE_HEARTBEAT = "engine heartbeat went stale"
 NEXT_TIER = {"basic": "writing", "writing": "thinking", "thinking": "critical"}
@@ -465,7 +466,7 @@ class Dispatcher:
                     return failure, _check_class(failure)
                 self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
                 if attempt == 0:
-                    self._backoff(0)
+                    self.sleep(CHECK_TIMEOUT_BACKOFF_SECONDS)
             return "check timed out", "check-timeout"
 
         for command in task.data.get("checks") or ():
@@ -1517,8 +1518,9 @@ class Dispatcher:
                 self._event("deferred", task.task_id, str(exc).replace(chr(10), " "))
 
     def _keep_leases(self, stop: Event, interval: float) -> None:
-        # Checks, provider calls and Git operations may occupy the main thread
-        # for several ticks. Keep its claims alive while those calls run.
+        # _run starts this thread around every pass, including --once. It renews
+        # owned claims at most every lease_seconds / 3 while checks (including
+        # two timeout periods and their backoff), provider calls or Git run.
         while not stop.wait(interval):
             try:
                 self.service.renew_dispatcher_claims(self.principal, self.project_id, self.owner)
