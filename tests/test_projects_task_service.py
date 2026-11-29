@@ -775,6 +775,42 @@ def test_mark_landed_unblocks_failed_dependency(queue):
         assert entries[2]["status"] == "failed" and entries[2]["error"] == "own checks failed"
 
 
+def test_mark_landed_unblocks_cancelled_dependency(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b", dependency_ids=["a"])])
+    placement(service, "b")
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0]["status"] = "cancelled"
+        board["tasks"][1].update(
+            status="failed", error="dependency a failed", failed_dependency_id="a",
+        )
+        store.write(_board_key(PROJECT), board)
+    service.landing_check = lambda *_: True
+
+    result = service.mark_landed(
+        OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "Merged after cancellation",
+    )
+
+    assert result["landing"]["previous_status"] == "cancelled"
+    assert result["reopened_task_ids"] == ["b"]
+    assert ready(service)[0]["task_id"] == f"{PROJECT}/b"
+
+
+@pytest.mark.parametrize("status", ["done", "retired"])
+def test_mark_landed_refuses_closed_task(queue, status):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0]["status"] = status
+        store.write(_board_key(PROJECT), board)
+    service.landing_check = lambda *_: pytest.fail("closed tasks must not be checked")
+
+    with pytest.raises(TaskServiceError, match="failed, todo or cancelled"):
+        service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
+
+
 def test_mark_landed_refuses_unmerged_and_claimed(queue):
     projects, service = queue
     admit(projects, [task("a", repo="org/repo"), task("b")])
