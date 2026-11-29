@@ -53,6 +53,25 @@ def test_nonempty_unknown_report_is_parser_drift_and_redacted(monkeypatch: pytes
     assert "[redacted]" in reading.error
 
 
+@pytest.mark.parametrize("detail", [
+    "Authorization: Bearer sk-abc123",
+    'unrecognised report {"api_key": "sk-xyz"}',
+    "Authorization: Basic dXNlcjpwYXNz",
+])
+@pytest.mark.parametrize("as_exception", [False, True])
+def test_credentials_are_redacted_from_reports_and_exceptions(
+    monkeypatch: pytest.MonkeyPatch, detail: str, as_exception: bool,
+) -> None:
+    reading = _read(monkeypatch, error=RuntimeError(detail)) if as_exception else _read(
+        monkeypatch, result=SimpleNamespace(session=None, weekly={}, raw_text=detail),
+    )
+    assert reading.error is not None
+    assert "[redacted]" in reading.error
+    assert "sk-abc123" not in reading.error
+    assert "sk-xyz" not in reading.error
+    assert "dXNlcjpwYXNz" not in reading.error
+
+
 def test_empty_report_keeps_generic_parse_error(monkeypatch: pytest.MonkeyPatch) -> None:
     reading = _read(monkeypatch, result=SimpleNamespace(session=None, weekly={}, raw_text=""))
     assert reading.error == "no session or weekly percentage could be parsed out of the usage report"

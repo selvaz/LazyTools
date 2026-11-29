@@ -57,13 +57,15 @@ CLAUDE_SESSION_MINUTES = 5 * 60
 
 CLAUDE_LOGIN_FIX = "run claude then /login in a terminal"
 _CLAUDE_AUTH_RE = re.compile(r"authenticate|oauth|login|expired", re.IGNORECASE)
+_CLAUDE_AUTH_SCHEME_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
 _CLAUDE_SECRET_RE = re.compile(
-    r"(?i)\b(token|api[_-]?key|secret|password|authorization)(\s*[:=]\s*)(\S+)"
+    r'''(?i)(["']?\b(?:token|api[_-]?key|secret|password|authorization)["']?\s*[:=]\s*["']?)([^"'\s,}]+)'''
 )
 
 
 def _redact_report(text: str) -> str:
-    return _CLAUDE_SECRET_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}[redacted]", text)
+    text = _CLAUDE_AUTH_SCHEME_RE.sub("[redacted]", text)
+    return _CLAUDE_SECRET_RE.sub(lambda match: f"{match.group(1)}[redacted]", text)
 
 
 def _zero_usage_report(text: str) -> bool:
@@ -86,7 +88,7 @@ async def _read_claude(now: datetime) -> TelemetryReading:
         snapshot = await fetch_claude_usage()
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}"
-        error = _claude_auth_error(detail) if _CLAUDE_AUTH_RE.search(detail) else detail
+        error = _claude_auth_error(detail) if _CLAUDE_AUTH_RE.search(detail) else _redact_report(detail)
         return TelemetryReading(engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, error=error)
 
     windows: list[WindowReading] = []
