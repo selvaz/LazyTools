@@ -8,11 +8,44 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-29
+
 ### Added
 - Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
+- Bundled the orchestrator agent skill and its reference guides (#477).
+- Added an MCP `dispatch_doctor` tool for running project dispatch checks (#483).
+- Added a `projects_get_task` tool for reading a task's stored fields (#484).
+- Added `dispatch-status` and `dispatch-stop` CLI commands (#491).
+- Added MCP tools to resynchronize bridge jobs and cloud state (#497).
+- Added `pr-update` to merge the default branch into a pull request branch before landing (#505).
+
+### Changed
+- Kept pull request documentation builds from cancelling one another or the main deployment (#478).
+- Verified compatibility with LazyBridge 1.11.1 without raising the minimum dependency (#481).
+- Updated the orchestrator skill with operational lessons from 28 November (#495).
 
 ### Fixed
 - `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
+- Recognized Windows shell wrappers whose paths contain doubled separators (#479).
+- Made MCP `dispatch_start` use the same working directory and launch path as the CLI dispatcher (#475).
+- Made `doctor` report autonomy preset classes that lack a live owner card (#480).
+- Made `doctor` resolve relative check paths from the repository root (#482).
+- Prevented dispatcher workspace preparation from failing when a reusable clone already exists (#485).
+- Kept Codex CLI error logs out of cloud job workspaces and sanitized legacy logs (#496).
+- Prevented local paths mentioned in briefs from causing false cloud-preflight findings (#500).
+- Improved Codex executable resolution and diagnostics for prerelease CLI installations (#502).
+- Made dispatcher auto-launch diagnose missing local engine configuration before starting work (#493).
+- Recognized the PowerShell command wrappers emitted by Codex on Windows (#499).
+- Retried transient cloud-provider polling failures instead of failing jobs (#486).
+- Recovered dispatcher tasks after native Codex sessions exit unexpectedly (#494).
+- Allowed title-only project tasks to use the dispatcher's checkout defaults (#488).
+- Made dispatcher tests cover repositories whose global ignore rules hide error logs (#498).
+- Preserved cloud retry deadlines across repeated transient failures (#504).
+- Resolved linked-worktree Git directories correctly for bridge jobs (#501).
+- Preserved dependency-blocked task state when editing project plans (#503).
+- Allowed cancelled, unclaimed tasks to be recorded as landed (#506).
+- Removed stale detached-launch queue entries and recovered dead launchers safely (#507).
+- Reused cloud jobs before checking capacity and tolerated extended rate limiting during polling (#489).
 
 ## [0.16.0] - 2026-11-28
 
