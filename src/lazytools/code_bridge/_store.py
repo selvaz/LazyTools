@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import _lockfile
+
 JOB_PREFIX = "code-bridge:job:"
 META_PREFIX = "code-bridge:meta:"
 WATCH_PREFIX = "code-bridge:watch:"
@@ -100,11 +102,15 @@ def read_meta(store: Any, job_id: str) -> dict[str, Any] | None:
 def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int) -> None:
     """Hand off the queued launch unless the worker already updated it."""
     key = f"{META_PREFIX}{job_id}"
+    try:
+        started_at = _lockfile.process_start_time(pid)
+    except ProcessLookupError:
+        started_at = None
     for _ in range(20):
         meta = read_meta(store, job_id)
         if meta is None or meta.get("pid") != owner_pid or meta.get("completed_at") is not None:
             return
-        if store.compare_and_swap(key, meta, {**meta, "pid": pid}):
+        if store.compare_and_swap(key, meta, {**meta, "pid": pid, "started_at": started_at}):
             return
     raise RuntimeError(f"could not publish detached PID for job {job_id}: concurrent updates did not settle")
 

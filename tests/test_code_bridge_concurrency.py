@@ -166,6 +166,19 @@ def test_reused_queued_waiter_pid_is_marked_failed_on_jobs(env, monkeypatch):
     assert _store.read_meta(store, "reused-waiter")["started_at"] == "original-process"
 
 
+def test_detached_handoff_records_worker_identity(env, monkeypatch):
+    _, (_, repo_b), db = env
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: f"start-{pid}")
+    _jobs.record_queued(db, "handoff", "review", "codex", repo_b, pid=1234)
+    store = _store.build_store(db)
+
+    _store.publish_detached_pid(store, "handoff", 5678, owner_pid=1234)
+
+    [job] = _jobs.list_jobs(store, all_jobs=True)
+    assert job["status"] == "queued"
+    assert (job["pid"], job["started_at"]) == (5678, "start-5678")
+
+
 def test_dead_waiter_check_does_not_overwrite_concurrent_completion(env, monkeypatch):
     _, (_, repo_b), db = env
     _jobs.record_queued(db, "finishing-waiter", "finish", "codex", repo_b, pid=987654)
