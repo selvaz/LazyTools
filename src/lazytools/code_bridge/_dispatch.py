@@ -1027,7 +1027,11 @@ class Dispatcher:
                 try:
                     family = cast(Engine, receipt.get("engine_family") or "codex")
                     author = _routing.bridge_engine(family)
-                    base = str(job["base_commit"])
+                    # A dispatcher retry may have re-landed the submitted diff on a
+                    # newer target tip.  Review from that applied tip rather than
+                    # the submit-time base, which would include unrelated upstream
+                    # commits in the review range.
+                    base = str(job.get("applied_base") or job["base_commit"])
                     head = str(job["pushed_sha"])
                     review = self.launcher.independent_review(  # type: ignore[attr-defined]
                         review_cwd, job_ref, author, base, head, str(job["pr_url"]),

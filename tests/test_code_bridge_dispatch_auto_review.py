@@ -296,7 +296,13 @@ def test_independent_review_runs_opposite_engine_and_posts_result_file(
     monkeypatch.setattr(_cloud, "repo_slug", lambda _cwd: "o/r")
     monkeypatch.setattr(_gh, "pr_comment", lambda repo, number, body: comments.append((repo, number, body)))
     launcher = BridgeLauncher(None, TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",)), "p")
-    monkeypatch.setattr(launcher, "_git", lambda *_args: "abc Fix bug")
+    git_calls: list[tuple[Any, ...]] = []
+
+    def git(*args: str) -> str:
+        git_calls.append(args)
+        return "abc Fix bug"
+
+    monkeypatch.setattr(launcher, "_git", git)
 
     review = launcher.independent_review(
         tmp_path,
@@ -311,7 +317,8 @@ def test_independent_review_runs_opposite_engine_and_posts_result_file(
     assert command[command.index("--engine") + 1] == "claude"
     assert command[command.index("--review-of") + 1] == "writer-job"
     assert command[command.index("--profile") + 1] == "review"
-    assert "git diff base..head" in command[command.index("--task") + 1]
+    assert "git diff base...head" in command[command.index("--task") + 1]
+    assert git_calls == [(tmp_path, "log", "--format=%H %s", "base...head", "--right-only")]
     assert review == {"status": "reviewed", "reviewer": "claude", "verdict": "blocking", "body": "A blocking problem."}
     assert comments[0][:2] == ("o/r", 42)
     assert "author: codex" in comments[0][2]
@@ -409,6 +416,26 @@ def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Pat
     assert continuation["original_author"] == continuation["engine"] == "codex"
     assert prepared == [tmp_path]
     assert removed == []
+
+
+def test_relanded_cloud_job_reviews_only_change_from_moved_base(tmp_path: Path) -> None:
+    run, service, task, _events, _prepared, _removed = cloud_review_dispatch(
+        tmp_path,
+        {"status": "reviewed", "verdict": "blocking", "body": "fix this"},
+    )
+    moved_base = "n" * 40
+    run.launcher.jobs["job-A"]["applied_base"] = moved_base
+    review_ranges: list[tuple[str, str]] = []
+
+    def review(_cwd: Path, _job: str, _author: str, base: str, head: str, _url: str) -> dict[str, str]:
+        review_ranges.append((base, head))
+        return {"status": "reviewed", "verdict": "blocking", "body": "fix this"}
+
+    run.launcher.independent_review = review
+
+    assert run._settle_cloud(task) is True
+    assert review_ranges == [(moved_base, "h" * 40)]
+    assert service.rows["A"]["attempt_continuation"]["preserved_base"] == moved_base
 
 
 def test_first_cloud_review_exhausted_blocks_and_removes_checkout(tmp_path: Path) -> None:

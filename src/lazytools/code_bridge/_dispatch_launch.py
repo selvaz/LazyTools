@@ -470,14 +470,14 @@ class BridgeLauncher:
 
     def independent_review(self, cwd: Path, writer_job: str, author: str, base: str, head: str,
                            pr_url: str) -> dict[str, str]:
-        """Run the opposite engine over exactly ``base..head`` and comment on the PR."""
+        """Run the opposite engine over the PR change at ``base...head`` and comment on it."""
         reviewer = _review_choice.opposite_engine(author)
         if reviewer not in _installed.installed_engines():
             return {"status": "unavailable", "reviewer": reviewer,
                     "detail": f"opposite engine unavailable: {reviewer}"}
-        commits = self._git(cwd, "log", "--format=%H %s", f"{base}..{head}")
+        commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
         prompt = (f"Read-only independent review of the full PR change from base {base} to head {head}. "
-                  f"Review `git diff {base}..{head}`.\nCommits in this range:\n{commits}\n\n"
+                  f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
                   "`verdict: blocking`.")
         command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
