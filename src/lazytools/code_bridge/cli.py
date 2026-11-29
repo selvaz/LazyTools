@@ -394,7 +394,18 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             registry_db=registry_db,
         ),
     )
-    pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    launcher_pid = os.getpid()
+    if args.wait_for_slot:
+        _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid)
+    try:
+        pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    except BaseException as exc:
+        if args.wait_for_slot:
+            reason = f"could not spawn detached worker: {type(exc).__name__}: {exc}"
+            _jobs.record_detached_refusal(_db_path(args), job_id, task, reason)
+        raise
+    if args.wait_for_slot:
+        _store.publish_detached_pid(store, job_id, pid, owner_pid=launcher_pid)
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
