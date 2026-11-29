@@ -23,6 +23,7 @@ from lazytools.projects.records import get_project, touch_project_progress
 from lazytools.projects.task_fields import (
     Placement,
     plan_fields,
+    release_recovered_dependents,
     requested_placement,
     settle_failed_dependencies,
     task_id,
@@ -491,9 +492,10 @@ class ProjectTaskService:
                        "reason": reason.strip(), "revision": revision, "at": now,
                        "dispatch_count": len(task.data.get("dispatches", []))}
             task.data.update(status="done", completed_at=now, result=pr_url, error="", landing_evidence=landing)
+            reopened = release_recovered_dependents(task.board["tasks"])
             touch_project_progress(store, project)
             task.save(store, now)
-            return {"task_id": identifier, "landing": landing}
+            return {"task_id": identifier, "landing": landing, "reopened_task_ids": reopened}
 
     def edit_task(
         self, principal: TaskPrincipal, project: str, task_id: str, expected_revision: str,
