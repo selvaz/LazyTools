@@ -59,7 +59,8 @@ _SHELL_BINARIES = {"powershell", "pwsh", "cmd", "sh", "bash", "dash", "zsh", "ks
 _POWERSHELL_EXIT_GUARD = re.compile(
     r"[ \t]*if[ \t]*\([ \t]*\$LASTEXITCODE[ \t]+-ne[ \t]+0[ \t]*\)[ \t]*"
     r"\{[ \t]*exit[ \t]+\$LASTEXITCODE[ \t]*\}[ \t]*",
-    re.IGNORECASE,
+    # ASCII-only case folding: Unicode lookalikes (U+017F, U+0131) must not match.
+    re.IGNORECASE | re.ASCII,
 )
 _POWERSHELL_VERTICAL_SPACE = re.compile(r''''[^']*'|"[^"]*"|([\x0b\x0c\x1c-\x1e\x85\u2028\u2029])''')
 _SHELL_META = re.compile(r'[;&|<>()`$%!^*?\[\]{}"\x00-\x1f\x7f]')

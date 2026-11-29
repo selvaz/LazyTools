@@ -927,3 +927,13 @@ def test_relaunch_ignores_old_or_different_jobs(tmp_path):
     _store.write_meta(store, "old", {"job_id": "old", "cwd": "/repo", "completed_at": now - 86401})
     assert _store.record_relaunch(store, "new", "same brief", "/repo", now=now) is None
     assert not _store.read_meta(store, "old").get("manual_interventions")
+
+
+@pytest.mark.parametrize("guard", [
+    "if ($LA\u017fTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "if ($LASTEXITCODE -ne 0) { ex\u0131t $LASTEXITCODE }",
+])
+def test_powershell_exit_check_rejects_unicode_case_folding_lookalikes(tmp_path, guard):
+    # PowerShell reads these as different tokens, so the line is not the guard and must not be dropped.
+    command = f"powershell.exe -Command 'git add -- src/a.py\n{guard}\ngit commit -m \"m\"'"
+    assert _coder_actions.compound_requests(request(tmp_path, command, provider="codex"), tmp_path) is None
