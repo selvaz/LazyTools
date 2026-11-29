@@ -82,3 +82,10 @@ def test_opposite_engine_unavailable_stops_before_pr(monkeypatch, tmp_path, harn
     result = _quick.execute(args(tmp_path))
     assert result.pr_url is None
     assert result.error == "opposite engine unavailable: claude is required to review codex"
+
+
+def test_provider_lists_quick():
+    from lazytools.code_bridge._mcp import CodeBridgeTools
+
+    tools = CodeBridgeTools().as_tools()
+    assert any(tool.name == "bridge_quick" and tool.policy_grant == "edit" for tool in tools)
