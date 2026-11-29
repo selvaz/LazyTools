@@ -170,8 +170,9 @@ def test_landed_cloud_job_with_a_red_check_fails(service: ProjectTaskService, la
     assert "check failed" in data["error"] and "assertion failed" in data["error"]
 
 
+@pytest.mark.parametrize("recorded_attempt", [1, None], ids=["recorded-attempt", "legacy-record"])
 def test_retry_submits_a_new_cloud_job_after_a_finished_job_fails_checks(
-    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path,
+    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path, recorded_attempt: int | None,
 ) -> None:
     admit(service, check("bad.py"))
     launcher, events = FakeCloudLauncher(*landed), []
@@ -180,11 +181,14 @@ def test_retry_submits_a_new_cloud_job_after_a_finished_job_fails_checks(
     task_id = f"{PROJECT}/A"
     first = launched(service, launcher, events)
     launcher.land(first)
+    job = {
+        **launcher.jobs[first], "engine": "codex", "task_id": task_id,
+        "cloud_handle": "first-provider-task", "created_at": time.time(),
+    }
+    if recorded_attempt is not None:
+        job["task_attempt"] = recorded_attempt
     with _store.build_store(db) as store:
-        _cloud._write(store, _store.build_job_registry(store), first, {
-            **launcher.jobs[first], "engine": "codex", "task_id": task_id, "task_attempt": 1,
-            "cloud_handle": "first-provider-task", "created_at": time.time(),
-        }, status="done")
+        _cloud._write(store, _store.build_job_registry(store), first, job, status="done")
     dispatcher(service, launcher, events).pass_once()
     failed = board_task(service)
     assert failed["status"] == "failed" and "check failed" in failed["error"]
@@ -192,7 +196,10 @@ def test_retry_submits_a_new_cloud_job_after_a_finished_job_fails_checks(
     service.prepare_attempt(PRINCIPAL, task_id, failed["revision"], "Retry failed checks")
     dispatcher(service, launcher, events).pass_once()
 
-    attempt = board_task(service)["dispatches"][-1]
+    original, attempt = board_task(service)["dispatches"]
+    assert original["receipt"]["attempt"] == 1
+    assert original["job_ref"] == first
+    assert original["state"] == "completed" and original["failure_class"] == "check"
     assert attempt["receipt"]["attempt"] == 2
     assert len(launcher.launches) == 2, events
     assert attempt["state"] == "submitted" and attempt["job_ref"] == launcher.launches[1][2] != first
