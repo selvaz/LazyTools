@@ -488,7 +488,10 @@ class BridgeLauncher:
             command.extend(("--db", self.db))
         if self.registry_db:
             command.extend(("--registry-db", self.registry_db))
-        result = subprocess.run(command, text=True, capture_output=True, check=False)
+        try:
+            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+        except subprocess.TimeoutExpired:
+            return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
         records: list[dict[str, Any]] = []
         for line in result.stdout.splitlines():
             try:
@@ -500,10 +503,10 @@ class BridgeLauncher:
         terminal: dict[str, Any] = next((row for row in reversed(records) if row.get("event") == "result"), {})
         if result.returncode or terminal.get("status") != "done":
             detail = str(terminal.get("error") or result.stderr or result.stdout).strip()
-            folded = detail.casefold()
-            unavailable = any(word in folded for word in (
-                "quota", "rate limit", "usage limit", "auth", "unauthorized", "expired", "login",
-            ))
+            code = str(terminal.get("error_code") or terminal.get("failure_class") or "").casefold()
+            unavailable = code in {
+                "auth", "authentication", "unauthorized", "quota", "rate_limit", "usage_limit", "budget",
+            }
             if unavailable:
                 return {"status": "unavailable", "reviewer": reviewer, "detail": detail[:500]}
             raise RuntimeError(detail or "independent review failed")
@@ -520,6 +523,13 @@ class BridgeLauncher:
             raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
         _gh.pr_comment(repo, number, comment)
         return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body}
+
+    def review_base(self, cwd: Path, head: str) -> str:
+        """Fetch the PR target tip and return its merge base with the reviewed head."""
+        repo = _cloud.repo_slug(cwd)
+        target = _gh.default_branch(repo)
+        self._git(cwd, "fetch", "--quiet", "origin", f"refs/heads/{target}")
+        return self._git(cwd, "merge-base", f"origin/{target}", head)
 
     # Cloud placement: the existing `run --where cloud` path submits, lands and opens the PR.
 

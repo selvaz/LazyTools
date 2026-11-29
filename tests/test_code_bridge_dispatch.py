@@ -139,6 +139,9 @@ class FakeLauncher:
         self.jobs[f"job-{name}"].update(status=status, artifact_ref="a" * 40,
                                           error="boom" if status != "done" else None)
 
+    def review_base(self, _cwd: Path, _head: str) -> str:
+        return "b" * 40
+
 
 def runner(service: FakeService, launcher: FakeLauncher, events: list[str],
            knowledge_store: Store | None = None) -> Dispatcher:

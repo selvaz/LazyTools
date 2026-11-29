@@ -206,12 +206,20 @@ def _placement_detail(decision: RoutingDecision) -> str:
     return " | ".join(parts)
 
 
-def _review_author(original_author: str | None, attempt_engine: str) -> str | None:
-    """Return the sole PR author, or None when a repair mixed engine families."""
-    actual = _routing.bridge_engine(_routing.provider(attempt_engine))
-    if original_author and _routing.provider(original_author) != _routing.provider(actual):
-        return None
-    return original_author or actual
+def _review_author(task: Task) -> str | None:
+    """Return the sole engine family in the task's complete attempt history."""
+    authors = {
+        _routing.bridge_engine(_routing.provider(str(receipt["engine_family"])))
+        for dispatch in task.data.get("dispatches", ())
+        if isinstance(dispatch, dict)
+        and isinstance((receipt := dispatch.get("receipt")), dict)
+        and receipt.get("engine_family")
+    }
+    # Some test/service readers supply the current dispatch separately from data.
+    current = (task.dispatch or {}).get("receipt", {})
+    if current.get("engine_family"):
+        authors.add(_routing.bridge_engine(_routing.provider(str(current["engine_family"]))))
+    return next(iter(authors)) if len(authors) == 1 else None
 
 
 LocalRouter = Callable[[str, dict[Engine, str], tuple[Engine, ...], Fallback, Engine | None], RoutingDecision]
@@ -634,7 +642,7 @@ class Dispatcher:
         continuation = task.data.get("attempt_continuation") or {}
         if engine := continuation.get("engine"):
             family = _routing.provider(engine)
-            if (continuation.get("repair_checkout") or continuation.get("original_author")
+            if ((continuation.get("repair_checkout") and self.auto_review and continuation.get("cloud_pr_url"))
                     or (_dispatch_launch._resumes(continuation, family)
                         and _dispatch_launch.resumable(
                             continuation, getattr(self.launcher, "launch_mode", None)))):
@@ -658,7 +666,7 @@ class Dispatcher:
         continuation = data.get("attempt_continuation") or {}
         tier = continuation.get("escalation_tier") or data.get("tier") or "thinking"
         required_engine = self._required_engine(task)
-        review_repair = bool(continuation.get("original_author") or continuation.get("repair_checkout"))
+        review_repair = bool(self.auto_review and continuation.get("cloud_pr_url"))
         rerouted_pinned_engine: Engine | None = None
         where, environment = "local", None
         if requested in ("local", "auto") and self.router is not None:
@@ -1042,17 +1050,12 @@ class Dispatcher:
                             job_id=job_ref)
             else:
                 try:
-                    family = cast(Engine, receipt.get("engine_family") or "codex")
-                    author = _routing.bridge_engine(family)
-                    # A dispatcher retry may have re-landed the submitted diff on a
-                    # newer target tip.  Review from that applied tip rather than
-                    # the submit-time base, which would include unrelated upstream
-                    # commits in the review range.
-                    base = str(job.get("applied_base") or job["base_commit"])
                     head = str(job["pushed_sha"])
-                    review = self.launcher.independent_review(  # type: ignore[attr-defined]
-                        review_cwd, job_ref, author, base, head, str(job["pr_url"]),
-                    )
+                    author = _review_author(task)
+                    base = self.launcher.review_base(review_cwd, head)  # type: ignore[attr-defined]
+                    review = ({"status": "unavailable", "detail": "mixed authorship"} if author is None else
+                              self.launcher.independent_review(  # type: ignore[attr-defined]
+                                  review_cwd, job_ref, author, base, head, str(job["pr_url"])))
                     if review["status"] == "unavailable":
                         self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
                     elif review.get("verdict") == "no-blocking":
@@ -1068,8 +1071,7 @@ class Dispatcher:
                             followup = repair.model_copy(update={
                                 "repair_checkout": str(review_cwd), "cloud_branch": job["landed_branch"],
                                 "cloud_pr_url": job["pr_url"], "engine": author, "fresh": True,
-                                "original_author": author,
-                                "preserved_base": base, "preserved_commit": head,
+                                "preserved_commit": head,
                                 "wait_for_budget": False, "not_before": None,
                             })
                             failure, cls = detail, "check"
@@ -1356,10 +1358,9 @@ class Dispatcher:
         if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
                 and previous.cloud_pr_url):
             try:
-                attempt_engine = str(receipt.get("engine_family") or "codex")
-                author = _review_author(previous.original_author, attempt_engine)
-                base = previous.preserved_base or str(receipt.get("base_commit") or "")
                 head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                author = _review_author(task)
+                base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
                 if author is None:
                     review = {"status": "unavailable", "detail": "mixed authorship"}
                 else:
@@ -1476,13 +1477,11 @@ class Dispatcher:
             dispatch = task.dispatch or {}
             review: dict[str, str] | None = None
             if pr_url and self.auto_review:
-                receipt = dispatch.get("receipt", {})
-                family = str(receipt.get("engine_family") or "codex")
                 previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
-                author = _review_author(previous.original_author, family)
+                author = _review_author(task)
                 try:
-                    base = self.launcher._git(cwd, "rev-parse", "dispatch-base")  # type: ignore[attr-defined]
                     head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                    base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
                     if author is None:
                         review = {"status": "unavailable", "detail": "mixed authorship"}
                     else:
@@ -1502,15 +1501,21 @@ class Dispatcher:
                     limit = task.data.get("max_check_retries", DEFAULT_MAX_CHECK_RETRIES)
                     if len(failures) <= limit:
                         continuation = previous.model_copy(update={
-                            "preserved_branch": branch, "preserved_commit": head, "preserved_base": base,
+                            "preserved_branch": branch, "preserved_commit": head,
                             "engine": author, "native_id": None, "fresh": True,
-                            "original_author": previous.original_author or author,
                             "check_failures": failures, "cloud_pr_url": pr_url,
                         })
-                        self.service.reopen_after_dispatch_review(
-                            self.principal, task.task_id, dispatch["receipt"]["attempt"], self.owner,
-                            continuation, detail,
-                        )
+                        try:
+                            self.service.reopen_after_dispatch_review(
+                                self.principal, task.task_id, dispatch["receipt"]["attempt"], self.owner,
+                                continuation, detail,
+                            )
+                        except TaskServiceError as exc:
+                            if exc.code != "stale":
+                                raise
+                            self._event("review-unavailable", task.task_id,
+                                        "stale landing could not be reopened", job_id=job_ref)
+                            continue
                         self._event("retry", task.task_id, "independent review requested repair [check]",
                                     job_id=job_ref)
                         continue

@@ -50,6 +50,9 @@ class ReviewLauncher:
         self.calls.append((_author, base, head, pr_url))
         return self.results.pop(0)
 
+    def review_base(self, _cwd: Path, _head: str) -> str:
+        return "b" * 40
+
 
 def landed_task(owner: DispatcherOwner, *, failures: tuple[str, ...] = ()) -> Task:
     continuation = {"check_failures": failures} if failures else None
@@ -61,6 +64,7 @@ def landed_task(owner: DispatcherOwner, *, failures: tuple[str, ...] = ()) -> Ta
         "receipt": {"attempt": 1, "engine_family": "codex", "dispatcher_owner": owner},
         "pending_landing": {"cwd": "/tmp/work", "branch": "dispatch/task", "checks": []},
     }
+    data["dispatches"] = [dispatch]
     return Task("p/A", "1", "done", data, dispatch)
 
 
@@ -234,11 +238,11 @@ def test_cloud_repair_head_is_reviewed_after_push(tmp_path: Path, monkeypatch: A
     assert review_calls[0][2] == "codex"
 
 
-def test_review_repair_is_pinned_to_original_author() -> None:
+def test_review_repair_is_pinned_to_sole_author() -> None:
     task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
     task.data["attempt_continuation"] = {
         "engine": "codex",
-        "original_author": "codex",
+        "cloud_pr_url": "https://github.com/o/r/pull/7",
         "fresh": True,
         "repair_checkout": "/tmp/work",
     }
@@ -250,7 +254,8 @@ def test_review_repair_is_pinned_to_original_author() -> None:
 def test_review_repair_pin_waits_instead_of_rerouting() -> None:
     task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
     task.data["attempt_continuation"] = {
-        "engine": "codex", "original_author": "codex", "repair_checkout": "/tmp/work", "fresh": True,
+        "engine": "codex", "cloud_pr_url": "https://github.com/o/r/pull/7",
+        "repair_checkout": "/tmp/work", "fresh": True,
     }
     events: list[str] = []
     run = dispatcher(ReviewService(), ReviewLauncher([]), task, events)
@@ -267,8 +272,8 @@ def test_mixed_authorship_does_not_post_independent_review(monkeypatch: Any) -> 
     service, events = ReviewService(), []
     launcher = ReviewLauncher([])
     task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
-    task.dispatch["receipt"]["engine_family"] = "claude_code"  # type: ignore[index]
-    task.data["attempt_continuation"] = {"original_author": "codex", "check_failures": ["blocking"]}
+    task.data["dispatches"].insert(0, {"receipt": {"engine_family": "claude_code"}})
+    task.data["attempt_continuation"] = {"check_failures": ["blocking"]}
 
     dispatcher(service, launcher, task, events)._land_settled()
 
@@ -370,6 +375,21 @@ def test_independent_review_reports_unavailable_reviewer(monkeypatch: Any, tmp_p
     ) == {"status": "unavailable", "reviewer": "claude", "detail": "opposite engine unavailable: claude"}
 
 
+def test_independent_review_timeout_is_unavailable(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setattr(_installed, "installed_engines", lambda: {"codex", "claude"})
+    monkeypatch.setattr(
+        _dispatch_launch.subprocess,
+        "run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired("review", 2700)),
+    )
+    launcher = BridgeLauncher(None, TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",)), "p")
+    monkeypatch.setattr(launcher, "_git", lambda *_args: "")
+
+    assert launcher.independent_review(
+        tmp_path, "writer-job", "codex", "base", "head", "https://github.com/o/r/pull/42"
+    )["detail"] == "review timed out"
+
+
 def cloud_review_dispatch(
     tmp_path: Path,
     review: dict[str, str],
@@ -443,8 +463,9 @@ def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Pat
     assert service.rows["A"]["status"] == "todo"
     continuation = service.rows["A"]["attempt_continuation"]
     assert continuation["repair_checkout"] == str(tmp_path)
-    assert continuation["preserved_base"] == "b" * 40
-    assert continuation["original_author"] == continuation["engine"] == "codex"
+    assert continuation["preserved_base"] is None
+    assert continuation["original_author"] is None
+    assert continuation["engine"] == "codex"
     assert prepared == [tmp_path]
     assert removed == []
 
@@ -455,7 +476,7 @@ def test_relanded_cloud_job_reviews_only_change_from_moved_base(tmp_path: Path) 
         {"status": "reviewed", "verdict": "blocking", "body": "fix this"},
     )
     moved_base = "n" * 40
-    run.launcher.jobs["job-A"]["applied_base"] = moved_base
+    run.launcher.review_base = lambda *_args: moved_base
     review_ranges: list[tuple[str, str]] = []
 
     def review(_cwd: Path, _job: str, _author: str, base: str, head: str, _url: str) -> dict[str, str]:
@@ -466,7 +487,7 @@ def test_relanded_cloud_job_reviews_only_change_from_moved_base(tmp_path: Path) 
 
     assert run._settle_cloud(task) is True
     assert review_ranges == [(moved_base, "h" * 40)]
-    assert service.rows["A"]["attempt_continuation"]["preserved_base"] == moved_base
+    assert service.rows["A"]["attempt_continuation"]["preserved_base"] is None
 
 
 def test_first_cloud_review_exhausted_blocks_and_removes_checkout(tmp_path: Path) -> None:
