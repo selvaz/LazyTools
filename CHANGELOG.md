@@ -10,6 +10,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Added `lazytools-code-bridge quick` and the `bridge_quick` MCP tool for a checked, opposite-engine-reviewed speed path for small low-risk changes.
+- Updated the verified LazyTools ecosystem ref to `v0.17.1`.
+
+## [0.17.1] - 2026-11-29
+
+Requires LazyBridge >= 1.11.0.
+
+### Fixed
+- Kept the MCP server importable without the optional MCP SDK and its AnyIO dependency (#522); the 0.17.0 released-artifact composition job failed on it.
+- Dispatcher checkouts are created atomically, incomplete checkouts are replaced before launch, and settlement refuses to commit tracked-file deletions the job did not make (#517).
 
 ## [0.17.0] - 2026-11-29
 

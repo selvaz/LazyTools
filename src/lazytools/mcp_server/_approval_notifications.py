@@ -12,7 +12,6 @@ from collections.abc import Callable
 from typing import Any, cast
 from weakref import WeakSet
 
-import anyio
 from lazybridge import Tool
 
 logger = logging.getLogger("lazytools.mcp_server")
@@ -32,6 +31,8 @@ def register(server: Any, events_tool: Tool, *, sdk2: bool) -> None:
     watched: WeakSet[Any] = WeakSet()
 
     async def push(session: Any, is_open: Callable[[], bool] = lambda: True) -> None:
+        import anyio
+
         connection = getattr(session, "_connection", session)  # SDK 2 builds a new session object per message
         if connection in watched:  # a repeated ``initialized`` must not start a second loop
             return

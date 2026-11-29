@@ -26,7 +26,7 @@ from lazytools.code_bridge._dispatch import (
     _tasks,
     dispatch_missing_fields,
 )
-from lazytools.code_bridge._dispatch_launch import BridgeLauncher
+from lazytools.code_bridge._dispatch_launch import BridgeLauncher, local_job_id
 from lazytools.code_bridge.cli import build_parser
 from lazytools.connectors.projects import ProjectsTools
 from lazytools.projects.admission import TelemetryReading, WindowReading
@@ -658,9 +658,10 @@ def test_launch_pins_the_claimed_engine_model_and_effort(tmp_path: Path, monkeyp
     claim = {"task_id": "p/A", "claim_token": "t", "effective_placement": "local", "engine_family": "claude_code",
              "model": "claude-opus-5-5", "effort": "high"}
     launcher.launch({"text": "do it", "tier": "writing"}, claim)
-    assert seen[0][seen[0].index("--engine") + 1] == "claude"
-    assert seen[0][seen[0].index("--model") + 1] == "claude-opus-5-5"
-    assert seen[0][seen[0].index("--effort") + 1] == "high"
+    command, = (command for command in seen if command[0] == sys.executable)
+    assert command[command.index("--engine") + 1] == "claude"
+    assert command[command.index("--model") + 1] == "claude-opus-5-5"
+    assert command[command.index("--effort") + 1] == "high"
 
 
 def test_dependency_artifacts_are_merged_into_descendant_worktree(tmp_path: Path) -> None:
@@ -856,7 +857,9 @@ def test_place_reports_waiting_when_no_engine_is_eligible() -> None:
     ]
 
 
-def test_last_dependency_conflict_is_left_for_the_agent(tmp_path: Path) -> None:
+def test_last_dependency_conflict_is_left_for_the_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lazytools.code_bridge._dispatch_workspace import _conclude_workspace
+
     repo = tmp_path / "repo"
     repo.mkdir()
     def git(*argv: str, cwd: Path = repo) -> str:
@@ -865,6 +868,7 @@ def test_last_dependency_conflict_is_left_for_the_agent(tmp_path: Path) -> None:
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     (repo / "calc.py").write_text("base\n")
+    (repo / "obsolete.txt").write_text("obsolete\n")
     git("add", ".")
     git("commit", "-qm", "base")
     git("checkout", "-qb", "b")
@@ -873,15 +877,34 @@ def test_last_dependency_conflict_is_left_for_the_agent(tmp_path: Path) -> None:
     b_commit = git("rev-parse", "HEAD")
     git("checkout", "-q", "main")
     (repo / "calc.py").write_text("from c\n")
+    git("rm", "obsolete.txt")
     git("commit", "-qam", "c")
     c_commit = git("rev-parse", "HEAD")
     principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
-    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=tmp_path / "trees")
-    checkout = launcher._checkout({"task_id": "p/D", "repo": "r", "dependencies": [
-        {"artifact_ref": b_commit}, {"artifact_ref": c_commit}]})
-    assert launcher.conflicts == {"p/D": c_commit}
-    assert "<<<<<<<" in (checkout / "calc.py").read_text()
-    assert git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=checkout) == c_commit
+    root = tmp_path / "trees"
+    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=root)
+    checkout = root / "p" / "D"
+    run = subprocess.run
+    job_id = local_job_id("t")
+
+    def start_job(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == sys.executable:
+            assert c_commit in command[command.index("--task") + 1]
+            assert "<<<<<<<" in (checkout / "calc.py").read_text()
+            assert git("rev-parse", "--verify", "MERGE_HEAD", cwd=checkout) == c_commit
+            (checkout / "calc.py").write_text("from b and c\n")
+            return subprocess.CompletedProcess(command, 0, job_id, "")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", start_job)
+    claim = {"task_id": "p/D", "claim_token": "t", "effective_placement": "local"}
+    task = {"repo": "r", "text": "Resolve the conflict", "dependencies": [
+        {"artifact_ref": b_commit}, {"artifact_ref": c_commit}]}
+    assert launcher.launch(task, claim) == job_id
+    error, commit = _conclude_workspace(checkout, "p/D", job_id=job_id)
+    assert error is None and commit
+    assert git("rev-parse", "HEAD^2", cwd=checkout) == c_commit
+    assert git("ls-files", cwd=checkout) == "calc.py"
 
 
 def test_recreated_clone_restores_preserved_conflict_resolution_without_replaying_merges(tmp_path: Path) -> None:
@@ -1167,6 +1190,112 @@ def _repo(path: Path) -> Any:
     git("add", ".")
     git("commit", "-qm", "base")
     return git
+
+
+def test_interrupted_clone_is_never_visible_at_the_final_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    _repo(repo)
+    root = tmp_path / "trees"
+    checkout = root / "p" / "A"
+    principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
+    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=root)
+    git = launcher._git
+
+    def interrupt(path: Path, *args: str) -> str:
+        if args[0] == "checkout":
+            assert (path / ".git").is_dir()
+            assert not checkout.exists()
+            raise RuntimeError("interrupted before checkout")
+        return git(path, *args)
+
+    task = {"task_id": "p/A", "repo": "r"}
+    with monkeypatch.context() as patch:
+        patch.setattr(launcher, "_git", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted before checkout"):
+            launcher._checkout(task)
+    assert not checkout.exists()
+    assert launcher._checkout(task) == checkout
+    assert (checkout / "f.txt").read_text() == "base\n"
+    assert list(checkout.parent.iterdir()) == [checkout]
+
+
+def test_launch_recreates_a_clone_interrupted_before_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge._dispatch_workspace import _conclude_workspace
+
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    (repo / "second.txt").write_text("second\n")
+    git("add", "second.txt")
+    git("commit", "-qm", "second file")
+    checkout = tmp_path / "trees" / "p" / "A"
+    checkout.parent.mkdir(parents=True)
+    git("clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+    assert git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=checkout).splitlines() == [
+        "f.txt", "second.txt",
+    ]
+
+    run = subprocess.run
+    job_id = local_job_id("t")
+
+    def start_job(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == sys.executable:
+            cwd = Path(command[command.index("--cwd") + 1])
+            assert cwd == checkout
+            assert git("branch", "--show-current", cwd=cwd) == "dispatch/p/A"
+            assert git("status", "--porcelain", cwd=cwd) == ""
+            assert [(cwd / path).read_text() for path in git("ls-files", cwd=cwd).splitlines()] == [
+                "base\n", "second\n",
+            ]
+            (cwd / "second.txt").unlink()
+            return subprocess.CompletedProcess(command, 0, job_id, "")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", start_job)
+    principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
+    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=checkout.parents[1])
+    claim = {"task_id": "p/A", "claim_token": "t", "effective_placement": "local"}
+    assert launcher.launch({"repo": "r", "text": "Remove second.txt"}, claim) == job_id
+    evidence, = (path for path in checkout.parent.iterdir() if path != checkout)
+    assert git("branch", "--show-current", cwd=evidence) == "main"
+    events: list[str] = []
+    dispatch = Dispatcher(FakeService(), principal, launcher, "p", emit=events.append)  # type: ignore[arg-type]
+    dispatch._record_base("p/A", claim)
+    assert any(event.startswith("checkout-replaced p/A moved ") and str(evidence) in event for event in events)
+    error, commit = _conclude_workspace(checkout, "p/A", job_id=job_id)
+    assert error is None and commit
+    assert git("diff", "--name-status", "dispatch-base", commit, cwd=checkout) == "D\tsecond.txt"
+
+
+@pytest.mark.parametrize("launch_state", [None, "job-A dirty", "older-job clean"])
+def test_settlement_refuses_preexisting_staged_deletions(tmp_path: Path, launch_state: str | None) -> None:
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    checkout = tmp_path / "checkout"
+    git("clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+    git("config", "user.name", "Test", cwd=checkout)
+    git("config", "user.email", "test@example.com", cwd=checkout)
+    git("tag", "dispatch-base", cwd=checkout)
+    if launch_state:
+        git("config", "dispatch.launch-state", launch_state, cwd=checkout)
+    head = git("rev-parse", "HEAD", cwd=checkout)
+    service = FakeService()
+    launcher = FakeLauncher(service)
+    events: list[str] = []
+    dispatch = runner(service, launcher, events)
+    dispatch.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(checkout)
+    dispatch.pass_once()
+
+    assert git("rev-parse", "HEAD", cwd=checkout) == head
+    assert git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=checkout) == "f.txt"
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[0].failure_class == "infra"
+    assert any(event.startswith("failed p/A ") and "deletion" in event and "[infra]" in event for event in events)
 
 
 def test_staged_litter_is_never_committed(tmp_path: Path) -> None:
