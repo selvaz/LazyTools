@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,13 +11,10 @@ from typing import Any
 from lazytools.code_bridge import _gh
 from lazytools.code_bridge._cloud import CloudError
 
-_GH_CREDENTIALS = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
-
 
 def _credential_args() -> tuple[str, ...]:
-    if shutil.which("gh") is None:
-        raise CloudError("GitHub CLI (gh) is required to authenticate the PR update clone and push")
-    return _GH_CREDENTIALS
+    gh = shlex.quote(_gh.gh_argv()[0])
+    return ("-c", "credential.helper=", "-c", f"credential.helper=!{gh} auth git-credential")
 
 
 def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -65,9 +62,9 @@ def update_pull_request(repo: str, pr: int) -> dict[str, object]:
     with tempfile.TemporaryDirectory(prefix="lazytools-pr-update-") as raw:
         root = Path(raw) / "repo"
         _git(*credentials, "clone", "--no-checkout", str(pull["head_url"]), str(root))
-        _git("fetch", "origin", f"refs/heads/{head}:refs/remotes/origin/{head}", cwd=root)
+        _git(*credentials, "fetch", "origin", f"refs/heads/{head}:refs/remotes/origin/{head}", cwd=root)
         _git("checkout", "-B", head, f"refs/remotes/origin/{head}", cwd=root)
-        _git("fetch", str(pull["base_url"]), f"refs/heads/{default}:refs/remotes/upstream/{default}", cwd=root)
+        _git(*credentials, "fetch", str(pull["base_url"]), f"refs/heads/{default}:refs/remotes/upstream/{default}", cwd=root)
         upstream = f"refs/remotes/upstream/{default}"
         if _git("merge-base", "--is-ancestor", upstream, "HEAD", cwd=root, check=False).returncode == 0:
             return result

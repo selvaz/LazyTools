@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -125,32 +126,43 @@ def test_fork_pull_pushes_only_to_fork_head(
     assert _tip(base, "feature") == base_feature_before
 
 
-def test_clone_and_push_use_gh_credential_helper(remote: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    _bare, work = remote
-    _git(work, "checkout", "main")
-    _write(work, "main update\n", "main update")
-    _git(work, "push", "origin", "main")
+def test_network_calls_use_gh_credential_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, ...]] = []
-    real_git = _pr_update._git
 
     def record(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        return real_git(*args, **kwargs)
+        return subprocess.CompletedProcess(args, 1 if args[0] == "merge-base" else 0, "", "")
 
-    monkeypatch.setattr(_pr_update, "_credential_args", lambda: _pr_update._GH_CREDENTIALS)
+    credentials = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+    monkeypatch.setattr(_pr_update, "_pull", lambda *_args: {
+        "default": "main", "base_url": "base", "head": "feature", "head_url": "head", "same_repo": False,
+    })
+    monkeypatch.setattr(_pr_update, "_credential_args", lambda: credentials)
     monkeypatch.setattr(_pr_update, "_git", record)
 
     assert _pr_update.update_pull_request("owner/repo", 7)["status"] == "updated"
-    authenticated = [args for args in calls if "clone" in args or "push" in args]
-    assert len(authenticated) == 2
-    assert all(args[:4] == _pr_update._GH_CREDENTIALS for args in authenticated)
+    network = [args for args in calls if any(command in args for command in ("clone", "fetch", "push"))]
+    assert [args[4] for args in network] == ["clone", "fetch", "fetch", "push"]
+    assert all(args[:4] == credentials for args in network)
+
+
+def test_credential_helper_uses_quoted_gh_bin(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = "C:\\Program Files\\GitHub CLI's\\gh.exe"
+    monkeypatch.setenv("GH_BIN", gh)
+
+    args = CREDENTIAL_ARGS()
+
+    assert args[:3] == ("-c", "credential.helper=", "-c")
+    assert args[3].startswith("credential.helper=!")
+    assert shlex.split(args[3].removeprefix("credential.helper=!")) == [gh, "auth", "git-credential"]
 
 
 def test_missing_gh_fails_closed(remote: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_pr_update, "_credential_args", CREDENTIAL_ARGS)
-    monkeypatch.setattr(_pr_update.shutil, "which", lambda _command: None)
+    monkeypatch.delenv("GH_BIN", raising=False)
+    monkeypatch.setattr(_gh.shutil, "which", lambda _command: None)
 
-    with pytest.raises(RuntimeError, match=r"GitHub CLI \(gh\) is required"):
+    with pytest.raises(RuntimeError, match=r"GitHub CLI \(gh\) not found"):
         _pr_update.update_pull_request("owner/repo", 7)
 
 
