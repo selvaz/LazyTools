@@ -39,7 +39,7 @@ from lazytools.code_bridge import (
     _task,
     _tempdir,
 )
-from lazytools.code_bridge._approvals import BridgeGate
+from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
 from lazytools.code_bridge._lockfile import JobLock
 from lazytools.code_bridge._policy import NATIVE_READ_RULES
 from lazytools.code_bridge._review_choice import choose_reviewer
@@ -779,6 +779,7 @@ def run_job(
         gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if legacy else (), cwd=str(resolved_cwd), temp_dir=temp_arg,
                           effective_policy=launch.policy, legacy_callbacks=legacy,
                           writer=writer)
+        engine_gate = RejectionReasonGate(gate)
 
         from lazybridge.engines.sessions import default_session_registry
 
@@ -814,7 +815,7 @@ def run_job(
         if engine_name == "codex":
             engine = _engines.build_codex_engine(
                 cwd=str(resolved_cwd),
-                gate=gate,
+                gate=engine_gate,
                 model=model,
                 effort=effort,
                 thread_id=native_id,
@@ -830,7 +831,7 @@ def run_job(
         else:
             engine = _engines.build_claude_engine(
                 cwd=str(resolved_cwd),
-                gate=gate,
+                gate=engine_gate,
                 model=model,
                 effort=effort,
                 session_id=native_id,

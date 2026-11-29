@@ -31,10 +31,11 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
+from inspect import isawaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lazybridge.engines.coding import ApprovalRequest
+from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
 from lazybridge.ext.approval import Rule, TieredGate
 
 if TYPE_CHECKING:
@@ -582,6 +583,35 @@ class ClassifiedRule(Rule):
 
 
 @dataclass
+class RejectionReasonGate:
+    """Add a registry ticket's rejection detail to an otherwise ordinary deny."""
+
+    gate: Any
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.gate, name)
+
+    async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
+        channel = self.gate.channel
+        channel.last_wait_outcome = None
+        decision = self.gate(request)
+        if isawaitable(decision):
+            decision = await decision
+        outcome = channel.last_wait_outcome
+        if decision.action != "deny" or outcome is None:
+            return decision
+        if outcome.status == "expired":
+            return replace(decision, message="Approval ticket expired without a decision; do not retry the same command")
+        if outcome.status == "rejected":
+            from lazytools.code_bridge._cloud import redact
+
+            actor = outcome.actor or "unknown approver"
+            reason = redact(outcome.reason or "ticket rejected without a reason")
+            return replace(decision, message=f"Rejected by {actor}: {reason}")
+        return decision
+
+
+@dataclass
 class BridgeGate(TieredGate):
     """``TieredGate`` that tries :class:`ClassifiedRule` entries first, on the whole command.
 
@@ -758,6 +788,7 @@ __all__ = [
     "CLASSIFIERS",
     "BridgeGate",
     "ClassifiedRule",
+    "RejectionReasonGate",
     "is_readonly_gh_query",
     "is_simple_git_add",
     "is_simple_git_commit",

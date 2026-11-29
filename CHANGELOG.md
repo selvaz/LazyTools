@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
+
 ## [0.17.2] - 2026-11-29
 
 Requires LazyBridge >= 1.11.0.
