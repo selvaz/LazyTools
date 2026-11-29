@@ -43,7 +43,8 @@ def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True) -> sub
 def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None = None,
          engine: str | None = None) -> dict[str, Any]:
     argv = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(clone),
-            "--where", where, "--root", str(clone), "--tier", tier, "--json", "--task", task]
+            "--where", where, "--root", str(clone), "--tier", tier, "--json", "--wait-for-slot",
+            "--task", task]
     if engine and not review_of:
         argv += ["--engine", engine]
     if review_of:
