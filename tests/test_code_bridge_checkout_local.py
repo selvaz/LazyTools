@@ -70,3 +70,19 @@ def test_checkout_local_rejects_link_escape_and_tracked_delete(checkout, tmp_pat
         link.symlink_to(outside, target_is_directory=True)
     assert workspace.classify(request(repo, "Remove-Item junction -Recurse", provider="codex")) != "checkout_local"
     assert workspace.classify(request(repo, "rm -- tracked.txt")) == "delete_files"
+
+
+@pytest.mark.parametrize("command", [
+    "Remove-Item TRACKED.TXT",
+    'Remove-Item "{repo}/SUB" -Recurse',
+    "rm -rf SUB",
+    "rm -rf TRACKED.TXT",
+])
+def test_case_variant_tracked_deletion(checkout, command):
+    repo, workspace = checkout
+    if not (repo / "TRACKED.TXT").is_file():
+        pytest.skip("requires a case-insensitive filesystem")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "tracked.txt").touch()
+    git(repo, "add", "sub/tracked.txt")
+    assert workspace.classify(request(repo, command.format(repo=repo.as_posix()), provider="codex")) == "delete_files"

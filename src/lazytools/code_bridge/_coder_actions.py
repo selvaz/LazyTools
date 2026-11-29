@@ -453,6 +453,13 @@ def _git_value(cwd: Path, *args: str) -> str:
     return "" if result.returncode else result.stdout.strip()
 
 
+def _git_index_paths(cwd: Path) -> list[str] | None:
+    result = subprocess.run(
+        ["git", "ls-files", "--cached", "-z"], cwd=cwd, capture_output=True, timeout=5, check=False,
+    )
+    return None if result.returncode else os.fsdecode(result.stdout).split("\0")[:-1]
+
+
 def _network(kind: str | None, argv: list[str]) -> Literal["on", "off"]:
     return "on" if kind in NETWORK_CLASSES or argv[0] == "gh" else "off"
 
@@ -822,12 +829,17 @@ class Workspace:
             return argv[1:2] in (["restore"], ["checkout"]) or (
                 argv[1:2] == ["rm"] and "--cached" in argv[2:]
             )
-        if binary not in {"rm", "remove-item"}:
+        if binary not in {"rm", "remove-item"} or self.git_metadata is None:
             return False
-        return all(not subprocess.run(
-            ["git", "ls-files", "--", str(path.relative_to(self.cwd))], cwd=self.cwd,
-            capture_output=True, timeout=5, check=False,
-        ).stdout for path in paths if path is not None)
+        try:
+            if _git_metadata(self.cwd) != self.git_metadata or (indexed := _git_index_paths(self.cwd)) is None:
+                return False
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            return False
+        # Treat case aliases as tracked on any filesystem, including case-sensitive ones.
+        names = {path.relative_to(self.cwd).as_posix().casefold() for path in paths if path is not None}
+        prefixes = tuple(name + "/" for name in names)
+        return not any(path.casefold() in names or path.casefold().startswith(prefixes) for path in indexed)
 
     def _temp_cleanup(self, request: ApprovalRequest, command: str) -> bool:
         """Whether an rm or Remove-Item only removes paths inside the job temp dir."""
