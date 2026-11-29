@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import UTC, datetime, timedelta
 
@@ -28,6 +29,32 @@ def fake_reader(monkeypatch, *, observed_at=NOW, failed=()):
 
     monkeypatch.setattr(live.quota_telemetry, "read_quota_sync", read)
     return calls
+
+
+def test_suite_quota_cache_is_isolated_from_real_home(_isolated_quota_cache, tmp_path, monkeypatch):
+    cache, real_cache = _isolated_quota_cache
+    fake_reader(monkeypatch)
+
+    live.read_readings(now=NOW)
+
+    assert live.default_cache_path() == cache
+    assert live._global_cache_path() == tmp_path / "global-quota-cache.json"
+    assert live._global_cache_path() != real_cache
+    assert cache.is_file()
+
+
+@pytest.mark.parametrize("operation", ["open", "path_open", "replace"])
+def test_real_quota_cache_write_is_blocked(_isolated_quota_cache, tmp_path, operation):
+    _, real_cache = _isolated_quota_cache
+    with pytest.raises(AssertionError, match="attempted to write the real quota cache"):
+        if operation == "open":
+            with open(real_cache, "w"):
+                pass
+        elif operation == "path_open":
+            with real_cache.open("w"):
+                pass
+        else:
+            os.replace(tmp_path / "nonexistent", real_cache)
 
 
 def test_file_cache_is_reused_across_calls_without_memory_cache(tmp_path, monkeypatch):

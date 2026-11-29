@@ -36,13 +36,8 @@ def python_check(code):
 
 
 @pytest.fixture
-def global_quota_cache(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    path = home / ".lazytools" / live.CACHE_FILENAME
-    path.parent.mkdir(parents=True)
-    return path
+def global_quota_cache(_isolated_quota_cache):
+    return live._global_cache_path()
 
 
 @pytest.fixture
