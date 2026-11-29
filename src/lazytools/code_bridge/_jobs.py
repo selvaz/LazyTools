@@ -442,6 +442,7 @@ def run_job(
     claim = _task.load(task_id, claim_token, state="intent")
     resolver = claim.launch if claim else _launch.resolve_launch
     launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode, review=intentional_review)
+    _engines.check_codex_worktree(engine_name, resolved_cwd, launch)
     legacy = launch.mode == "ungoverned-legacy"
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
     writer = legacy and can_write
@@ -669,9 +670,7 @@ def run_job(
         except Exception as exc:
             print(f"warning: job started but its relaunch intervention could not be recorded: {exc}", file=sys.stderr)
         temp_arg = str(temp_dir) if temp_dir is not None else None
-        git_roots = _engines.linked_worktree_git_roots(resolved_cwd) if engine_name == "codex" else ()
-        print(f"local launch: {launch.mode}; profile={launch.policy.profile}; network={launch.policy.network}; "
-              f"extra_git_writable_roots={git_roots}",
+        print(f"local launch: {launch.mode}; profile={launch.policy.profile}; network={launch.policy.network}",
               file=sys.stderr)
 
         def validate_policy() -> None:

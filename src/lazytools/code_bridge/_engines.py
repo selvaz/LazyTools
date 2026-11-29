@@ -47,17 +47,23 @@ CLAUDE_NO_ATTRIBUTION_SETTINGS: dict[str, Any] = {
 }
 
 
-def linked_worktree_git_roots(cwd: str | Path) -> tuple[str, ...]:
-    """Return only the external Git metadata roots of a linked worktree."""
+def check_codex_worktree(engine: str, cwd: Path, launch: Launch) -> None:
+    """Refuse linked worktrees for Codex jobs that need write access."""
+    if engine != "codex" or "edit" not in launch.policy.tool_classes:
+        return
     try:
         result = subprocess.run(
             ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
             check=True, capture_output=True, text=True, timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
-        return ()
-    paths = tuple(str(Path(line).resolve()) for line in result.stdout.splitlines() if line)
-    return paths if len(paths) == 2 and paths[0] != paths[1] else ()
+        return
+    paths = [Path(line).resolve() for line in result.stdout.splitlines() if line]
+    if len(paths) == 2 and paths[0] != paths[1]:
+        # A commit needs the worktree's Git dir, common objects, the branch
+        # ref and reflog, and a new .lock file next to the ref. Granting the
+        # ref directory as a writable root would expose sibling refs.
+        raise ValueError("Codex write jobs cannot use --cwd in a linked Git worktree. Use a full clone.")
 
 
 def _report_claude_activity(on_activity: Callable[..., None], message: Any) -> None:
@@ -176,10 +182,9 @@ def build_codex_engine(
     whatever that file says.
 
     ``temp_dir`` -- the job's own temp directory (``_tempdir``), already
-    vetted -- is an extra writable root; linked-worktree Git metadata is also
-    writable so Git can update that worktree without exposing the main checkout. Sandbox
-    NETWORK access is deliberately left off: with no network inside the
-    sandbox, every ``git push`` and ``gh`` write has to escalate, and the
+    vetted -- is an extra writable root. Sandbox NETWORK access is deliberately
+    left off: with no network inside the sandbox, every ``git push`` and ``gh``
+    write has to escalate, and the
     escalation is what the approval gate sees. (Live web search is Codex's
     own tool, not shell network access.)"""
     from lazybridge.engines.codex.app_server import CodexAppServerClient
@@ -216,8 +221,7 @@ def build_codex_engine(
     writable = "edit" in launch.policy.tool_classes
     writable_roots: tuple[str, ...] | None = ()
     if writable:
-        extra_roots = linked_worktree_git_roots(cwd)
-        writable_roots = ((temp_dir,) if temp_dir else ()) + extra_roots or None
+        writable_roots = (temp_dir,) if temp_dir else None
     config = CodingAgentConfig.writer(gate)
     config = replace(config, codex=replace(
         config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell else "never",
@@ -336,7 +340,7 @@ __all__ = [
     "CLAUDE_NO_ATTRIBUTION_SETTINGS",
     "build_claude_engine",
     "build_codex_engine",
+    "check_codex_worktree",
     "claude_writer_instructions",
-    "linked_worktree_git_roots",
     "resolve_cwd",
 ]

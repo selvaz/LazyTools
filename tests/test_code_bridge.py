@@ -581,25 +581,31 @@ def test_both_engines_get_web_access(tmp_path, repo, monkeypatch):
     assert script.kwargs["config"].codex.sandbox == "workspace-write"
 
 
-def test_linked_worktree_adds_only_its_external_git_metadata(tmp_path, monkeypatch, capsys):
-    _env(monkeypatch, tmp_path)
-    script = fakes.install(monkeypatch)
+@pytest.fixture
+def linked_worktree(tmp_path):
     main = tmp_path / "main"
     linked = tmp_path / "linked"
-    subprocess.run(["git", "init", str(main)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "--initial-branch=main", str(main)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.com",
                     "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(main), "worktree", "add", "--detach", str(linked)],
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-b", "job", str(linked)],
                    check=True, capture_output=True)
+    return linked
 
-    _jobs.run_job(engine_name="codex", cwd=str(linked), task="x", root=str(tmp_path),
-                  db_path=tmp_path / "store.sqlite")
 
-    git_dir = str((main / ".git" / "worktrees" / linked.name).resolve())
-    common_dir = str((main / ".git").resolve())
-    assert script.kwargs["config"].codex.writable_roots == (git_dir, common_dir)
-    assert str(main.resolve()) not in script.kwargs["config"].codex.writable_roots
-    assert f"extra_git_writable_roots={(git_dir, common_dir)!r}" in capsys.readouterr().err
+@pytest.mark.parametrize("extra_args", [[], ["--detach"]])
+def test_codex_write_refuses_linked_worktree(tmp_path, linked_worktree, monkeypatch, capsys, extra_args):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    spawned = []
+    monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: spawned.append(argv) or 4321)
+    args = ["run", "--engine", "codex", "--cwd", str(linked_worktree), "--task", "x", "--root", str(tmp_path),
+            "--db", str(tmp_path / "store.sqlite"), "--brief-checked", *extra_args]
+
+    assert cli.main(args) == 2
+    assert "linked Git worktree. Use a full clone." in capsys.readouterr().err
+    assert not script.engines
+    assert not spawned
 
 
 def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):

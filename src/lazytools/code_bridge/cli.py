@@ -374,6 +374,7 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             args.launch_mode,
             review=bool(args.review_of or args.intentional_review),
         )
+        _engines.check_codex_worktree(args.engine, resolved_cwd, launch)
     except (OSError, ValueError, ImportError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
