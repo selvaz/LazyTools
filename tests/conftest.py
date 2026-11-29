@@ -17,6 +17,20 @@ def _no_ambient_web_cache_switch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_quota_cache(tmp_path, monkeypatch):
+    """Keep quota reads and writes out of the operator's home directory."""
+    real_cache = Path.home() / ".lazytools" / "quota-cache.json"
+    original = real_cache.read_bytes() if real_cache.is_file() else None
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    cache = tmp_path / "quota-cache.json"
+    monkeypatch.setenv("LAZYTOOLS_QUOTA_CACHE", str(cache))
+    yield cache, real_cache
+    assert (real_cache.read_bytes() if real_cache.is_file() else None) == original
+
+
+@pytest.fixture(autouse=True)
 def _isolated_git_config(request, tmp_path_factory, monkeypatch):
     """Keep Git subprocesses independent of the operator's configuration."""
     tmp_path = tmp_path_factory.mktemp("git-config")

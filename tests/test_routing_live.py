@@ -30,6 +30,17 @@ def fake_reader(monkeypatch, *, observed_at=NOW, failed=()):
     return calls
 
 
+def test_suite_quota_cache_is_isolated_from_real_home(_isolated_quota_cache, monkeypatch):
+    cache, real_cache = _isolated_quota_cache
+    fake_reader(monkeypatch)
+
+    live.read_readings(now=NOW)
+
+    assert live.default_cache_path() == cache
+    assert live._global_cache_path() != real_cache
+    assert cache.is_file()
+
+
 def test_file_cache_is_reused_across_calls_without_memory_cache(tmp_path, monkeypatch):
     path = tmp_path / "cache.json"
     calls = fake_reader(monkeypatch)
