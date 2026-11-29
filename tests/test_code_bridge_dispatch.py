@@ -2478,6 +2478,31 @@ def test_verification_recovers_on_the_same_checkout_without_launching_an_agent(
         assert lesson["topic"] == f"r: flaky check {test_id}"
 
 
+@pytest.mark.parametrize("first", ["flaky", "infra", "timeout"])
+def test_timeout_in_any_check_invocation_never_starts_repair(
+    first: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge import _dispatch_workspace
+
+    timeout = "check failed: pytest (timed out after 1 minute)"
+    initial = {"flaky": "check failed: pytest (exit 1)\nAssertionError",
+               "infra": "check failed: pytest (exit 1)\ndatabase is locked", "timeout": timeout}[first]
+    results = iter([initial, timeout] if first == "timeout" else [initial, timeout, timeout])
+    monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *args, **kwargs: next(results))
+    dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    service.rows["A"]["checks"] = ["pytest"]
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("done\n")
+    jobs["job-A"].update(status="done", cwd=str(clone))
+    dispatch.pass_once()
+
+    assert len(launched) == 1
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].failure_class == "check-timeout"
+    assert service.evidence[-1].continuation is None
+    assert sum(event.startswith("check-timeout ") for event in events) == 2
+
+
 @pytest.mark.parametrize("step", ["check", "publish"])
 def test_crash_marker_in_step_failure_does_not_relaunch(
     step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

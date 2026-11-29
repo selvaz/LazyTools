@@ -455,43 +455,45 @@ class Dispatcher:
         flaky: list[str] = []
         recovered_infra = False
         timeout_s = task.data.get("check_timeout_s", 900)
-        for command in task.data.get("checks") or ():
-            failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
-            if failure is None:
-                continue
-            if "(timed out after " in failure.splitlines()[0]:
-                self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
-                self._backoff(0)
+
+        def run_check(command: str) -> tuple[str | None, FailureClass | None]:
+            for attempt in range(2):
                 failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
                 if failure is None:
-                    continue
-                if "(timed out after " in failure.splitlines()[0]:
-                    self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
-                    failures.append("check timed out")
-                    failed_classes.append("check-timeout")
-                    continue
+                    return None, None
+                if "(timed out after " not in failure.splitlines()[0]:
+                    return failure, _check_class(failure)
+                self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
+                if attempt == 0:
+                    self._backoff(0)
+            return "check timed out", "check-timeout"
+
+        for command in task.data.get("checks") or ():
+            failure, kind = run_check(command)
+            if failure is None:
+                continue
             unchanged = cwd is not None and not _dispatch_workspace._checks_changed_checkout(cwd, expected_head)
             retries = 0
-            while failure and _check_class(failure) == "infra" and unchanged and retries < self.max_retries:
+            while failure and kind == "infra" and unchanged and retries < self.max_retries:
                 self._event("retry", task.task_id, f"{failure.splitlines()[0]} [infra]", job_id=job_ref)
                 self._backoff(retries)
                 retries += 1
-                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
+                failure, kind = run_check(command)
                 unchanged = not _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd else False
             if failure is None:
                 recovered_infra = True
                 continue
-            kind = _check_class(failure)
             if unchanged and kind == "check":
-                repeated = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
+                repeated, repeated_kind = run_check(command)
                 if repeated is None and cwd is not None and not _dispatch_workspace._checks_changed_checkout(
                     cwd, expected_head
                 ):
                     flaky.extend(re.findall(r"(?m)^FAILED (.+?::.+?)(?: - .*|$)", failure) or [command])
                     continue
                 if repeated is not None:
-                    failure, kind = repeated, _check_class(repeated)
+                    failure, kind = repeated, repeated_kind
             failures.append(failure)
+            assert kind is not None
             failed_classes.append(kind)
         changed = _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd is not None else None
         if changed:
