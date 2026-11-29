@@ -5,15 +5,17 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from lazybridge.engines.coding import ApprovalRequest
 from lazybridge.ext.approval import CardApproval
+from lazybridge.policy import CardMatcher
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _coder, _coder_actions, _registry, _store, cli
+from lazytools.code_bridge import _coder, _coder_actions, _credentials, _registry, _store, cli
 from test_code_bridge_coder_cards import request
 from test_code_bridge_continuations import git
 
@@ -76,7 +78,7 @@ def test_owner_can_select_autonomy_preset(tmp_path, provision_bridge_approver, c
 ])
 def test_packaged_autonomy_presets(preset, floor):
     assert _coder.delegated_classes("supervised", preset) == {
-        "git_local", "git_push_job_branch", "gh_pr_create", "checks_in_checkout",
+        "git_local", "git_push_job_branch", "gh_pr_create", "checks_in_checkout", "checkout_local",
     } | ({"edit_in_checkout"} if preset == "solo-dev" else set())
     assert _coder.delegated_classes("total", preset) == _coder_actions.TICKET_COMMANDS.keys() - floor
 
@@ -157,12 +159,91 @@ def channel_for(registry, cwd, job_id, *, network="on"):
     )
 
 
+@pytest.mark.parametrize("wrapper", ['{}', 'powershell -Command "{}"'])
+def test_real_read_only_compound_spends_one_card_per_segment(autonomy_registry, wrapper):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "compound-read")
+    commands = [
+        "git status -sb", "git log -4 --format=%h", "git diff main --check", "git diff --stat main",
+    ]
+    command = wrapper.format("; ".join(commands))
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    audit = registry.card_audit(_store.read_meta(registry.job_store, channel.job_id) or {})
+    assert isinstance(decision, CardApproval), (decision[0].request.payload, audit)
+    assert sorted((receipt["command"], receipt["ticket_class"]) for receipt in audit) == sorted(
+        (segment, "checks_in_checkout") for segment in commands
+    )
+
+
+def test_git_format_card_requires_a_subcommand_wide_grant(autonomy_registry):
+    cwd, registry = autonomy_registry
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "exact-log")
+    card = registry.queue.issue_card(
+        credential=_credentials.load(registry.path), action_class="checks_in_checkout", tier="routine",
+        matcher=CardMatcher(command=("git", "log"), arguments=(), path_prefix=cwd),
+        task_id=channel.job_id,
+    )
+    hand = channel.hand
+    assert hand is not None
+    channel.hand = replace(hand, policies={cwd: replace(hand.policies[cwd], approval_cards=(card,))})
+    assert isinstance(channel._submit(request(cwd, "git log"), "log"), CardApproval)
+    command = "git log --format=%h"
+    decision = channel._submit(request(cwd, command), command)
+    assert isinstance(decision, tuple) and decision[0].status == "pending"
+
+
+@pytest.mark.parametrize(("command", "hook"), [
+    ("git checkout -- tracked.txt", "post-checkout"),
+    ("git restore tracked.txt", "post-index-change"),
+    ("git restore --staged tracked.txt", "post-index-change"),
+    ("git rm --cached tracked.txt", "post-index-change"),
+])
+def test_checkout_local_card_refuses_git_hooks(autonomy_registry, command, hook):
+    cwd, registry = autonomy_registry
+    (cwd / "tracked.txt").touch()
+    git(cwd, "add", "tracked.txt")
+    git(cwd, "commit", "-m", "Track fixture")
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "checkout-hook")
+    req = request(cwd, command, provider="codex")
+    clean = channel._submit(req, command)
+    assert isinstance(clean, CardApproval) and clean.action_class == "checkout_local"
+
+    script = cwd / ".git" / "hooks" / hook
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    decision = channel._submit(req, command)
+    assert isinstance(decision, tuple)
+    ticket, _ = decision
+    assert ticket.status == "pending"
+    assert ticket.request.payload["ticket_class"] != "checkout_local"
+
+
+def test_checkout_local_refuses_configured_git_hooks(autonomy_registry):
+    cwd, registry = autonomy_registry
+    (cwd / "tracked.txt").touch()
+    git(cwd, "add", "tracked.txt")
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "configured-hook")
+    git(cwd, "config", "hook.fixture.command", "true")
+    git(cwd, "config", "hook.fixture.event", "post-checkout")
+    command = "git checkout -- tracked.txt"
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    assert isinstance(decision, tuple) and decision[0].status == "pending"
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
 @pytest.mark.parametrize(("preset", "ticket_class"), [
     ("with-production", "delete_files"),
     ("solo-dev", "package_install"),
 ])
 def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ticket_class):
     cwd, registry = autonomy_registry
+    (cwd / "build").write_text("tracked", encoding="utf-8")
+    git(cwd, "add", "build")
+    git(cwd, "commit", "-m", "Add tracked compound victim")
     assert configure(registry, "total", "--preset", preset) == 0
     channel = channel_for(registry, cwd, "compound")
     command = "python -m pip install x; rm -rf build"
@@ -562,7 +643,8 @@ def test_merge_card_rejects_a_configured_default_strategy(checks_channel, key):
 def test_merge_card_checks_the_job_branch_and_changed_paths(checks_channel):
     cwd, _, channel = checks_channel
     git(cwd, "checkout", "-b", "incoming")
-    (cwd / "src" / "incoming.py").write_text("VALUE = 2\n", encoding="utf-8")
+    # Use LF so the later text attribute leaves the tracked file clean on Windows.
+    (cwd / "src" / "incoming.py").write_text("VALUE = 2\n", encoding="utf-8", newline="\n")
     git(cwd, "add", "--", "src/incoming.py")
     git(cwd, "-c", "user.name=Bridge Trial", "-c", "user.email=bridge@example.invalid", "commit", "-m", "Incoming change")
     git(cwd, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -583,6 +665,9 @@ def test_merge_card_checks_the_job_branch_and_changed_paths(checks_channel):
 
 def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
     cwd, temp, channel = checks_channel
+    git(cwd, "add", "src/mod.py")
+    git(cwd, "-c", "user.name=Bridge Trial", "-c", "user.email=bridge@example.invalid",
+        "commit", "-m", "Track deletion fixture")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "notes.txt").write_text("x", encoding="utf-8")
@@ -765,7 +850,7 @@ def test_solo_total_accepts_scoped_commands_outside_supervised_classes(autonomy_
     (cwd / "old.txt").touch()
     total = channel_for(registry, cwd, "solo-job")
     commands = {
-        "rm -- old.txt": "delete_files",
+            "rm -- old.txt": "checkout_local",
         "python -I -m pip install --isolated --no-cache-dir --only-binary=:all: --target deps example==1.0":
             "package_install",
         "git ls-remote origin": "network_other",

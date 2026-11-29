@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -304,8 +304,8 @@ class ApprovalChannel:
         assert hand is not None
         kinds = tuple(hand.workspace.classify(segment) for segment in segments)
         decision = None
-        for segment in segments:
-            decision = self._submit_one(segment, prompt, ticket_request=request, segment_classes=kinds)
+        for segment, kind in zip(segments, kinds, strict=True):
+            decision = self._submit_one(segment, prompt, kind=kind, ticket_request=request, segment_classes=kinds)
             if not isinstance(decision, CardApproval):
                 return decision
         assert decision is not None
@@ -313,31 +313,47 @@ class ApprovalChannel:
 
     def _submit_one(
         self, request: ApprovalRequest, prompt: str, *, ticket_request: ApprovalRequest | None = None,
-        segment_classes: tuple[str, ...] = (),
+        segment_classes: tuple[str, ...] = (), kind: str | None = None,
     ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
         self.validate()
         hand = self.hand
         selection = hand.selection if hand else None
-        kind = hand.workspace.classify(request) if hand else "unknown"
+        if kind is None:
+            kind = hand.workspace.classify(request) if hand else "unknown"
         card_class = kind if selection else _coder.ACTION
         action = None
+        policy = None
         # The job's own authority decides first; probes may reach the network.
         if hand and hand.admits(request, kind):
-            action = hand.workspace.action(request, ticket_kind=kind if selection else None)
+            scoped = hand.workspace.action(request, ticket_kind=kind if selection else None)
+            if scoped is not None:
+                root, action = scoped
+                policy = hand.policies[root]
+                if kind == "checks_in_checkout" and any("%" in arg for arg in action.argv):
+                    # Workspace checked the full argv. LazyBridge refuses percent tokens,
+                    # so match only cards that already grant the whole Git subcommand.
+                    # Exact-argument cards must never match the shortened argv.
+                    prefix = action.argv[:2]
+                    cards = tuple(
+                        card for card in policy.approval_cards
+                        if card.action_class == card_class and card.matcher.command == prefix
+                        and card.matcher.arguments is None
+                    )
+                    policy = replace(policy, approval_cards=cards)
+                    action = action.model_copy(update={"argv": prefix}) if cards else None
         target = ApprovalTarget(path=request.cwd if action is None else None)
         typed = TypedApprovalRequest.create(
             task_id=self.task_id or self.job_id, attempt=self.attempt, requested_by=self.actor,
             action="native_" + request.kind, target=target, policy_revision=self.policy_revision,
             tier=_coder.TIERS[card_class] if action else None, action_class=card_class if action else None,
-            card_action=action[1] if action else None,
+            card_action=action,
             payload={
                 "registry": _SOURCE, "job_ref": self.job_id, "invocation_id": uuid4().hex,
                 "policy_digest": self.policy_digest, "provider": request.provider, "tool": request.name,
                 "arguments": dict(request.arguments), "rule_id": None, "ticket_class": kind,
             },
         )
-        if action is not None and hand is not None:
-            root, card_action = action
+        if action is not None and policy is not None:
             mode = selection.mode if selection else "supervised"
             reason = (
                 f"Matched an owner card for {kind} in the {selection.preset} preset"
@@ -345,12 +361,12 @@ class ApprovalChannel:
             )
             self.registry.job_store.write(_CARD_AUDIT + typed.digest, redact_approval_payload({
                 "tool": request.name, "command": request.arguments.get("command"),
-                "cwd": request.cwd, "paths": [str(path) for path in card_action.paths],
+                "cwd": request.cwd, "paths": [str(path) for path in action.paths],
                 "mode": mode, "ticket_class": kind, "reason": reason,
             }))
             with (
                 self.fenced_queue() if self.fenced_queue else nullcontext(self.registry.queue) as queue,
-                policy_scope(hand.policies[root], approval_actor=self.actor) as requester,
+                policy_scope(policy, approval_actor=self.actor) as requester,
             ):
                 assert requester is not None
                 decision = queue.submit_typed_request(typed, requester=requester, prompt=prompt, ttl=self.ttl)

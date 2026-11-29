@@ -64,6 +64,8 @@ _POWERSHELL_EXIT_GUARD = re.compile(
 )
 _POWERSHELL_VERTICAL_SPACE = re.compile(r''''[^']*'|"[^"]*"|([\x0b\x0c\x1c-\x1e\x85\u2028\u2029])''')
 _SHELL_META = re.compile(r'[;&|<>()`$%!^*?\[\]{}"\x00-\x1f\x7f]')
+_GIT_FORMAT_COMMANDS = {("git", subcommand) for subcommand in ("log", "show", "status", "diff", "rev-parse")}
+_GIT_FORMAT_OPTIONS = ("--format=", "--pretty=", "--date=")
 # Trailing `> file`, `>> file`, `2> file` and `2>&1`. The targets hold no quotes,
 # so a match cannot start inside a quoted argument that is closed later.
 _REDIRECTS = re.compile(r"(?: +(?:2>&1|[12]?>>? *[A-Za-z0-9_./:=+-]+))+ *$")
@@ -86,7 +88,7 @@ _GIT_LFS_DEFAULTS = {
     "filter.lfs.process": "git-lfs filter-process",
 }
 _GIT_HOOKS = {
-    "post-index-change", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+    "post-checkout", "post-index-change", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
     "reference-transaction", "pre-auto-gc",
 }
 _SENSITIVE_ADD_NAMES = ("*.jks", "id_*", "*credential*")
@@ -106,6 +108,7 @@ TICKET_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
     "gh_pr_merge": (("gh", "pr", "merge"),),
     "push_default_branch": (("git", "push"),),
     "delete_files": (("rm",), ("remove-item",), ("git", "rm")),
+    "checkout_local": (("rm",), ("remove-item",), ("git", "rm"), ("git", "restore"), ("git", "checkout")),
     "package_install": (
         ("pip", "install"), ("python", "-m", "pip", "install"), ("python", "-I", "-m", "pip", "install"),
         ("npm", "install"),
@@ -210,13 +213,29 @@ def _unwrap(
                 # own rules for stripping double quotes after /c.
                 if shell == "cmd" and ("'" in command or '"' in command):
                     return None
-            elif "'" in command or _SHELL_META.search(command):
+            elif "'" in command or _SHELL_META.search(command.replace("%", "") if shell == "powershell" else command):
                 return None
             if shell == "powershell":
                 command = command.strip(" ").removeprefix("& ")
         elif os.name == "nt" or normalize_windows_paths:
             command = windows
     return command.strip(" "), shell
+
+
+def _git_format_percents(argv: list[str]) -> bool:
+    command = tuple(argv[:2])
+    if command not in _GIT_FORMAT_COMMANDS or not any(
+        rule.command == command and rule.matches(argv) for rule in _readonly.packaged_policy()
+    ):
+        return False
+    # Only --date also accepts a separate value. After --, Git takes pathspecs.
+    paths_only = False
+    for index, arg in enumerate(argv[2:], start=2):
+        if arg == "--":
+            paths_only = True
+        if "%" in arg and (paths_only or not (arg.startswith(_GIT_FORMAT_OPTIONS) or argv[index - 1] == "--date")):
+            return False
+    return True
 
 
 def _args(
@@ -231,10 +250,23 @@ def _args(
     if allow_redirects and (tail := _REDIRECTS.search(command)):
         redirects.extend((m[1], m[2]) for m in _REDIRECT.finditer(tail[0]) if m[1])
         command = command[:tail.start()]
-    words = _tokenize(command)
-    if not words or any(_SHELL_META.search(word.text) for word in words):
+    source_caret = "__LAZYTOOLS_SOURCE_CARET__"
+    protected = re.sub(
+        r"(?<=--source=)([A-Za-z0-9_./~+-]*)\^([A-Za-z0-9_./~^+-]*)",
+        lambda match: match[1] + source_caret + match[2], command,
+    )
+    words = _tokenize(protected, allow_percent=shell != "cmd")
+    if not words:
         return None
-    argv = [word.text for word in words]
+    tokens = [word.text for word in words]
+    allow_percent = "%" in command and shell != "cmd" and _git_format_percents(tokens)
+    if any(
+        _SHELL_META.search(token.replace("%", "") if allow_percent else token)
+        and not re.fullmatch(r"--source=[A-Za-z0-9_./~^+-]+", token)
+        for token in tokens
+    ):
+        return None
+    argv = [token.replace(source_caret, "^") for token in tokens]
     if shell and argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe") in _SHELL_BINARIES:
         return None
     return argv, redirects, shell
@@ -407,6 +439,8 @@ def _git_metadata(cwd: Path, *, checkout: Path | None = None) -> tuple[Path, Pat
 
 def _git_execution_is_local(cwd: Path, common_dir: Path, *, writes: bool, merge: bool = False) -> bool:
     config = f"{_GIT_EXEC_CONFIG}|{_GIT_MERGE_CONFIG}" if merge else _GIT_EXEC_CONFIG
+    if writes:
+        config += r"|^hook\..+\.command$"
     try:
         settings = subprocess.run(
             ["git", "config", "--show-scope", "--get-regexp", config],
@@ -441,6 +475,13 @@ def _git_value(cwd: Path, *args: str) -> str:
         ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5, check=False,
     )
     return "" if result.returncode else result.stdout.strip()
+
+
+def _git_index_paths(cwd: Path) -> list[str] | None:
+    result = subprocess.run(
+        ["git", "ls-files", "--cached", "-z"], cwd=cwd, capture_output=True, timeout=5, check=False,
+    )
+    return None if result.returncode else os.fsdecode(result.stdout).split("\0")[:-1]
 
 
 def _network(kind: str | None, argv: list[str]) -> Literal["on", "off"]:
@@ -565,7 +606,8 @@ class Workspace:
         if self.git_metadata is None or _git_metadata(cwd, checkout=self.cwd) != self.git_metadata:
             return None
         if not _git_execution_is_local(
-            cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge"}, merge=subcommand == "merge",
+            cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge", "rm", "restore", "checkout"},
+            merge=subcommand == "merge",
         ):
             return None
         if subcommand == "add":
@@ -585,6 +627,8 @@ class Workspace:
             ):
                 return None
             return tuple(path for path in paths if path is not None)
+        if subcommand in {"rm", "restore", "checkout"}:
+            return self._git_checkout_local(subcommand, args, cwd)
         if subcommand == "commit":
             if (len(args) == 2 and args[0] == "-m") or (len(args) == 1 and args[0].startswith("--message=")):
                 return (cwd,)
@@ -603,6 +647,80 @@ class Workspace:
         if subcommand == "rev-parse" and args[:1] == ["--git-path"]:
             return (cwd,) if len(args) == 2 and _readonly.operand_ok(args[1], git=False) else None
         return self._read(argv, cwd)
+
+    def _git_checkout_local(self, subcommand: str, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
+        """Return paths for index/worktree-only Git operations."""
+        source = None
+        staged = False
+        if subcommand == "rm":
+            index = 0
+            cached = False
+            while index < len(args) and args[index].startswith("-") and args[index] != "--":
+                option = args[index]
+                if option == "--cached":
+                    cached = True
+                elif option not in {"-r", "--recursive", "-f", "--force", "--ignore-unmatch", "-q", "--quiet"}:
+                    return None
+                index += 1
+            if not cached:
+                return None
+        elif subcommand == "restore":
+            index = 0
+            while index < len(args) and args[index] != "--":
+                option = args[index]
+                if option in {"--staged", "-S"}:
+                    staged = True
+                    index += 1
+                elif option in {"--worktree", "-W", "--ignore-unmerged", "--overlay", "--no-overlay"}:
+                    index += 1
+                elif option == "--source" and index + 1 < len(args):
+                    source = args[index + 1]
+                    index += 2
+                elif option.startswith("--source="):
+                    source = option.removeprefix("--source=")
+                    index += 1
+                else:
+                    break
+        else:
+            if args[:1] != ["--"]:
+                return None
+            index = 0
+        if args[index:index + 1] == ["--"]:
+            index += 1
+        operands = args[index:]
+        if not operands or any(path.startswith("-") for path in operands):
+            return None
+        paths = []
+        for operand in operands:
+            path = cwd if subcommand == "rm" and operand == "." else self._write(operand, cwd)
+            if path is None:
+                return None
+            if subcommand != "rm" and (
+                not path.is_relative_to(self.cwd) or not path.is_file() or operand.endswith(("/", "/."))
+                or production_path(path.relative_to(self.cwd).as_posix())
+            ):
+                return None
+            paths.append(path)
+        if subcommand != "rm":
+            # Git may match a directory in the index or source tree even when the
+            # same name is a regular file on disk.
+            names = [path.relative_to(self.cwd).as_posix() for path in paths]
+            prefixes = tuple(name.casefold() + "/" for name in names)
+            indexed = _git_index_paths(cwd)
+            if indexed is None or any(path.casefold().startswith(prefixes) for path in indexed):
+                return None
+            if source is None and staged:
+                source = "HEAD"
+            if source is not None:
+                if not source or source.startswith("-"):
+                    return None
+                trees = subprocess.run(
+                    ["git", "ls-tree", "-d", "--name-only", "-z", source, "--", *names],
+                    cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True, timeout=5, check=False,
+                )
+                if trees.returncode or trees.stdout:
+                    return None
+        return tuple(paths)
 
     def _git_merge(self, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
         # Accept one unambiguous local origin tracking ref and no merge options.
@@ -715,6 +833,7 @@ class Workspace:
         return (dest or cwd,)
 
     def classify(self, request: ApprovalRequest) -> str:
+        """Classify a single request. The registry handles compound requests."""
         paths = [request.cwd]
         if request.kind == "tool" and request.name in _EDIT_TOOLS:
             paths.extend(request.arguments.get(key) for key in _EDIT_PATH_KEYS)
@@ -742,8 +861,43 @@ class Workspace:
             kind = _ticket_class(argv, redirects, self.branch, self.default_branch)
             if kind == "delete_files" and self._temp_cleanup(request, command):
                 return "checks_in_checkout"
+            local = kind in {"delete_files", "checkout_local", "unknown"} and self._checkout_local(request, command)
+            if local:
+                return "checkout_local"
+            if kind == "checkout_local":
+                return "unknown"
             return kind
         return "unknown"
+
+    def _checkout_local(self, request: ApprovalRequest, command: str) -> bool:
+        """Whether a destructive operation is confined to checkout data."""
+        parsed = _args(command, powershell=request.provider == "codex")
+        cwd = _scope(request.cwd or str(self.cwd), self.cwd, (self.cwd,))
+        if parsed is None or cwd is None:
+            return False
+        argv, _, _ = parsed
+        try:
+            paths = self._shell(argv.copy(), cwd, autonomy=True)
+        except (OSError, subprocess.SubprocessError, UnicodeError, RecursionError):
+            return False
+        if not paths or any(path is None or not path.is_relative_to(self.cwd) for path in paths):
+            return False
+        binary = argv[0].casefold()
+        if binary == "git":
+            return argv[1:2] in (["restore"], ["checkout"]) or (
+                argv[1:2] == ["rm"] and "--cached" in argv[2:]
+            )
+        if binary not in {"rm", "remove-item"} or self.git_metadata is None:
+            return False
+        try:
+            if _git_metadata(self.cwd) != self.git_metadata or (indexed := _git_index_paths(self.cwd)) is None:
+                return False
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            return False
+        # Treat case aliases as tracked on any filesystem, including case-sensitive ones.
+        names = {path.relative_to(self.cwd).as_posix().casefold() for path in paths if path is not None}
+        prefixes = tuple(name + "/" for name in names)
+        return not any(path.casefold() in names or path.casefold().startswith(prefixes) for path in indexed)
 
     def _temp_cleanup(self, request: ApprovalRequest, command: str) -> bool:
         """Whether an rm or Remove-Item only removes paths inside the job temp dir."""
@@ -974,13 +1128,19 @@ class Workspace:
             if any(arg.startswith("-") or (os.name == "nt" and "," in arg) for arg in args):
                 return None
             return tuple(self._cleanup(arg, cwd, include_initial=autonomy) for arg in args)
-        if executable.casefold() == "remove-item" and os.name == "nt":
+        if executable.casefold() == "remove-item":
             argv[0] = "remove-item"
             args = argv[1:]
-            if len(args) >= 2 and args[0].casefold() == "-literalpath" and "," not in args[1] and all(
-                arg.casefold() in {"-force", "-recurse"} for arg in args[2:]
+            path = None
+            flags = []
+            if len(args) >= 2 and args[0].casefold() in {"-literalpath", "-path"}:
+                path, flags = args[1], args[2:]
+            elif args:
+                path, flags = args[0], args[1:]
+            if path is not None and "," not in path and all(
+                arg.casefold() in {"-force", "-recurse"} for arg in flags
             ):
-                return (self._cleanup(args[1], cwd, include_initial=autonomy),)
+                return (self._cleanup(path, cwd, include_initial=autonomy),)
             return None
         if executable == "mkdir" and len(argv) == 2 and not argv[1].startswith("-") and "," not in argv[1]:
             return (self._write(argv[1], cwd),)
