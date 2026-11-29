@@ -2182,8 +2182,8 @@ same path as `run --where cloud`; the dispatcher adds no cloud logic of its own.
 Use `lazytools-code-bridge quick` for a **single-repository, small, low-risk**
 change. It records one board task, works in a fresh full clone, runs every
 required check (with one repair opportunity), and requires a read-only review
-by the opposite engine before it pushes and opens a pull request. It never
-merges; the summary describes how to run your repository merge gate. Cloud execution
+by the opposite engine before it pushes and opens a pull request. The review covers the full diff from the clone's base to the pushed head.
+It never merges; the summary describes how to run your repository merge gate. Cloud execution
 is not supported by the quick path. Quick waits for a free local engine slot
 when the selected engine is at its concurrency limit.
 
