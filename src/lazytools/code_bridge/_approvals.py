@@ -31,10 +31,11 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
+from inspect import isawaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lazybridge.engines.coding import ApprovalRequest
+from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
 from lazybridge.ext.approval import Rule, TieredGate
 
 if TYPE_CHECKING:
@@ -421,7 +422,11 @@ def pr_create_grantable(words: list[_Word], job_branch: str | None, *, require_h
     may not start with ``-`` (a value could otherwise smuggle in a second flag).
     Card approvals require an explicit head to skip GitHub CLI's push and fork behavior.
     """
-    if len(words) < 3 or any(word.quoted for word in words[:3]) or [w.text for w in words[:3]] != ["gh", "pr", "create"]:
+    if (
+        len(words) < 3
+        or any(word.quoted for word in words[:3])
+        or [w.text for w in words[:3]] != ["gh", "pr", "create"]
+    ):
         return False
     rest = words[3:]
     has_head = False
@@ -475,10 +480,19 @@ def git_control_path(path: str) -> bool:
     return False
 
 
-_SHELL_RC = frozenset({
-    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv",
-    "microsoft.powershell_profile.ps1", "profile.ps1",
-})
+_SHELL_RC = frozenset(
+    {
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        "microsoft.powershell_profile.ps1",
+        "profile.ps1",
+    }
+)
 
 
 def _slashed(path: str) -> str:
@@ -516,10 +530,9 @@ def protected_write_path(path: str, roots: tuple[str, ...]) -> bool:
     if git_control_path(path) or outside_roots(path, roots):
         return True
     names = [segment.split(":", 1)[0].rstrip(". ").lower() for segment in re.split(r"[/\\]", path) if segment]
-    return (
-        any(name in (".claude", ".husky", ".mcp.json") or name.startswith(".env") or name in _SHELL_RC for name in names)
-        or (len(names) >= 2 and names[-2] == ".vscode" and names[-1] == "settings.json")
-    )
+    return any(
+        name in (".claude", ".husky", ".mcp.json") or name.startswith(".env") or name in _SHELL_RC for name in names
+    ) or (len(names) >= 2 and names[-2] == ".vscode" and names[-1] == "settings.json")
 
 
 #: Registry of classifiers a :class:`ClassifiedRule` may name. A name, not a
@@ -582,6 +595,52 @@ class ClassifiedRule(Rule):
 
 
 @dataclass
+class RejectionReasonGate:
+    """Add a registry ticket's rejection detail to an otherwise ordinary deny."""
+
+    gate: Any
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "gate" or (name.startswith("__") and name.endswith("__")):
+            raise AttributeError(name)
+        return getattr(self.gate, name)
+
+    async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
+        from lazytools.code_bridge._registry import _wait_outcome, _WaitOutcomeBox
+
+        box = _WaitOutcomeBox()
+        token = _wait_outcome.set(box)
+        try:
+            decision = self.gate(request)
+            if isawaitable(decision):
+                decision = await decision
+            outcome = box.value
+        finally:
+            _wait_outcome.reset(token)
+        if decision.action != "deny" or outcome is None:
+            return decision
+        if outcome.status == "expired":
+            message = "Approval ticket expired without a decision; do not retry the same command"
+            return replace(decision, message=message)
+        if outcome.status == "rejected":
+            from lazytools.code_bridge._cloud import redact
+
+            reason = outcome.reason or "ticket rejected without a reason"
+            audit = re.fullmatch(
+                r"^actor=(?P<actor>\S+) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
+                reason,
+                re.S,
+            )
+            actor = audit.group("actor") if audit else outcome.actor or "unknown approver"
+            reason = audit.group("reason") if audit else reason
+            reason = reason or "ticket rejected without a reason"
+            actor = redact(actor)
+            reason = redact(reason)[:500]
+            return replace(decision, message=f"Rejected by {actor}: {reason}")
+        return decision
+
+
+@dataclass
 class BridgeGate(TieredGate):
     """``TieredGate`` that tries :class:`ClassifiedRule` entries first, on the whole command.
 
@@ -615,7 +674,8 @@ class BridgeGate(TieredGate):
         if request.kind == "tool" and request.name == "Bash" and rule is not None:
             label = (
                 f"matched {rule.tier} rule: {rule.arg_pattern}"
-                if rule.arg_pattern else "no allow rule matched (fail closed)"
+                if rule.arg_pattern
+                else "no allow rule matched (fail closed)"
             )
             arguments = {key: value for key, value in request.arguments.items() if key != "gate_rule"}
             request = replace(request, arguments={"gate_rule": label, **arguments})
@@ -644,7 +704,11 @@ class BridgeGate(TieredGate):
             reason = review_tool_denial(request.name, request.arguments)
             if reason:
                 return Rule("ask", request.name, arg_pattern=f"profile:review:{reason}")
-        if self.profile == "review" and isinstance(command, str) and (request.kind == "command" or request.name == "Bash"):
+        if (
+            self.profile == "review"
+            and isinstance(command, str)
+            and (request.kind == "command" or request.name == "Bash")
+        ):
             from lazytools.code_bridge._review_policy import review_denial
 
             # ``self.cwd`` is pinned by the job runner.  An engine-reported cwd
@@ -653,10 +717,17 @@ class BridgeGate(TieredGate):
             reason = review_denial(command, self.cwd or "", request.cwd, self.temp_dir)
             if request.kind == "command":
                 raw_text = repr(dict(request.raw)).lower()
-                if any(marker in raw_text for marker in (
-                    "require_escalated", "danger-full-access", "network_access': true",
-                    'network_access": true', "writable_roots", "additional_permissions",
-                )):
+                if any(
+                    marker in raw_text
+                    for marker in (
+                        "require_escalated",
+                        "danger-full-access",
+                        "network_access': true",
+                        'network_access": true',
+                        "writable_roots",
+                        "additional_permissions",
+                    )
+                ):
                     reason = reason or "Codex sandbox escalation"
             if reason:
                 return Rule("ask", request.name, arg_pattern=f"profile:review:{reason}")
@@ -758,6 +829,7 @@ __all__ = [
     "CLASSIFIERS",
     "BridgeGate",
     "ClassifiedRule",
+    "RejectionReasonGate",
     "is_readonly_gh_query",
     "is_simple_git_add",
     "is_simple_git_commit",
