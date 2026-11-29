@@ -226,16 +226,17 @@ class FleetTools(CodeBridgeTools):
         ticket, reason = self._ticket(ticket), self._reason(reason)
         return self._write_call(["reject", ticket, "--ceo", f"--reason={reason}"])
 
-    def bridge_cancel(self, job: str, reason: str) -> dict[str, Any]:
+    def bridge_cancel(self, job: str, reason: str, final: bool = False) -> dict[str, Any]:
         """Cancel a bridge job as the CEO; always allowed.
 
         Runs `lazytools-code-bridge cancel JOB`: stops the job's process tree (or the
         cloud task), records workspace evidence and rejects its open tickets. The
-        recorded reason names the CEO as actor. Args: job (id or unique prefix); reason (text).
+        recorded reason names the CEO as actor. Set final to fail a dispatcher task without retrying.
+        Args: job (id or unique prefix); reason (text); final (optional boolean).
         """
         job = self._job_ref(self._safe_text("job", job))
         reason = self._reason(reason)
-        return self._write_call(["cancel", job, f"--reason=actor=ceo: {reason}"])
+        return self._write_call(["cancel", job, f"--reason=actor=ceo: {reason}", *(["--final"] if final else [])])
 
     def as_tools(self) -> list[Any]:
         """The views, and with ``allow_write`` the deciding tools; submit/status/result stay in ``code_bridge``.

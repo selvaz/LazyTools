@@ -88,6 +88,27 @@ def test_missing_projects_store(monkeypatch, tmp_path: Path) -> None:
     assert "projects-store-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
 
+def test_incomplete_tasks_each_get_a_fix_warning(monkeypatch, tmp_path: Path) -> None:
+    tasks = [
+        Task("p/ready", "1", "todo", {"repo": "owner/repo", "checks": ["ruff check src"],
+                                        "requested_placement": "local"}, None),
+        Task("p/no-checks", "1", "todo", {"repo": "owner/repo", "requested_placement": "local"}, None),
+        Task("p/no-route", "1", "todo", {"repo": "owner/repo", "checks": ["ruff check src"]}, None),
+    ]
+    _fake_project(monkeypatch, tmp_path, tasks[0])
+    monkeypatch.setattr(_doctor, "_tasks", lambda _service, _project: tasks)
+    monkeypatch.setattr(_doctor, "_git_findings", lambda _slug, _root: [])
+    monkeypatch.setattr(_doctor, "_command_findings", lambda _task, _data, _root: [])
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert not [item for item in findings if item.code == "task-not-dispatchable"]
+    warnings = [item for item in findings if item.code == "task-without-checks"]
+    assert [item.subject for item in warnings] == ["p/no-checks"]
+    assert warnings[0].severity == "warning"
+    assert "any new commit" in warnings[0].message
+    assert "projects_edit_task" in warnings[0].fix
+
+
 def test_gh_auth_is_checked_only_for_land(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "done", {}, None)
     _fake_project(monkeypatch, tmp_path, task)
@@ -140,6 +161,30 @@ def test_dispatch_starts_when_doctor_has_warnings_only(monkeypatch) -> None:
     args = argparse.Namespace(project="p", skip_doctor=False, json=False, lease_minutes=None,
                               lease_seconds=None, dry_run=True)
     assert _dispatch.dispatch(args) == 0
+
+
+def test_held_task_missing_check_path_warns_until_released(monkeypatch, tmp_path: Path) -> None:
+    data = {
+        "repo": "owner/repo",
+        "requested_placement": "local",
+        "checks": ["python -m pytest tests/arrives_with_pr.py"],
+        "start_hold": True,
+    }
+    task = Task("p/t", "1", "todo", data, None)
+    _fake_project(monkeypatch, tmp_path, task)
+
+    held = next(finding for finding in _doctor.check_project("p", _args(tmp_path))
+                if finding.code == "check-path-missing")
+    assert held.severity == "warning"
+    assert "task is held" in held.message
+    assert not any(finding.severity == "error" and finding.subject == task.task_id
+                   for finding in _doctor.check_project("p", _args(tmp_path)))
+
+    data["start_hold"] = False
+    released = next(finding for finding in _doctor.check_project("p", _args(tmp_path))
+                    if finding.code == "check-path-missing")
+    assert released.severity == "error"
+    assert "task is held" not in released.message
 
 
 def test_unreadable_quota_telemetry_is_only_a_warning(monkeypatch, tmp_path: Path) -> None:
@@ -259,6 +304,19 @@ def test_task_without_repo_runs_in_the_dispatcher_repository(monkeypatch, tmp_pa
     assert "repo-root-unresolved" not in codes and "engine-cli-missing" not in codes
 
 
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_auto_without_repo_warns_it_runs_locally(monkeypatch, tmp_path: Path, placement: str | None) -> None:
+    task = Task("p/t", "1", "todo", {"requested_placement": placement}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
+    monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+    findings = _doctor.check_project("p", _args(tmp_path, repo_root=[]))
+    assert any(item.code == "local-only-no-repo" and item.severity == "warning"
+               and item.message == "runs locally only (no repo)" for item in findings)
+    assert not any(item.code in ("task-not-dispatchable", "repo-root-unresolved") for item in findings)
+
+
 def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> None:
     """Codex is found the way jobs launch it (CODEX_BIN, PATH, app install dir), not by PATH alone."""
     task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
@@ -350,13 +408,33 @@ def test_doctor_warns_when_only_prerelease_codex_is_available(monkeypatch, tmp_p
     assert finding.fix == "Set CODEX_BIN to a stable Codex CLI build."
 
 
-def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
+def test_cloud_task_without_repo_is_a_dispatchability_warning(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)
     monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
     monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
     codes = {item.code for item in _doctor.check_project("p", _args(tmp_path, repo_root=[]))}
-    assert "repo-root-unresolved" in codes
+    assert "task-not-dispatchable" in codes
+    assert "repo-root-unresolved" not in codes
+
+
+def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
+    # The missing repository is reported as a dispatchability warning so other tasks can run.
+    task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    findings = _doctor.check_project("p", _args(tmp_path, repo_root=[]))
+    assert any(f.code == "task-not-dispatchable" and f.severity == "warning" for f in findings)
+    assert not any(f.code == "repo-root-unresolved" for f in findings)
+
+
+def test_held_task_missing_dispatch_fields_are_warnings(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"requested_placement": "cloud", "start_hold": True}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    findings = _doctor.check_project("p", _args(tmp_path, repo_root=[]))
+    finding = next(f for f in findings if f.code == "task-not-dispatchable")
+    assert finding.severity == "warning"
+    assert "repo" in finding.message and "task is held" in finding.message
+    assert not any(f.severity == "error" and f.subject == task.task_id for f in findings)
 
 
 def test_preset_class_without_a_live_card_is_flagged(monkeypatch, tmp_path: Path, provision_bridge_approver) -> None:

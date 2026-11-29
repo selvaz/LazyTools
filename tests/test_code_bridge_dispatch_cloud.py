@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from lazybridge import Store
 
-from lazytools.code_bridge import _cloud, _concurrency, _dispatch, _jobs, _store
+from lazytools.code_bridge import _cloud, _cloud_land, _concurrency, _dispatch, _jobs, _store
 from lazytools.code_bridge._dispatch import Dispatcher
 from lazytools.code_bridge._dispatch_launch import BridgeLauncher, CloudSlotUnavailable, cloud_job_id
 from lazytools.connectors.projects import ProjectsTools
@@ -51,6 +51,7 @@ class FakeCloudLauncher:
         self.launches: list[tuple[str, str, str]] = []
         self.free = True
         self.cancelled: list[str] = []
+        self.rebase_landings: list[str] = []
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         raise AssertionError("a cloud task must not take the local launch path")
@@ -90,6 +91,16 @@ class FakeCloudLauncher:
     def land(self, job_id: str) -> None:
         self.jobs[job_id].update(status="done", landed_at=1.0, pr_url="https://github.com/org/repo/pull/7",
                                  pushed_sha=self.sha, landed_branch="cloud/abc")
+
+    def retry_cloud_land_on_moved_base(self, job_ref: str) -> dict[str, Any]:
+        self.rebase_landings.append(job_ref)
+        job = self.jobs[job_ref]
+        if job.get("rebase_conflict"):
+            job["land_failure"] = "base moved: diff does not apply"
+        else:
+            self.land(job_ref)
+            job.pop("land_failure", None)
+        return job
 
 
 @pytest.fixture
@@ -216,6 +227,95 @@ def test_cloud_job_that_did_not_land_fails(service: ProjectTaskService, landed: 
     data = board_task(service)
     assert data["status"] == "failed"
     assert data["error"] == "cloud job did not land: base branch moved"
+
+
+def test_moved_base_is_retried_once_and_checked(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
+    admit(service, check("ok.py"))
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    job_id = launched(service, launcher, events)
+    launcher.jobs[job_id].update(
+        status="done",
+        land_failure="origin/main has moved from aaa to bbb; refusing to apply onto a branch the agent never saw",
+    )
+
+    dispatcher(service, launcher, events).pass_once()
+
+    assert launcher.rebase_landings == [job_id]
+    assert board_task(service)["status"] == "done"
+    assert f"rebase-landed {PROJECT}/A base moved; diff applied onto the new base" in events
+
+
+def test_moved_base_conflict_fails_without_repair(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
+    admit(service, check("bad.py"))
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    job_id = launched(service, launcher, events)
+    launcher.jobs[job_id].update(
+        status="done", rebase_conflict=True,
+        land_failure="origin/main has moved from aaa to bbb; refusing to apply onto a branch the agent never saw",
+    )
+
+    dispatcher(service, launcher, events).pass_once()
+
+    data = board_task(service)
+    assert launcher.rebase_landings == [job_id]
+    assert data["status"] == "failed"
+    assert data["error"] == "cloud job did not land: base moved: diff does not apply"
+    assert data["dispatches"][-1]["failure_class"] == "infra"
+    assert len(launcher.launches) == 1
+    assert f"rebase-land-failed {PROJECT}/A base moved: diff does not apply" in events
+
+
+@pytest.mark.parametrize("error", [None, "patch does not apply", "push conflict"])
+def test_real_moved_base_retry_persists_attempt_and_maps_apply_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str | None,
+) -> None:
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), "job", {
+            "engine": "codex", "cloud_handle": "handle", "land_error": "base has moved",
+        }, status="done")
+    monkeypatch.setattr(_cloud, "provider", lambda _engine: SimpleNamespace())
+
+    def land_diff(store: Any, _registry: Any, job: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["rebase_ok"] is True
+        if error:
+            raise _cloud.CloudError(error)
+        _cloud_land._update_meta(store, job["job_id"], {"landed_at": 1.0, "pushed_sha": "new-base-sha"})
+        return {"branch": "cloud/result"}
+
+    monkeypatch.setattr(_cloud_land, "_land_diff", land_diff)
+    result = BridgeLauncher(str(db), PRINCIPAL, PROJECT).retry_cloud_land_on_moved_base("job")
+    with _store.build_store(db) as store:
+        persisted = _jobs.find_job(store, _store.build_job_registry(store), "job")
+    assert persisted is not None and persisted["dispatcher_rebase_attempted"] is True
+    if error is None:
+        assert result["landed_at"] == 1.0 and persisted["pushed_sha"] == "new-base-sha"
+    else:
+        expected = "base moved: diff does not apply" if error == "patch does not apply" else error
+        assert result["land_failure"] == expected and persisted["land_error"] == expected
+
+
+def test_claude_moved_base_does_not_land_or_pass_checks(
+    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admit(service, check("ok.py"))
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    job_id = launched(service, launcher, events)
+    reason = "origin/main has moved from aaa to bbb; refusing to land"
+    launcher.jobs[job_id].update(status="done", land_failure=reason)
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), job_id, {
+            "engine": "claude", "cloud_handle": "handle", "land_error": reason,
+        }, status="done")
+    monkeypatch.setattr(_cloud, "provider", lambda _engine: SimpleNamespace(apply_job=lambda: None))
+    launcher.retry_cloud_land_on_moved_base = BridgeLauncher(str(db), PRINCIPAL, PROJECT).retry_cloud_land_on_moved_base
+
+    dispatcher(service, launcher, events).pass_once()
+
+    assert board_task(service)["status"] == "failed"
+    assert board_task(service)["error"] == f"cloud job did not land: {reason}"
+    assert not any(event.startswith("rebase-landed") for event in events)
 
 
 def test_failed_cloud_job_fails_with_its_error(service: ProjectTaskService, landed: tuple[Path, str]) -> None:

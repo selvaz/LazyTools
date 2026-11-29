@@ -153,6 +153,53 @@ def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
     assert _store.build_job_registry(store).find("dead-waiter")["objective"] == objective
 
 
+def test_reused_queued_waiter_pid_is_marked_failed_on_jobs(env, monkeypatch):
+    _, (_, repo_b), db = env
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: "original-process")
+    _jobs.record_queued(db, "reused-waiter", "review", "codex", repo_b, pid=1234)
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: "new-process")
+
+    store = _store.build_store(db)
+    [job] = _jobs.list_jobs(store, all_jobs=True)
+
+    assert job["status"] == "failed"
+    assert _store.read_meta(store, "reused-waiter")["started_at"] == "original-process"
+
+
+def test_detached_handoff_records_worker_identity(env, monkeypatch):
+    _, (_, repo_b), db = env
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: f"start-{pid}")
+    _jobs.record_queued(db, "handoff", "review", "codex", repo_b, pid=1234)
+    store = _store.build_store(db)
+
+    _store.publish_detached_pid(store, "handoff", 5678, owner_pid=1234)
+
+    [job] = _jobs.list_jobs(store, all_jobs=True)
+    assert job["status"] == "queued"
+    assert (job["pid"], job["started_at"]) == (5678, "start-5678")
+
+
+def test_dead_waiter_check_does_not_overwrite_concurrent_completion(env, monkeypatch):
+    _, (_, repo_b), db = env
+    _jobs.record_queued(db, "finishing-waiter", "finish", "codex", repo_b, pid=987654)
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: False)
+    store = _store.build_store(db)
+    registry = _store.build_job_registry(store)
+    compare_and_swap = type(store).compare_and_swap
+
+    def finish_before_failure(self, key, expected, updated):
+        if key == _store.JOB_PREFIX + "finishing-waiter" and updated.get("status") == "failed":
+            registry.write("finishing-waiter", "finish", tool_name="codex", status="done", result="completed")
+        return compare_and_swap(self, key, expected, updated)
+
+    monkeypatch.setattr(type(store), "compare_and_swap", finish_before_failure)
+    [job] = _jobs.list_jobs(store, all_jobs=True)
+
+    assert job["status"] == "done"
+    assert job["result"] == "completed"
+    assert _store.read_meta(store, "finishing-waiter").get("completed_at") is None
+
+
 def test_waiting_slots_are_granted_in_submission_order(env):
     holder = hold("codex", "job-ahead")
     started: list[str] = []
@@ -726,6 +773,23 @@ def test_cli_detach_pid_publication_preserves_a_concurrent_child_result(env, mon
     assert meta["completed_at"] == 123.0
 
 
+def test_cli_reports_running_worker_when_pid_publication_retries_fail(env, monkeypatch, capsys):
+    _, (_, repo_b), db = env
+    monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: 4321)
+    monkeypatch.setattr(
+        _store,
+        "publish_detached_pid",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("concurrent updates did not settle")),
+    )
+
+    assert cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot")) == 0
+
+    output = capsys.readouterr()
+    [job] = _store.all_job_records(_store.build_store(db))
+    assert job["job_id"] in output.out
+    assert f"job {job['job_id']} is still running as pid 4321" in output.err
+
+
 @pytest.mark.parametrize("result_writable", [True, False])
 def test_cli_detach_spawn_error_marks_queued_launch_failed(env, monkeypatch, result_writable):
     _, (_, repo_b), db = env
@@ -761,7 +825,12 @@ def test_cli_detach_recovers_when_launcher_dies_before_pid_publication(env, monk
         cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot"))
 
     launcher_pid = os.getpid()
-    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: pid != launcher_pid)
+    def process_start_time(pid):
+        if pid == launcher_pid:
+            raise ProcessLookupError(pid)
+        return None
+
+    monkeypatch.setattr(_lockfile, "process_start_time", process_start_time)
     [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
     assert job["status"] == "failed"
     assert f"queued launch process {launcher_pid} died" in job["error"]

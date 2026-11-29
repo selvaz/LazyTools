@@ -122,9 +122,11 @@ def test_tools_build_the_cli_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     assert tools.bridge_approve("ticket-1", "-looks fine") == {"ok": True, "exit_code": 0, "output": "done"}
     tools.bridge_reject("ticket-1", "not now")
     tools.bridge_cancel("job-1", "stuck")
+    tools.bridge_cancel("job-2", "merged", final=True)
     assert calls == [["approve", "ticket-1", "--ceo", "--reason=-looks fine"],
                      ["reject", "ticket-1", "--ceo", "--reason=not now"],
-                     ["cancel", "job-1", "--reason=actor=ceo: stuck"]]
+                     ["cancel", "job-1", "--reason=actor=ceo: stuck"],
+                     ["cancel", "job-2", "--reason=actor=ceo: merged", "--final"]]
 
 
 def test_supervised_mode_approves_only_delegated_classes(tickets) -> None:

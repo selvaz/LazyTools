@@ -27,6 +27,7 @@ from lazytools.code_bridge import (
     _dispatch_launch,
     _dispatch_workspace,
     _jobs,
+    _launch,
     _lockfile,
     _routing,
     _store,
@@ -38,7 +39,12 @@ from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import _key as project_key
-from lazytools.projects.task_fields import RequestedPlacement, requested_placement, routing_fields, touches_overlap
+from lazytools.projects.task_fields import (
+    RequestedPlacement,
+    requested_placement,
+    routing_fields,
+    touches_overlap,
+)
 from lazytools.projects.task_fields import task_id as board_task_id
 from lazytools.projects.task_service import (
     AttemptContinuation,
@@ -57,6 +63,7 @@ TERMINAL = frozenset({"done", "partial", "failed", "interrupted", "cancelled"})
 DEFAULT_STALE_MINUTES = 10
 DEFAULT_TOOL_STALE_MINUTES = 60  # one tool call running longer than this is stale
 DEFAULT_MAX_CHECK_RETRIES = 2
+CHECK_TIMEOUT_BACKOFF_SECONDS = 30
 PLACEMENT_SECONDS = 3660  # placement stays valid while a detached job waits for its engine slot
 STALE_HEARTBEAT = "engine heartbeat went stale"
 NEXT_TIER = {"basic": "writing", "writing": "thinking", "thinking": "critical"}
@@ -67,6 +74,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
+    "base moved: diff does not apply",
     UNKNOWN_OUTCOME_MARKER,
 )
 BUDGET_ERRORS = (
@@ -235,6 +243,7 @@ class Dispatcher:
         # Accepted, published tasks awaiting landing; drained after every claimed task is settled.
         self.landings: list[tuple[Task, Path, str, str, list[str]]] = []
         self.unsupported: set[str] = set()
+        self.invalid_fields: set[str] = set()
         self.waiting: dict[str, str] = {}
         self.seen_tickets: set[str] = set()
         self.waiting_tickets: set[str] = set()
@@ -454,39 +463,55 @@ class Dispatcher:
         failed_classes: list[FailureClass] = []
         flaky: list[str] = []
         recovered_infra = False
+        timeout_s = task.data.get("check_timeout_s", 900)
+
+        def run_check(command: str) -> tuple[str | None, FailureClass | None]:
+            for attempt in range(2):
+                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
+                if failure is None:
+                    return None, None
+                if "(timed out after " not in failure.splitlines()[0]:
+                    kind = _check_class(failure)
+                    # A failed timeout retry must not turn a timeout into repair work.
+                    return ("check timed out", "check-timeout") if attempt and kind == "check" else (failure, kind)
+                self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
+                if attempt == 0:
+                    self.sleep(CHECK_TIMEOUT_BACKOFF_SECONDS)
+            return "check timed out", "check-timeout"
+
         for command in task.data.get("checks") or ():
-            failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+            failure, kind = run_check(command)
             if failure is None:
                 continue
             unchanged = cwd is not None and not _dispatch_workspace._checks_changed_checkout(cwd, expected_head)
             retries = 0
-            while failure and _check_class(failure) == "infra" and unchanged and retries < self.max_retries:
+            while failure and kind == "infra" and unchanged and retries < self.max_retries:
                 self._event("retry", task.task_id, f"{failure.splitlines()[0]} [infra]", job_id=job_ref)
                 self._backoff(retries)
                 retries += 1
-                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                failure, kind = run_check(command)
                 unchanged = not _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd else False
             if failure is None:
                 recovered_infra = True
                 continue
-            kind = _check_class(failure)
             if unchanged and kind == "check":
-                repeated = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                repeated, repeated_kind = run_check(command)
                 if repeated is None and cwd is not None and not _dispatch_workspace._checks_changed_checkout(
                     cwd, expected_head
                 ):
                     flaky.extend(re.findall(r"(?m)^FAILED (.+?::.+?)(?: - .*|$)", failure) or [command])
                     continue
                 if repeated is not None:
-                    failure, kind = repeated, _check_class(repeated)
+                    failure, kind = repeated, repeated_kind
             failures.append(failure)
+            assert kind is not None
             failed_classes.append(kind)
         changed = _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd is not None else None
         if changed:
             failures.append(changed)
             failed_classes.append("check")
         if failures:
-            priority: tuple[FailureClass, ...] = ("policy", "check", "infra", "budget")
+            priority: tuple[FailureClass, ...] = ("policy", "check-timeout", "check", "infra", "budget")
             kind = next(kind for kind in priority if kind in failed_classes)
             return "\n".join(failures), kind, tuple(dict.fromkeys(flaky))
         return None, "flaky" if flaky else "infra" if recovered_infra else None, tuple(dict.fromkeys(flaky))
@@ -518,8 +543,9 @@ class Dispatcher:
         if evidence.state == "accepted":
             self._event("done", task.task_id, job_id=job_ref)
             return
-        if cls in ("check", "infra", "policy"):
-            lesson = {"check": "check failure", "infra": "engine crash", "policy": "rejected ticket"}[cls]
+        if cls in ("check", "check-timeout", "infra", "policy"):
+            lesson = {"check": "check failure", "check-timeout": "check timeout",
+                      "infra": "engine crash", "policy": "rejected ticket"}[cls]
             self._record_lesson(task, lesson, reason)
         detail = f"{reason.splitlines()[0]} [{cls}]"
         tier = (task.data.get("attempt_continuation") or {}).get("escalation_tier")
@@ -635,7 +661,7 @@ class Dispatcher:
                 required_engine and decision.provider != required_engine
             ):
                 slot_wait = decision.reason == "wait_for_slot" or decision.provider in busy
-                if requested == "auto" and slot_wait and self.cloud_placer is not None:
+                if requested == "auto" and data.get("repo") and slot_wait and self.cloud_placer is not None:
                     where = "cloud"
                 else:
                     cause = "local slot" if slot_wait else "quota/pace"
@@ -902,6 +928,18 @@ class Dispatcher:
             self.service.record_submit(self.principal, task.task_id, token, job_ref)
             self._event("reconciled", task.task_id, "adopted", job_id=job_ref)
         status = job.get("status")
+        landing_error_text = str(job.get("land_failure") or "")
+        moved_base = "has moved" in landing_error_text
+        retry_landing = getattr(self.launcher, "retry_cloud_land_on_moved_base", None)
+        if status == "done" and moved_base and retry_landing and not job.get("dispatcher_rebase_attempted"):
+            job = self._store_step(task.task_id, lambda: retry_landing(job_ref))
+            if job.get("landed_at"):
+                self._event("rebase-landed", task.task_id, "base moved; diff applied onto the new base",
+                            job_id=job_ref)
+            else:
+                detail = str(job.get("land_failure") or job.get("land_error") or "landing failed")
+                self._event("rebase-land-failed", task.task_id, detail, job_id=job_ref)
+            status = job.get("status")
         expired = self._expired(receipt)
         landing_owed = status == "done" and _cloud_land.needs_finishing(job) and not job.get("land_failure")
         if status not in TERMINAL or landing_owed:
@@ -1175,7 +1213,11 @@ class Dispatcher:
             or (task.data.get("contract_id") and not verification_id)
         )
         expired = self._expired(receipt)
-        job_error = str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
+        operator_cancel = (
+            f"cancelled by operator (final): {job.get('cancel_reason') or 'requested cancellation'}"
+            if job.get("cancel_final") and job.get("status") == "interrupted" else None
+        )
+        job_error = operator_cancel or str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
         check_failure: str | None = None
         cls: FailureClass | None = None
         flaky: tuple[str, ...] = ()
@@ -1185,7 +1227,10 @@ class Dispatcher:
             if check_failure and cls == "budget" and not expired:
                 self._defer_check(task, job, check_failure)
                 return False
-        if rejection:
+        if operator_cancel:
+            accepted = False
+            failure_reason, cls = operator_cancel, "infra"
+        elif rejection:
             failure_reason, cls = rejection, "policy"
         elif check_failure:
             accepted = False
@@ -1234,7 +1279,7 @@ class Dispatcher:
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
             retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
-                                                     or expired or workspace_error)
+                                                     or expired or workspace_error or operator_cancel)
             unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
             resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
@@ -1314,7 +1359,11 @@ class Dispatcher:
                 landings.append((task, Path(landing.cwd), landing.branch, dispatch["job_ref"], list(landing.checks)))
         for task, cwd, branch, job_ref, checks in landings:
             try:
-                pr_url, land_failure = _dispatch_workspace._land(cwd, branch, task.task_id, task.data, checks)
+                engine = str((task.dispatch or {}).get("receipt", {}).get("engine_family") or "codex")
+                writer = "claude" if engine == "claude_code" else engine
+                pr_url, land_failure = _dispatch_workspace._land(
+                    cwd, branch, task.task_id, task.data, checks, writer=writer,
+                )
             except Exception as exc:
                 pr_url, land_failure = None, " ".join(_cloud.redact(str(exc)).split())[:500] or "landing failed"
             dispatch = task.dispatch or {}
@@ -1344,6 +1393,10 @@ class Dispatcher:
         self._land_settled()
         tasks = self.task_reader(self.service, self.project_id)
         self._surface_approvals(tasks)
+        corrected = {task.task_id for task in tasks
+                     if task.task_id in self.invalid_fields and not dispatch_missing_fields(task.data)}
+        self.invalid_fields.difference_update(corrected)
+        self.unsupported.difference_update(corrected)
         self.waiting = {task.task_id: self.waiting[task.task_id] for task in tasks
                         if task.status == "todo" and not task.data.get("start_hold")
                         and task.task_id in self.waiting and task.task_id not in self.unsupported}
@@ -1369,6 +1422,11 @@ class Dispatcher:
             task_id, data = board_task.task_id, board_task.data
             if (board_task.status != "todo" or data.get("start_hold") or data.get("owner")
                     or data.get("claimed_at") is not None or task_id in self.unsupported):
+                continue
+            if invalid := dispatch_missing_fields(data):
+                self.unsupported.add(task_id)
+                self.invalid_fields.add(task_id)
+                self._event("failed", task_id, f"not-dispatchable: {', '.join(invalid)}")
                 continue
             if data.get("review_of") or data.get("contract_id") or data.get("acceptance_contract"):
                 self.unsupported.add(task_id)
@@ -1503,8 +1561,9 @@ class Dispatcher:
                 self._event("deferred", task.task_id, str(exc).replace(chr(10), " "))
 
     def _keep_leases(self, stop: Event, interval: float) -> None:
-        # Checks, provider calls and Git operations may occupy the main thread
-        # for several ticks. Keep its claims alive while those calls run.
+        # _run starts this thread around every pass, including --once. It renews
+        # owned claims at most every lease_seconds / 3 while checks (including
+        # two timeout periods and their backoff), provider calls or Git run.
         while not stop.wait(interval):
             try:
                 self.service.renew_dispatcher_claims(self.principal, self.project_id, self.owner)
@@ -1566,6 +1625,24 @@ class Dispatcher:
                 signal.signal(signal.SIGTERM, previous)
 
 
+def dispatch_missing_fields(data: dict[str, Any]) -> list[str]:
+    """Return fields that prevent the dispatcher from launching a task."""
+    invalid: list[str] = []
+    placement = data.get("requested_placement")
+    profile = data.get("requested_profile")
+    if placement and placement not in ("local", "cloud", "auto"):
+        invalid.append("requested_placement")
+    if profile and profile not in _launch.PROFILES:
+        invalid.append("requested_profile")
+    if placement == "cloud" and not data.get("repo"):
+        invalid.append("repo")
+    return invalid
+
+
+def local_only_without_repo(data: dict[str, Any]) -> bool:
+    return data.get("requested_placement") in (None, "", "auto") and not data.get("repo")
+
+
 def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str], None] = print,
              task_reader: Callable[[ProjectTaskService, str], list[Task]] = _tasks) -> int:
     tasks = task_reader(service, project_id)
@@ -1575,8 +1652,19 @@ def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str],
             if task.status == "todo" and task.data.get("start_hold")}
     for identifier, task in held.items():
         emit(f"held {project_id}/{identifier}" + (f" ({task.hold_reason})" if task.hold_reason else ""))
+    for task in tasks:
+        if task.status == "todo" and local_only_without_repo(task.data):
+            emit(f"note {task.task_id} runs locally only (no repo)")
+        if task.status == "todo" and not task.data.get("checks"):
+            emit(f"note {task.task_id} task has no checks; any new commit would mark it done")
+    incomplete = {task.task_id.rsplit("/", 1)[1]: dispatch_missing_fields(task.data) for task in tasks
+                  if task.status == "todo" and dispatch_missing_fields(task.data)}
+    for identifier, missing in incomplete.items():
+        emit(f"not-dispatchable {project_id}/{identifier} {', '.join(missing)}")
     remaining = {task.task_id.rsplit("/", 1)[1]: set(task.data.get("dependency_ids", []))
-                 for task in tasks if task.status == "todo" and task.task_id.rsplit("/", 1)[1] not in held}
+                 for task in tasks if task.status == "todo"
+                 and task.task_id.rsplit("/", 1)[1] not in held
+                 and task.task_id.rsplit("/", 1)[1] not in incomplete}
     done = {task.task_id.rsplit("/", 1)[1] for task in tasks if task.status == "done"}
     number = 0
     while remaining:

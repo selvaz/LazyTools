@@ -88,7 +88,7 @@ class PlacementEvidence(BaseModel):
     effort: Nonempty | None = None
 
 
-FailureClass = Literal["check", "infra", "flaky", "budget", "policy"]
+FailureClass = Literal["check", "check-timeout", "infra", "flaky", "budget", "policy"]
 
 
 class AttemptContinuation(BaseModel):
@@ -403,6 +403,25 @@ def _release(task: BoardTask) -> None:
     task.data.update(active_queue_claim=False, status="todo", owner=None, claimed_at=None)
 
 
+def _claim_can_be_released_for_landing(task: BoardTask, store: TransactionStore, now: float) -> bool:
+    if not task.data.get("active_queue_claim") or task.data.get("status") != "claimed":
+        return False
+    dispatch = task.data.get("dispatches", [{}])[-1]
+    receipt = dispatch.get("receipt", {})
+    owner = receipt.get("dispatcher_owner")
+    if owner and receipt.get("lease_expires_at", 0) <= now:
+        return True
+    job_ref = dispatch.get("job_ref")
+    if not job_ref:
+        return False
+    for _key, job in store.items(prefix="code-bridge:job:"):
+        if str(job.get("job_id")) != str(job_ref):
+            continue
+        error = str(job.get("error") or "").casefold()
+        return job.get("status") == "cancelled" or error.startswith("cancelled by operator")
+    return False
+
+
 def _queue_continuation(task: BoardTask, continuation: AttemptContinuation, reason: str) -> None:
     task.data.update(
         revision=uuid4().hex, completed_at=None, result="", error="", attempt_reason=reason,
@@ -468,11 +487,13 @@ class ProjectTaskService:
             raise TaskServiceError("invalid", "A project, task id, full merge commit and reason are required")
         identifier = f"{project}/{task_id}"
 
-        def eligible(task: BoardTask) -> str:
+        def eligible(task: BoardTask, store: TransactionStore) -> str:
             if task.data.get("status") == "cancelled" and task.data.get("cancel_disposition") is not None:
                 raise TaskServiceError("conflict", "Cannot mark a retired task with a cancel disposition as landed")
-            if (task.data.get("status") not in ("failed", "todo", "cancelled") or task.data.get("owner")
-                    or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
+            releasable_claim = _claim_can_be_released_for_landing(task, store, self.clock())
+            if (not releasable_claim and (
+                    task.data.get("status") not in ("failed", "todo", "cancelled") or task.data.get("owner")
+                    or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim"))):
                 raise TaskServiceError("conflict", "Task must be failed, todo or cancelled and unclaimed")
             repo = task.data.get("repo")
             if not isinstance(repo, str) or not repo:
@@ -481,19 +502,21 @@ class ProjectTaskService:
 
         with transaction(self.path) as store:
             task = _scoped_task(store, principal, identifier)
-            repo, revision = eligible(task), task.revision
+            repo, revision = eligible(task, store), task.revision
             snapshot = copy.deepcopy(task.data)
         if not self.landing_check(repo, pr_url, merge_commit):
             raise TaskServiceError("invalid", "PR is not merged into the default branch at the given commit")
         with transaction(self.path, write=True) as store:
             task = _scoped_task(store, principal, identifier)
-            if eligible(task) != repo or task.data != snapshot:
+            if eligible(task, store) != repo or task.data != snapshot:
                 raise TaskServiceError("stale", "Task changed during landing verification")
             now = self.clock()
             landing = {"pr_url": pr_url, "merge_commit": merge_commit, "actor": principal.actor,
                        "reason": reason.strip(), "revision": revision, "at": now,
                        "previous_status": task.data["status"],
                        "dispatch_count": len(task.data.get("dispatches", []))}
+            if task.data.get("active_queue_claim"):
+                _release(task)
             task.data.update(status="done", completed_at=now, result=pr_url, error="", landing_evidence=landing)
             reopened = release_recovered_dependents(task.board["tasks"])
             touch_project_progress(store, project)
@@ -510,6 +533,7 @@ class ProjectTaskService:
         allowed = {
             "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
             "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
+            "check_timeout_s",
         }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")

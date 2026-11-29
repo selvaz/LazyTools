@@ -350,6 +350,30 @@ is a stable scripting contract: pre-launch brief-check diagnostics, including
 warnings, are written only to stderr, so commands such as `run ... | head -1`
 can safely capture the id.
 
+## PR update
+
+`pr-update` merges the base repository's default branch into an open pull
+request's head branch and pushes the merge commit back to that head. It never
+rebases and never pushes the base or default branch. For a pull request from a
+fork, the push goes to the fork repository named by the pull request metadata.
+
+```console
+lazytools-code-bridge pr-update owner/repository#123
+lazytools-code-bridge pr-update owner/repository#123 --json
+```
+
+The command uses a temporary clone and configures Git's credential helper as
+`gh auth git-credential` for both clone and push. The GitHub CLI must therefore
+be installed and authenticated; the command refuses before cloning when `gh`
+is unavailable. This supports GitHub CLI token authentication without relying
+on a machine-wide Git credential helper.
+
+An already-current head reports `up-to-date`. A clean merge reports `updated`.
+On a content conflict, the command reports `conflict` and the conflicting paths
+without pushing. It also refuses a same-repository pull request whose head is
+the default branch, and refuses every invocation from an authenticated task
+context. Use `--json` to receive the status and conflict list as one object.
+
 ## Autonomy report
 
 Navigator measures a job as autonomous when it reaches a terminal state
@@ -570,7 +594,12 @@ Stop an active job by full id or unique prefix:
 lazytools-code-bridge cancel JOB_ID --reason "operator stopped the task"
 ```
 
-`--reason` is optional (default `requested cancellation`). The CLI reports
+`--reason` is optional (default `requested cancellation`).
+For dispatcher jobs, a plain cancel retries the task with its preserved commit.
+Use `cancel JOB_ID --final --reason "..."` to fail the task without retrying;
+the MCP `bridge_cancel` tool also accepts `final=true`.
+
+The CLI reports
 the phase it is waiting on and returns exit code **3** if the cancellation
 reaches `--timeout SECONDS` (default 60). Cancellation
 kills the process tree (`taskkill /PID ... /T /F` on Windows; the CLI's
@@ -2054,6 +2083,14 @@ branch and commit, session, native id, fresh-conversation flag) is stored with
 the prepared attempt in the task record, so a dispatcher restart before the
 launch still resumes the kept work. Check failures and other task failures are not retried. Review tasks
 never resume a writer's conversation.
+
+For dispatcher checks, `check_timeout_s` sets the per-invocation timeout
+(default 900 seconds). A timed-out check is retried once after 30 seconds;
+the pair can hold the claim for up to twice the timeout plus that delay.
+Other checks and retries can add more time. The dispatcher's heartbeat renews
+its owned claims during verification. A repeated timeout fails the task as
+`check-timeout` without starting a repair job; a test failure on the retry
+also remains a timeout rather than starting a repair.
 
 The dispatcher publishes the local branch `dispatch/<project>/<task>` in the source
 checkout (`published TASK BRANCH`) before completing the task (`done TASK`). With

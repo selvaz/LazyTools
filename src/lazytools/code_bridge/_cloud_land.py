@@ -175,7 +175,8 @@ def pr_body(job: dict[str, Any]) -> str:
     report = _report_text(job)
     if report:
         lines += [REPORT_MARKER, "", "Cloud task report:", "", report, ""]
-    return "\n".join(lines).rstrip() + "\n"
+    body = "\n".join(line for line in "\n".join(lines).splitlines() if not re.fullmatch(r"writer: .*", line))
+    return body.rstrip() + f"\n\nwriter: {job.get('engine')}\n"
 
 
 def _update_meta(store: Any, job_id: str, updates: dict[str, Any], drop: tuple[str, ...] = ()) -> dict[str, Any]:
