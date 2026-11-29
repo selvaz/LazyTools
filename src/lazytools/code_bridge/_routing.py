@@ -267,6 +267,7 @@ def choose(
     if continuity.engine is not None:
         available &= frozenset((continuity.engine,))
     writer: Engine | None = None
+    required_reviewer: Engine | None = None
     independence: str | None = None
     if review_of:
         job = _jobs.find_job(store, _store.build_job_registry(store), review_of)
@@ -286,6 +287,8 @@ def choose(
             )
         assert choice.engine is not None
         independence = choice.independence
+        if independence != "same-provider-fresh" and explicit_engine is None:
+            required_reviewer = provider(choice.engine)
         if independence == "same-provider-fresh":
             # The router excludes the writer's provider; this choice authorizes it, fresh.
             available &= frozenset((provider(choice.engine),))
@@ -366,7 +369,7 @@ def choose(
             tier, catalogue=routing_catalogue, in_flight=in_flight, continuity=continuity,
             capability=CapabilityRequirement(images=needs == "images"),
             writer_provider_for_review=writer, available=available, readings=routing_readings,
-            operator_directed=operator_directed, requested_engine=explicit_engine,
+            operator_directed=operator_directed, requested_engine=explicit_engine or required_reviewer,
             busy=busy, engine_preference=engine_preference, fallback=fallback,
             fallback_max_age_seconds=fallback_max_age_seconds,
         )
@@ -387,7 +390,7 @@ def choose(
         admission = decide(scoped, budget, operator_directed=operator_directed, in_flight=in_flight[chosen])
         if admission.allowed:
             break
-        if chosen == explicit_engine and admission.reason in ("telemetry_unreadable", "telemetry_stale"):
+        if chosen in (explicit_engine, required_reviewer) and admission.reason in ("telemetry_unreadable", "telemetry_stale"):
             # Use the current time for this ceiling-only check. An older observation
             # can still establish exhaustion until the reported window resets.
             moment = admission.decided_at
@@ -413,7 +416,9 @@ def choose(
         if key_engine in refused:
             exclusions[key] = refused[key_engine]
         elif why == "not_available_to_this_agent":
-            if continuity.engine is not None and key_engine != continuity.engine:
+            if required_reviewer is not None and key_engine == writer:
+                exclusions[key] = "same_as_writer"
+            elif continuity.engine is not None and key_engine != continuity.engine:
                 exclusions[key] = f"session {session!r} is pinned to {bridge_engine(continuity.engine)}"
             elif requested is not None and key_engine != requested:
                 exclusions[key] = f"requested engine/model restricts routing to {bridge_engine(requested)}"

@@ -289,7 +289,7 @@ def test_same_provider_fresh_review_accepts_a_new_session_name(bridge, capsys, m
     assert "same-provider-fresh" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("extra", [[], ["--engine", "codex"], ["--needs", "images"], ["--session", "writer-session"]])
+@pytest.mark.parametrize("extra", [["--engine", "codex"], ["--needs", "images"], ["--session", "writer-session"]])
 def test_review_never_falls_back_to_writer_and_requires_human_when_opposite_ineligible(bridge, capsys, extra):
     seed(bridge, "writer", session="writer-session")
     bridge[1].pop("claude_code")
@@ -341,18 +341,21 @@ def test_unreadable_telemetry_still_excludes_engine_from_tier_routing_without_ex
     reading = bridge[1]["claude_code"]
     bridge[1]["claude_code"] = replace(reading, windows=(), error="timed out after 45.0s")
 
-    assert cli.main(args(bridge, "route", *extra)) == (2 if review else 0)
+    assert cli.main(args(bridge, "route", *extra)) == 0
     routing = json.loads(capsys.readouterr().out)
-    assert routing["ineligible"]["claude_code"] == "telemetry_unreadable: timed out after 45.0s"
-    assert not routing.get("warnings")
     if review:
-        assert routing["reason"] == "human_review_required"
+        assert routing["provider"] == "claude_code"
+        assert routing["warnings"]["claude_code"] == "telemetry_unreadable: timed out after 45.0s"
+        assert routing["ineligible"]["codex"] == "same_as_writer"
     else:
+        assert routing["ineligible"]["claude_code"] == "telemetry_unreadable: timed out after 45.0s"
+        assert not routing.get("warnings")
         assert routing["provider"] == "codex"
 
 
 @pytest.mark.parametrize("weekly_usage,session_usage", [(100, 10), (10, 100), (None, 100), (100, float("nan"))])
-def test_explicit_reviewer_route_is_blocked_by_an_applicable_exhausted_window(bridge, capsys, weekly_usage, session_usage):
+@pytest.mark.parametrize("extra", [[], ["--engine", "claude"]])
+def test_reviewer_route_is_blocked_by_an_applicable_exhausted_window(bridge, capsys, weekly_usage, session_usage, extra):
     seed(bridge, "writer")
     reading = bridge[1]["claude_code"]
     weekly, session = reading.windows
@@ -361,12 +364,22 @@ def test_explicit_reviewer_route_is_blocked_by_an_applicable_exhausted_window(br
         windows = (replace(weekly, used_percent=weekly_usage), *windows)
     bridge[1]["claude_code"] = replace(reading, windows=windows)
 
-    assert cli.main(args(bridge, "run", "--review-of", "writer", "--engine", "claude", "--json")) == 2
+    assert cli.main(args(bridge, "run", "--review-of", "writer", *extra, "--json")) == 2
     routing = json.loads(capsys.readouterr().out)
     assert routing["reason"] == "human_review_required"
     assert "admission_would_refuse:absolute_ceiling" in routing["ineligible"]["claude_code"]
     assert not routing.get("warnings")
     assert bridge[0].engines == []
+
+
+def test_opposite_reviewer_routes_with_stale_telemetry_warning(bridge, capsys):
+    seed(bridge, "writer")
+    reading = bridge[1]["claude_code"]
+    bridge[1]["claude_code"] = replace(reading, observed_at=reading.observed_at - timedelta(hours=7))
+    assert cli.main(args(bridge, "route", "--review-of", "writer", "--json")) == 0
+    routing = json.loads(capsys.readouterr().out)
+    assert routing["provider"] == "claude_code"
+    assert routing["warnings"]["claude_code"].startswith("telemetry_stale:")
 
 
 @pytest.mark.parametrize("observed_hours", [-7, 1], ids=["stale", "clock-skewed"])
