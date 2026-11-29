@@ -121,6 +121,17 @@ class PrTools(CodeBridgeTools):
         argv += ["--max-rounds", str(max_rounds)]
         return self._call(argv, max_rounds * NAVIGATE_ROUND_TIMEOUT)
 
+    def pr_update(self, repo: str, pr: int) -> dict[str, Any]:
+        """Merge the default branch into a pull request's head branch.
+
+        Runs `lazytools-code-bridge pr-update owner/repo#N`. Creates a merge
+        commit and pushes only the PR head when clean; conflicts are reported
+        without a push. Args: repo ('owner/repo'); pr (positive integer).
+        """
+        if type(pr) is not int or pr < 1:
+            raise ValueError("pr must be a positive integer")
+        return self._call(["pr-update", f"{self._repo(repo)}#{pr}", "--json"], SUBMIT_TIMEOUT)
+
     def bridge_publish(self, task: str, repo: str, branch: str, base: str = "main") -> dict[str, Any]:
         """Publish a reviewed commit as a draft pull request.
 
@@ -170,7 +181,7 @@ class PrTools(CodeBridgeTools):
 
         methods: list[Any] = [self.pr_watch_poll]
         if self._allow_write:
-            methods += [self.pr_navigate, self.bridge_publish, self.bridge_apply]
+            methods += [self.pr_update, self.pr_navigate, self.bridge_publish, self.bridge_apply]
         # The whole docstring: by default only its first line reaches the client, without the argument formats.
         return [Tool.wrap(_unscoped(method), name=method.__name__, description=getdoc(method)) for method in methods]
 
