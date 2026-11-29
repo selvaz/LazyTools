@@ -270,6 +270,21 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
 
+def test_doctor_warns_when_only_prerelease_codex_is_available(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor, "resolve_codex_bin", lambda: "/app/prerelease/codex.exe")
+    monkeypatch.setattr(_doctor, "codex_cli_prerelease", lambda _path: True)
+    monkeypatch.setattr(_doctor, "codex_cli_version", lambda _path: "0.167.0-alpha.4.1")
+
+    finding = next(item for item in _doctor.check_project("p", _args(tmp_path))
+                   if item.code == "codex-cli-prerelease")
+    assert finding.severity == "warning"
+    assert "0.167.0-alpha.4.1" in finding.message
+    assert finding.fix == "Set CODEX_BIN to a stable Codex CLI build."
+
+
 def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)
