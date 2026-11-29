@@ -2056,6 +2056,14 @@ or cloud limit, quota window, dependency, or placement requirement.
 Events are line-oriented on stdout: `ready TASK`, `claimed TASK`, `launched JOB`,
 `done TASK`, `failed TASK REASON`, and `blocked TASK`.
 
+For an automation-friendly long poll, use `lazytools-code-bridge dispatch-wait
+--project PROJECT_ID`. It returns when an approval ticket or actionable dispatcher
+event arrives, waits for at most 300 seconds, and prints a resumable cursor even when
+it times out (exit status 3). Pass that value back with `--cursor`; completed log lines
+are then delivered without gaps or duplicates. Exit status 0 means events arrived.
+Add `--json` for the MCP-shaped payload containing `events`, `cursor`, and `summary`.
+Transient project, job, and ticket-store read failures are retried during the wait.
+
 The dispatcher loop, routing, and heartbeat checks live in
 `lazytools.code_bridge._dispatch`. Job launch and conversation resume helpers live in
 `lazytools.code_bridge._dispatch_launch`. Checkout settlement, acceptance checks,
