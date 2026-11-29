@@ -9,6 +9,7 @@ refusal.
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -578,3 +579,35 @@ def test_both_engines_get_web_access(tmp_path, repo, monkeypatch):
     _jobs.run_job(engine_name="codex", cwd=str(repo), task="y", root=str(tmp_path), db_path=db_path)
     assert script.kwargs["config"].codex.web_search == "live"
     assert script.kwargs["config"].codex.sandbox == "workspace-write"
+
+
+def test_linked_worktree_adds_only_its_external_git_metadata(tmp_path, monkeypatch, capsys):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "init", str(main)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "--detach", str(linked)],
+                   check=True, capture_output=True)
+
+    _jobs.run_job(engine_name="codex", cwd=str(linked), task="x", root=str(tmp_path),
+                  db_path=tmp_path / "store.sqlite")
+
+    git_dir = str((main / ".git" / "worktrees" / linked.name).resolve())
+    common_dir = str((main / ".git").resolve())
+    assert script.kwargs["config"].codex.writable_roots == (git_dir, common_dir)
+    assert str(main.resolve()) not in script.kwargs["config"].codex.writable_roots
+    assert f"extra_git_writable_roots=('{git_dir}', '{common_dir}')" in capsys.readouterr().err
+
+
+def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+
+    _jobs.run_job(engine_name="codex", cwd=str(repo), task="x", root=str(tmp_path),
+                  db_path=tmp_path / "store.sqlite")
+
+    assert script.kwargs["config"].codex.writable_roots is None

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -44,6 +45,19 @@ CLAUDE_NO_ATTRIBUTION_SETTINGS: dict[str, Any] = {
     "includeCoAuthoredBy": False,
     "attribution": {"commit": "", "pr": ""},
 }
+
+
+def linked_worktree_git_roots(cwd: str | Path) -> tuple[str, ...]:
+    """Return only the external Git metadata roots of a linked worktree."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    paths = tuple(str(Path(line).resolve()) for line in result.stdout.splitlines() if line)
+    return paths if len(paths) == 2 and paths[0] != paths[1] else ()
 
 
 def _report_claude_activity(on_activity: Callable[..., None], message: Any) -> None:
@@ -162,7 +176,8 @@ def build_codex_engine(
     whatever that file says.
 
     ``temp_dir`` -- the job's own temp directory (``_tempdir``), already
-    vetted -- is the ONE extra writable root; ``None`` adds none. Sandbox
+    vetted -- is an extra writable root; linked-worktree Git metadata is also
+    writable so Git can update that worktree without exposing the main checkout. Sandbox
     NETWORK access is deliberately left off: with no network inside the
     sandbox, every ``git push`` and ``gh`` write has to escalate, and the
     escalation is what the approval gate sees. (Live web search is Codex's
@@ -201,7 +216,8 @@ def build_codex_engine(
     writable = "edit" in launch.policy.tool_classes
     writable_roots: tuple[str, ...] | None = ()
     if writable:
-        writable_roots = (temp_dir,) if temp_dir else None
+        extra_roots = linked_worktree_git_roots(cwd)
+        writable_roots = ((temp_dir,) if temp_dir else ()) + extra_roots or None
     config = CodingAgentConfig.writer(gate)
     config = replace(config, codex=replace(
         config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell else "never",
@@ -321,5 +337,6 @@ __all__ = [
     "build_claude_engine",
     "build_codex_engine",
     "claude_writer_instructions",
+    "linked_worktree_git_roots",
     "resolve_cwd",
 ]
