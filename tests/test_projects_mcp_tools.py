@@ -166,6 +166,22 @@ def test_review_warns_about_unordered_overlapping_touches(tmp_path) -> None:
     assert pt._store.read("blackboard:project:alpha")["tasks"][0]["touches"] == ["src/**/*.py"]
 
 
+def test_review_and_promote_plan_with_repository_labels(tmp_path) -> None:
+    pt = _rw(tmp_path)
+    pt.projects_create("alpha", "Alpha", "x")
+    tasks = [
+        {"text": "a", "acceptance_criteria": ["a passes"], "repo": "local-repo"},
+        {"text": "b", "acceptance_criteria": ["b passes"], "repo": "another-repo"},
+    ]
+    args = ("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)
+
+    assert pt.projects_review_plan(*args)["ok"]
+    assert pt.projects_promote(*args).startswith("promoted")
+    assert [task["repo"] for task in pt._store.read("blackboard:project:alpha")["tasks"]] == [
+        "local-repo", "another-repo"
+    ]
+
+
 def test_projects_pause_resume_close_lifecycle(tmp_path) -> None:
     pt = _rw(tmp_path)
     pt.projects_create("alpha", "Alpha", "x")

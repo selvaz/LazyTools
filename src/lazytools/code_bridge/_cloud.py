@@ -127,11 +127,15 @@ JOB_ID_RE = re.compile(r"[0-9a-f]{8,32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 #: gives up after this many seconds (exit 3).
 DEFAULT_CLOUD_WAIT_TIMEOUT = 2 * 3600.0
 MAX_POLL_BACKOFF = 60.0
+PROVIDER_RETRY_BASE_DELAY = 1.0
 POLL_CLOCK_PREFIX = "code-bridge:cloud-poll-clock:"
 _RETRY_AFTER_RE = re.compile(r"(?i)retry-after(?:\s+header)?\s*[:=]?\s*(\d+(?:\.\d+)?)")
 _TRANSIENT_TRANSPORT_RE = re.compile(
     r"(?im)^\s*(?:(?:cloud task[ \t]+)?(?:http[ \t]+)?error:[ \t]*)*get_task_details failed:[ \t]*[^\r\n]*"
     r"(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
+)
+_TRANSIENT_PROVIDER_RE = re.compile(
+    r"(?i)(?:\b(?:HTTP(?:/\d(?:\.\d)?)?[ \t]+)?(?:429|5\d\d)\b|\b(?:timed?[ \t]+out|timeout)\b)"
 )
 _ENV_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _ROUTINE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -166,6 +170,30 @@ def redact(text: str) -> str:
 def _is_transient_transport_error(text: str) -> bool:
     """Match the CLI's polling-error line, not status titles or messages."""
     return _TRANSIENT_TRANSPORT_RE.search(text) is not None
+
+
+def _retry_transient_provider_call(call: Any) -> Any:
+    """Retry a diff/apply provider call with backoff inside its existing call timeout."""
+    deadline = time.monotonic() + CLI_TIMEOUT
+    delay = PROVIDER_RETRY_BASE_DELAY
+    last_error: BaseException | None = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if last_error is not None:
+                raise last_error
+            raise CloudError("cloud provider call timed out")
+        try:
+            return call(remaining)
+        except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
+            if not _TRANSIENT_PROVIDER_RE.search(str(exc)):
+                raise
+            last_error = exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(MAX_POLL_BACKOFF, delay * 2)
 
 
 def redact_obj(value: Any) -> Any:
@@ -757,9 +785,9 @@ class CloudProvider(Protocol):
 
     def status(self, handle: str) -> CloudStatus: ...
 
-    def diff(self, handle: str) -> str: ...
+    def diff(self, handle: str, *, timeout: float = CLI_TIMEOUT) -> str: ...
 
-    def apply(self, handle: str, *, worktree: Path) -> str: ...
+    def apply(self, handle: str, *, worktree: Path, timeout: float = CLI_TIMEOUT) -> str: ...
 
 
 def _codex_argv() -> list[str]:
@@ -988,11 +1016,11 @@ class CodexCloud:
             raise CloudError(f"codex cloud status exited {code}: {detail[:2000]}")
         return parse_status(redact(out))
 
-    def diff(self, handle: str) -> str:
-        return self._run("diff", handle)[1]
+    def diff(self, handle: str, *, timeout: float = CLI_TIMEOUT) -> str:
+        return self._run("diff", handle, timeout=timeout)[1]
 
-    def apply(self, handle: str, *, worktree: Path) -> str:
-        return redact(self._run("apply", handle, cwd=worktree)[1])
+    def apply(self, handle: str, *, worktree: Path, timeout: float = CLI_TIMEOUT) -> str:
+        return redact(self._run("apply", handle, cwd=worktree, timeout=timeout)[1])
 
 
 def _claude_provider() -> CloudProvider:
@@ -1568,7 +1596,7 @@ def clean_bridge_artifacts(worktree: Path, base: str) -> list[str]:
 def _completed_task_diff(prov: Any, job: dict[str, Any]) -> str:
     """Fetch a completed task diff, normalizing only Codex's no-diff diagnostic."""
     try:
-        return prov.diff(str(job["cloud_handle"]))
+        return _retry_transient_provider_call(lambda timeout: prov.diff(str(job["cloud_handle"]), timeout=timeout))
     except CloudError as exc:
         detail = str(exc).partition(": ")[2]
         if str(job.get("status")) != "done" or not detail.startswith("No diff available for task "):
@@ -1727,7 +1755,9 @@ def apply_job(
         # The provider's diff is the authority for what landing may stage.  In
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
-        output = prov.apply(str(job["cloud_handle"]), worktree=worktree) if applied_files else ""
+        output = (_retry_transient_provider_call(
+            lambda timeout: prov.apply(str(job["cloud_handle"]), worktree=worktree, timeout=timeout)
+        ) if applied_files else "")
         cleaned_artifacts = clean_bridge_artifacts(worktree, base)
         skipped_artifacts = list(dict.fromkeys([*skipped_artifacts, *cleaned_artifacts]))
         report_dir = worktree / ".bridge"

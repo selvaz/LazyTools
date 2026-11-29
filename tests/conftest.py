@@ -16,6 +16,31 @@ def _no_ambient_web_cache_switch(monkeypatch):
     monkeypatch.delenv("LAZYTOOLS_WEB_CACHE_DB", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_git_config(request, tmp_path_factory, monkeypatch):
+    """Keep Git subprocesses independent of the operator's configuration."""
+    tmp_path = tmp_path_factory.mktemp("git-config")
+    ambient_home = None
+    if ignored_name := getattr(request, "param", None):
+        ambient_xdg = tmp_path / "ambient-xdg" / "git"
+        ambient_xdg.mkdir(parents=True)
+        (ambient_xdg / "ignore").write_text(f"{ignored_name}\n", encoding="utf-8")
+        ambient_home = ambient_xdg.parent
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(ambient_home))
+    git_config = tmp_path / "empty-gitconfig"
+    git_config.touch()
+    xdg_config = tmp_path / "xdg-config"
+    xdg_config.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(git_config))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(git_config))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "LazyTools Tests")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "tests@lazytools.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "LazyTools Tests")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "tests@lazytools.invalid")
+    return ambient_home
+
+
 @pytest.fixture(scope="session")
 def _codex_test_fake(tmp_path_factory):
     """One copied Python executable for the whole session (copying it per test

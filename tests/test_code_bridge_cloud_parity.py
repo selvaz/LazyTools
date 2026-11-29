@@ -1142,6 +1142,36 @@ def test_cloud_sync_reconciles_all_live_jobs(cloud, gh, capsys):
     assert len(gh.calls("pr", "create")) == 2
 
 
+def test_cloud_sync_recovers_finished_task_after_status_and_diff_429(cloud, gh, capsys, monkeypatch):
+    job_id = _submit_json(cloud, capsys, "--land", task="Retry provider reads")["job_id"]
+    cloud.set_status(READY)
+    real_run = _cloud.CodexCloud._run
+    failures = {"status": 1, "diff": 1}
+
+    def transient_once(self, verb, *args, **kwargs):
+        if failures.get(verb):
+            failures[verb] -= 1
+            if verb == "status":
+                return 1, "Error: get_task_details failed: HTTP 429 Too Many Requests", ""
+            raise _cloud.CloudError("codex cloud diff exited 1: HTTP 429 Too Many Requests")
+        return real_run(self, verb, *args, **kwargs)
+
+    monkeypatch.setattr(_cloud.CodexCloud, "_run", transient_once)
+    monkeypatch.setattr(_cloud, "PROVIDER_RETRY_BASE_DELAY", 0.0)
+
+    assert _main(cloud, "cloud-sync", "--json") == 0
+    first = json.loads(capsys.readouterr().out)["jobs"][0]
+    assert first["action"] == "waiting" and _job(cloud, job_id)["status"] == "running"
+
+    assert _main(cloud, "cloud-sync", "--json") == 0
+    second = json.loads(capsys.readouterr().out)["jobs"][0]
+    assert second["action"] == "landed"
+    assert _job(cloud, job_id)["status"] == "done"
+    assert not [row for row in (first, second) if row["action"] == "failed"]
+    assert failures == {"status": 0, "diff": 0}
+    assert len([call for call in cloud.calls() if call["argv"][1] == "diff"]) == 1
+
+
 def test_manual_cloud_sync_records_only_processed_jobs(cloud, gh, capsys):
     job_id = _submit_json(cloud, capsys, "--land")["job_id"]
     cloud.set_status(READY)

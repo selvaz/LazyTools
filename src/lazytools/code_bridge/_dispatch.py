@@ -32,6 +32,7 @@ from lazytools.code_bridge import (
     _store,
 )
 from lazytools.code_bridge._cloud import CloudError
+from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.code_bridge._lockfile import _pid_alive
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
@@ -66,7 +67,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
-    "turn was accepted but its outcome is unknown",
+    UNKNOWN_OUTCOME_MARKER,
 )
 BUDGET_ERRORS = (
     "quota exceeded", "quota exhausted", "insufficient quota", "insufficient_quota", "quota limit",
@@ -306,6 +307,8 @@ class Dispatcher:
             return {**task, "text": prompt, "resume_session": resume.get("session"),
                     "resume_native_id": resume["native_id"]}
         task = self._with_lessons(task)
+        failure = " ".join(str(resume.get("previous_failure") or "").split())[:1000]
+        failure_context = f" The engine failure was: {failure}." if failure else ""
         if check_failures:
             introduction = (
                 f"This is the escalation at tier {tier}. Review all previous acceptance failures below."
@@ -319,7 +322,7 @@ class Dispatcher:
                             f"\n\nPrevious work is kept on branch {branch}. Files it changed: "
                             f"{files or 'none'}. Its last commit message: {message or 'none'}.")
             prompt = (introduction + " Fix the cause in this checkout, rerun the failing checks and commit the fix."
-                      + warning + diff_summary + "\n\n" + "\n\n".join(failures)
+                      + failure_context + warning + diff_summary + "\n\n" + "\n\n".join(failures)
                       + "\n\nOriginal task\n" + str(task["text"]))
             return {**task, "text": prompt}
         if branch:
@@ -329,18 +332,25 @@ class Dispatcher:
             task = {**task, "text": (
                 "A previous attempt at this task was interrupted by the system. Its work is kept in this "
                 f"checkout (also on branch {branch}). Files it changed: {files or 'none'}. Its last "
-                f"commit message: {message}.{warning} Review that work, keep what is "
+                f"commit message: {message}.{failure_context}{warning} Review that work, keep what is "
                 "right and finish the task below.\n\n" + str(task["text"]))}
+        elif failure:
+            task = {**task, "text": (
+                "A previous attempt at this task was interrupted by the system."
+                f"{failure_context}\n\n" + str(task["text"]))}
         return task
 
     def _refused_resume(self, task: Task, job: dict[str, Any], continuation: dict[str, Any]) -> bool:
         """Settle a resume the bridge refused before submitting, then start a fresh conversation."""
         receipt = (task.dispatch or {})["receipt"]
         reason = str(job.get("error") or "resume refused").replace("\n", " ")
+        failure_reason = f"resume refused before submit: {reason}"
         self.service.fail_local_launch(
-            self.principal, task.task_id, receipt["claim_token"], f"resume refused before submit: {reason}",
+            self.principal, task.task_id, receipt["claim_token"], failure_reason,
             dispatcher_owner=receipt.get("dispatcher_owner"), failure_class="infra",
-            continuation=AttemptContinuation(**{**continuation, "native_id": None, "fresh": True}),
+            continuation=AttemptContinuation(**{
+                **continuation, "native_id": None, "fresh": True, "previous_failure": failure_reason,
+            }),
         )
         self._event("retry", task.task_id, f"resume failed: {reason} [infra]", job_id=job.get("job_id"))
         return True
@@ -1127,7 +1137,7 @@ class Dispatcher:
             return True
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
-        unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
+        unknown_outcome = UNKNOWN_OUTCOME_MARKER in str(job.get("error") or "").casefold()
         previous = AttemptContinuation.model_validate(continuation or {})
         # The retry starts at the preserved tip. The task's original base still governs settlement.
         recovery_base = previous.preserved_commit if previous.preserved_branch else "refs/tags/dispatch-base"
@@ -1221,13 +1231,18 @@ class Dispatcher:
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
-            resume_failed = (cls == "infra" and resumed and
+            retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
+                                                     or expired or workspace_error)
+            unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
+            resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
             if cls == "budget":
                 followup = self._budget_retry(task, job, failure_reason)
             elif resume_failed:
-                followup = previous.model_copy(update={"native_id": None, "fresh": True})
-            elif cls == "infra" and not (publish_error or check_failure or needs_evidence or expired or workspace_error):
+                followup = previous.model_copy(update={
+                    "native_id": None, "fresh": True, "previous_failure": failure_reason,
+                })
+            elif retryable_infra:
                 followup = self._infra_retry(task)
             elif cls == "check" and cwd is not None and not expired:
                 followup = self._repair_retry(task, previous, failure_reason)
@@ -1243,13 +1258,14 @@ class Dispatcher:
         if followup and not resume_failed:
             engine = job.get("engine") or _routing.bridge_engine(receipt["engine_family"])
             native_id = _jobs._native_id(job)
-            if (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
+            if unsafe_session or (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
                 _dispatch_launch.resumable({**job, "engine": engine}, getattr(self.launcher, "launch_mode", None))
             ):
                 native_id = None
             followup = followup.model_copy(update={
                 "session": job.get("session_name"), "native_id": native_id, "engine": engine,
                 "fresh": not bool(native_id),
+                "previous_failure": failure_reason if unsafe_session else followup.previous_failure,
                 "wait_for_budget": cls == "budget",
                 "not_before": followup.not_before if cls == "budget" else None,
                 **({
