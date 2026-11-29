@@ -2346,7 +2346,7 @@ def build_parser() -> argparse.ArgumentParser:
     quick_p.add_argument("--task", required=True, help="Brief text or @brief.md.")
     quick_p.add_argument("--check", action="append", required=True, metavar="CMD")
     quick_p.add_argument("--tier", choices=("basic", "writing"), default="basic")
-    quick_p.add_argument("--where", choices=("local", "cloud"), default="local")
+    quick_p.add_argument("--where", choices=("local",), default="local")
     quick_p.add_argument("--project")
     quick_p.add_argument("--json", action="store_true")
     quick_p.set_defaults(func=_quick.command)

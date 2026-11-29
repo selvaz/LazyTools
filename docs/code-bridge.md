@@ -2183,7 +2183,8 @@ Use `lazytools-code-bridge quick` for a **single-repository, small, low-risk**
 change. It records one board task, works in a fresh full clone, runs every
 required check (with one repair opportunity), and requires a read-only review
 by the opposite engine before it pushes and opens a pull request. It never
-merges; the summary prints the exact repository merge-gate command for the lead.
+merges; the summary describes how to run your repository merge gate. Cloud execution
+is not supported by the quick path.
 
 ```bash
 lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \

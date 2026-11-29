@@ -275,8 +275,7 @@ class CodeBridgeTools:
         """Deliver one small, low-risk change with checks and an opposite-engine review.
 
         Args: repo_root (``SLUG=PATH``); task (brief text, not an @file); checks
-        (one or more shell commands); tier (basic or writing); where (local or
-        cloud); project (optional board project id). Never merges.
+        (one or more commands); tier (basic or writing); where (local only); project (optional board project id). Never merges.
         """
         if not isinstance(task, str) or not task.strip() or task.startswith("@"):
             raise ValueError("task must be non-empty text and may not start with '@'")
@@ -288,8 +287,8 @@ class CodeBridgeTools:
         resolved = Path(path).expanduser().resolve()
         if not resolved.is_relative_to(Path(self._root)):
             raise PolicyDenied("bridge_quick", "The repository is outside the code root.")
-        if tier not in ("basic", "writing") or where not in ("local", "cloud"):
-            raise ValueError("tier must be basic or writing and where must be local or cloud")
+        if tier not in ("basic", "writing") or where != "local":
+            raise ValueError("tier must be basic or writing and where must be local")
         argv = ["quick", "--repo-root", f"{slug}={resolved}", "--task", task, "--tier", tier,
                 "--where", where, "--json"]
         for command in checks:
