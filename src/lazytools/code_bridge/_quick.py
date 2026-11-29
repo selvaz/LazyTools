@@ -50,8 +50,6 @@ def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None
     if review_of:
         argv += ["--review-of", review_of, "--profile", "review", "--intentional-review"]
     completed = _run(argv, check=False)
-    if completed.returncode:
-        raise RuntimeError((completed.stderr or completed.stdout).strip() or "bridge job failed")
     records = []
     for line in completed.stdout.splitlines():
         try:
@@ -62,6 +60,26 @@ def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None
             records.append(value)
     identity = next((r for r in records if r.get("engine") and r.get("job_id")), None)
     terminal = next((r for r in records if r.get("event") == "result"), None)
+    if completed.returncode:
+        job_id = (terminal or {}).get("job_id") or (identity or {}).get("job_id")
+        error = (terminal or {}).get("error")
+        if not error and job_id:
+            result = _run([sys.executable, "-m", "lazytools.code_bridge", "result", str(job_id), "--json"], check=False)
+            try:
+                result_record = json.loads(result.stdout)
+                if isinstance(result_record, dict):
+                    error = result_record.get("error")
+            except json.JSONDecodeError:
+                pass
+        stderr = "\n".join(line for line in completed.stderr.splitlines() if not line.startswith(
+            ("brief-check: warn", "local launch:", "code bridge: no per-job temp dir")
+        )).strip()
+        parts = [str(error)] if error else []
+        if job_id:
+            parts.append(f"job {job_id}")
+        if stderr:
+            parts.append(stderr)
+        raise RuntimeError("\n".join(parts) or completed.stdout.strip() or "bridge job failed")
     if not identity or not terminal or terminal.get("job_id") != identity["job_id"]:
         raise RuntimeError("bridge job returned incomplete or mismatched JSON records")
     if terminal.get("status") != "done" or not terminal.get("result_path"):

@@ -141,6 +141,33 @@ def test_job_parses_real_cli_record_sequence(monkeypatch, tmp_path, capsys):
     assert "--review-of" in calls[0] and "--engine" not in calls[0]
 
 
+def test_job_failure_prioritizes_terminal_error_and_filters_warnings(monkeypatch, tmp_path):
+    records = [{"job_id": "job123", "engine": "codex"},
+               {"event": "result", "job_id": "job123", "error": "Codex App Server exited with 0xC0000409"}]
+    stderr = "brief-check: warn brief\ncode bridge: no per-job temp dir available\nlocal launch: starting\ndetail"
+    monkeypatch.setattr(_quick, "_run", lambda *a, **kw: CompletedProcess([], 1, "\n".join(map(json.dumps, records)), stderr))
+    with pytest.raises(RuntimeError) as exc:
+        _quick._job("task", tmp_path, "basic", "local")
+    message = str(exc.value)
+    assert message.startswith("Codex App Server exited with 0xC0000409")
+    assert "job123" in message and "detail" in message
+    assert "brief-check" not in message and "local launch:" not in message and "no per-job temp dir" not in message
+
+
+def test_job_failure_looks_up_result_when_terminal_error_missing(monkeypatch, tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "run" in argv:
+            return CompletedProcess(argv, 1, json.dumps({"job_id": "job123", "engine": "codex"}), "local launch: starting")
+        return CompletedProcess(argv, 1, json.dumps({"error": "engine crashed"}), "")
+    monkeypatch.setattr(_quick, "_run", run)
+    with pytest.raises(RuntimeError) as exc:
+        _quick._job("task", tmp_path, "basic", "local")
+    assert str(exc.value) == "engine crashed\njob job123"
+    assert calls[1][-3:] == ["result", "job123", "--json"]
+
+
 @pytest.mark.parametrize("text", ["verdict: blocking\nverdict: no-blocking", "verdict: blocking\nverdict: blocking", " verdict: blocking", "verdict: unknown"])
 def test_verdict_rejects_invalid_or_duplicate(text):
     with pytest.raises(RuntimeError):

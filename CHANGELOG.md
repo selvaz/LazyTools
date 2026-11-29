@@ -17,6 +17,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Fixed Windows approval test fixtures by using LF line endings and a directory junction.
 
 ### Fixed
+- Allowed opposite-engine reviews with missing telemetry warnings and surfaced underlying quick job failures ahead of bridge warnings.
 - Made expired Claude CLI authentication explicit in quota telemetry, routing, dispatch events, and doctor findings.
 
 ## [0.17.1] - 2026-11-29
