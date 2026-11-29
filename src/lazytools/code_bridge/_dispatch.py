@@ -1212,8 +1212,10 @@ class Dispatcher:
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
-            unsafe_session = cls == "infra" and _dispatch_launch.uncertain_session_failure(failure_reason)
-            resume_failed = (cls == "infra" and resumed and
+            retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
+                                                     or expired or workspace_error)
+            unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
+            resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
             if cls == "budget":
                 followup = self._budget_retry(task, job, failure_reason)
@@ -1221,14 +1223,7 @@ class Dispatcher:
                 followup = previous.model_copy(update={
                     "native_id": None, "fresh": True, "previous_failure": failure_reason,
                 })
-            elif unsafe_session:
-                # A crash consumes the ordinary infra retry and requires a fresh session.
-                followup = self._infra_retry(task)
-                if followup:
-                    followup = followup.model_copy(update={
-                        "native_id": None, "fresh": True, "previous_failure": failure_reason,
-                    })
-            elif cls == "infra" and not (publish_error or check_failure or needs_evidence or expired or workspace_error):
+            elif retryable_infra:
                 followup = self._infra_retry(task)
             elif cls == "check" and cwd is not None and not expired:
                 followup = self._repair_retry(task, previous, failure_reason)

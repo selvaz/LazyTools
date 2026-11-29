@@ -2440,6 +2440,34 @@ def test_verification_recovers_on_the_same_checkout_without_launching_an_agent(
         assert lesson["topic"] == f"r: flaky check {test_id}"
 
 
+@pytest.mark.parametrize("step", ["check", "publish"])
+def test_crash_marker_in_step_failure_does_not_relaunch(
+    step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge import _dispatch_workspace
+
+    dispatch, service, jobs, launched, _, git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    if step == "check":
+        service.rows["A"]["checks"] = ["verify"]
+        failure = "check failed: verify\nconnection reset after engine exited"
+        monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *_args, **_kwargs: failure)
+    else:
+        failure = "publish failed: app server exited"
+        monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: (None, failure))
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("done\n")
+    git("add", "work.txt", cwd=clone)
+    git("commit", "-qm", "Finish task", cwd=clone)
+    jobs["job-A"].update(status="done", cwd=str(clone))
+
+    dispatch.pass_once()
+
+    assert len(launched) == 1
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].failure_class == "infra"
+    assert service.evidence[-1].failure_reason == failure
+
+
 @pytest.mark.parametrize("step", ["engine", "check"])
 def test_budget_failure_waits_for_reset_without_spending_a_repair(
     step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
