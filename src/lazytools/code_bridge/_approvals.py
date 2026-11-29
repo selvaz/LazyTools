@@ -589,24 +589,34 @@ class RejectionReasonGate:
     gate: Any
 
     def __getattr__(self, name: str) -> Any:
+        if name == "gate" or (name.startswith("__") and name.endswith("__")):
+            raise AttributeError(name)
         return getattr(self.gate, name)
 
     async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
-        channel = self.gate.channel
-        channel.last_wait_outcome = None
-        decision = self.gate(request)
-        if isawaitable(decision):
-            decision = await decision
-        outcome = channel.last_wait_outcome
+        from lazytools.code_bridge._registry import _WaitOutcomeBox, _wait_outcome
+
+        box = _WaitOutcomeBox()
+        token = _wait_outcome.set(box)
+        try:
+            decision = self.gate(request)
+            if isawaitable(decision):
+                decision = await decision
+            outcome = box.value
+        finally:
+            _wait_outcome.reset(token)
         if decision.action != "deny" or outcome is None:
             return decision
         if outcome.status == "expired":
-            return replace(decision, message="Approval ticket expired without a decision; do not retry the same command")
+            message = "Approval ticket expired without a decision; do not retry the same command"
+            return replace(decision, message=message)
         if outcome.status == "rejected":
             from lazytools.code_bridge._cloud import redact
 
-            actor = outcome.actor or "unknown approver"
-            reason = redact(outcome.reason or "ticket rejected without a reason")
+            actor = redact(outcome.actor or "unknown approver")
+            reason = outcome.reason or "ticket rejected without a reason"
+            reason = re.sub(r"^actor=ceo mode=\S+ class=\S+:\s*", "", reason)
+            reason = redact(reason)[:500]
             return replace(decision, message=f"Rejected by {actor}: {reason}")
         return decision
 

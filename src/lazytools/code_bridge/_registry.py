@@ -45,6 +45,16 @@ class WaitOutcome:
     reason: str | None = None
 
 
+@dataclass
+class _WaitOutcomeBox:
+    value: WaitOutcome | None = None
+
+
+_wait_outcome: ContextVar[_WaitOutcomeBox | None] = ContextVar(
+    "bridge_wait_outcome", default=None
+)
+
+
 def isolated_path(db_path: Path | None, registry_db: Path | None) -> Path | None:
     """Resolve a registry override or derive a sibling for an explicit custom job store."""
     if registry_db is not None:
@@ -294,7 +304,12 @@ class ApprovalChannel:
     fenced_queue: Callable[[], AbstractContextManager[ApprovalQueue]] | None = None
     accepting: bool = True
     name: str = "projects-registry"
-    last_wait_outcome: WaitOutcome | None = None
+
+    @staticmethod
+    def _record_outcome(outcome: WaitOutcome) -> None:
+        box = _wait_outcome.get()
+        if box is not None:
+            box.value = outcome
 
     @contextmanager
     def bind(self, request: ApprovalRequest) -> Iterator[None]:
@@ -423,9 +438,8 @@ class ApprovalChannel:
         return self.registry.queue.consume_typed_ticket(ticket.approval_id, executor=executor)
 
     async def ask(self, prompt: str) -> bool:
-        self.last_wait_outcome = None
         if not self.accepting:
-            self.last_wait_outcome = WaitOutcome("closed")
+            self._record_outcome(WaitOutcome("closed"))
             return False
         decision = self._submit(_request.get(), prompt)
         if isinstance(decision, CardApproval):
@@ -436,28 +450,28 @@ class ApprovalChannel:
             while self.accepting:
                 current = self.registry.queue.get_ticket(ticket.approval_id)
                 if current is None:
-                    self.last_wait_outcome = WaitOutcome("closed")
+                    self._record_outcome(WaitOutcome("closed"))
                     return False
                 if current.status == "approved":
                     consumed = self._consume(ticket, executor)
                     if not consumed:
-                        self.last_wait_outcome = WaitOutcome("closed")
+                        self._record_outcome(WaitOutcome("closed"))
                     return consumed
                 if current.status == "rejected":
                     reason = current.decision.reason if current.decision else current.reason
-                    self.last_wait_outcome = WaitOutcome("rejected", current.actor, reason)
+                    self._record_outcome(WaitOutcome("rejected", current.actor, reason))
                     return False
                 if current.status != "pending":
-                    self.last_wait_outcome = WaitOutcome(
-                        "expired" if current.status == "expired" else "closed"
+                    self._record_outcome(
+                        WaitOutcome("expired" if current.status == "expired" else "closed")
                     )
                     return False
                 if current.expires_at <= datetime.now(UTC):
                     self.registry.queue.expire_ticket(ticket.approval_id)
-                    self.last_wait_outcome = WaitOutcome("expired")
+                    self._record_outcome(WaitOutcome("expired"))
                     return False
                 await asyncio.sleep(self.poll)
-            self.last_wait_outcome = WaitOutcome("closed")
+            self._record_outcome(WaitOutcome("closed"))
             return False
         finally:
             self.registry.close(ticket, "Native approval wait ended")

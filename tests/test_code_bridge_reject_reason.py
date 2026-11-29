@@ -1,59 +1,177 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
 from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
+from lazybridge.ext.approval import ApprovalDecision as TicketDecision
+from lazybridge.ext.approval import CardApproval
 
 from lazytools.code_bridge._approvals import RejectionReasonGate
-from lazytools.code_bridge._registry import WaitOutcome
+from lazytools.code_bridge._registry import ApprovalChannel
 
 
-@dataclass
-class _Channel:
-    last_wait_outcome: WaitOutcome | None = None
+def _request(command: str = "git status") -> ApprovalRequest:
+    return ApprovalRequest(
+        provider="claude", kind="tool", name="Bash", arguments={"command": command}
+    )
 
 
-class _Gate:
-    def __init__(self, outcome: WaitOutcome | None, decision: ApprovalDecision) -> None:
-        self.channel = _Channel()
-        self.outcome = outcome
-        self.decision = decision
+class _Queue:
+    def __init__(self, tickets: dict[str, list[Any]]) -> None:
+        self.tickets = tickets
+        self.expired: list[str] = []
+
+    def get_ticket(self, approval_id: str) -> Any:
+        values = self.tickets[approval_id]
+        return values.pop(0) if len(values) > 1 else values[0]
+
+    def expire_ticket(self, approval_id: str) -> None:
+        self.expired.append(approval_id)
+
+
+def _channel(ticket: Any, *, consumed: bool = True) -> ApprovalChannel:
+    queue = _Queue({ticket.approval_id: [ticket]})
+    registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
+    channel = ApprovalChannel(
+        registry, "job", "revision", "digest", timedelta(minutes=5), 0,
+        lambda: None, lambda: None, lambda: None,
+    )
+    channel._submit = lambda _request, _prompt: (  # type: ignore[method-assign]
+        SimpleNamespace(approval_id=ticket.approval_id), SimpleNamespace()
+    )
+    channel._consume = lambda *_args: consumed  # type: ignore[method-assign]
+    return channel
+
+
+class _AskGate:
+    def __init__(self, channel: ApprovalChannel) -> None:
+        self.channel = channel
 
     async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
-        self.channel.last_wait_outcome = self.outcome
-        return self.decision
+        with self.channel.bind(request):
+            allowed = await self.channel.ask("approve")
+        return ApprovalDecision.allow() if allowed else ApprovalDecision.deny()
 
 
-def _request() -> ApprovalRequest:
-    return ApprovalRequest(provider="claude", kind="tool", name="Bash", arguments={"command": "git status"})
+def _run(channel: ApprovalChannel, request: ApprovalRequest | None = None) -> ApprovalDecision:
+    return asyncio.run(RejectionReasonGate(_AskGate(channel))(request or _request()))
 
 
-def test_rejected_ticket_reason_reaches_deny_decision() -> None:
-    gate = RejectionReasonGate(_Gate(WaitOutcome("rejected", "operator", "use separate commands"),
-                                     ApprovalDecision.deny("denied by approver")))
+@pytest.mark.parametrize("use_decision", [True, False])
+def test_ask_rejection_uses_decision_reason_then_ticket_fallback(use_decision: bool) -> None:
+    decision = TicketDecision(
+        decider="operator", decided_at=datetime.now(UTC), verdict="rejected",
+        reason="decision reason",
+    )
+    ticket = SimpleNamespace(
+        approval_id="reject", status="rejected", actor="operator",
+        decision=decision if use_decision else None, reason="ticket reason",
+    )
 
-    decision = asyncio.run(gate(_request()))
+    result = _run(_channel(ticket))
 
-    assert decision.action == "deny"
-    assert decision.message == "Rejected by operator: use separate commands"
-
-
-def test_expired_ticket_gives_non_retry_guidance() -> None:
-    gate = RejectionReasonGate(_Gate(WaitOutcome("expired"), ApprovalDecision.deny()))
-
-    decision = asyncio.run(gate(_request()))
-
-    assert decision.message == "Approval ticket expired without a decision; do not retry the same command"
-
-
-def test_approved_ticket_still_allows() -> None:
-    gate = RejectionReasonGate(_Gate(None, ApprovalDecision.allow()))
-
-    assert asyncio.run(gate(_request())).action == "allow"
+    expected = "decision reason" if use_decision else "ticket reason"
+    assert result.message == f"Rejected by operator: {expected}"
 
 
-def test_card_approval_still_allows() -> None:
-    gate = RejectionReasonGate(_Gate(None, ApprovalDecision.allow_for_session()))
+@pytest.mark.parametrize("expired_by_time", [True, False])
+def test_ask_reports_expired_by_time_or_status(expired_by_time: bool) -> None:
+    ticket = SimpleNamespace(
+        approval_id="expired", status="pending" if expired_by_time else "expired",
+        expires_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+    channel = _channel(ticket)
 
-    assert asyncio.run(gate(_request())).action == "allow_session"
+    result = _run(channel)
+
+    assert result.message == (
+        "Approval ticket expired without a decision; do not retry the same command"
+    )
+    if expired_by_time:
+        assert channel.registry.queue.expired == ["expired"]
+
+
+@pytest.mark.parametrize("case", ["consume", "missing"])
+def test_failed_consume_and_missing_ticket_are_closed(case: str) -> None:
+    ticket = SimpleNamespace(
+        approval_id=case, status="approved", expires_at=datetime.now(UTC) + timedelta(minutes=1)
+    )
+    channel = _channel(ticket, consumed=False)
+    if case == "missing":
+        channel.registry.queue.tickets[case] = [None]
+
+    result = _run(channel)
+
+    assert result.action == "deny"
+    assert result.message == "Action denied by approval gate"
+
+
+def test_rejection_redacts_actor_and_secret_reason_and_truncates() -> None:
+    ticket = SimpleNamespace(
+        approval_id="secret", status="rejected", actor="token=actor-secret-value",
+        decision=None, reason="password=hunter2-secret " + "x" * 600,
+    )
+
+    result = _run(_channel(ticket))
+
+    assert result.message.startswith("Rejected by token=[redacted]: password=[redacted] ")
+    assert "hunter2" not in result.message
+    assert len(result.message.removeprefix("Rejected by token=[redacted]: ")) == 500
+
+
+def test_ceo_audit_prefix_is_not_shown_to_agent() -> None:
+    ticket = SimpleNamespace(
+        approval_id="ceo", status="rejected", actor="ceo", decision=None,
+        reason="actor=ceo mode=supervised class=push_branch: explain the change",
+    )
+
+    result = _run(_channel(ticket))
+
+    assert result.message == "Rejected by ceo: explain the change"
+
+
+def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
+    rejected = SimpleNamespace(
+        approval_id="r1", status="rejected", actor="operator", decision=None, reason="R1"
+    )
+    expired = SimpleNamespace(
+        approval_id="expired", status="expired",
+        expires_at=datetime.now(UTC) + timedelta(minutes=1),
+    )
+
+    async def run_both() -> tuple[ApprovalDecision, ApprovalDecision]:
+        first = RejectionReasonGate(_AskGate(_channel(rejected)))(_request("command one"))
+        second = RejectionReasonGate(_AskGate(_channel(expired)))(_request("command two"))
+        one, two = await asyncio.gather(first, second)
+        return one, two
+
+    one, two = asyncio.run(run_both())
+    assert one.message == "Rejected by operator: R1"
+    assert two.message == (
+        "Approval ticket expired without a decision; do not retry the same command"
+    )
+
+
+def test_real_card_approval_still_allows() -> None:
+    card = CardApproval(
+        card_id="card", chain=("owner",), task_id="job", action="run",
+        action_class="checks", actor="owner", invocation_id="invocation",
+        policy_digest="policy", request_digest="request", approved_at=datetime.now(UTC),
+    )
+    ticket = SimpleNamespace(approval_id="unused")
+    channel = _channel(ticket)
+    channel._submit = lambda _request, _prompt: card  # type: ignore[method-assign]
+
+    assert _run(channel).action == "allow"
+
+
+def test_getattr_refuses_internal_and_dunder_names() -> None:
+    wrapper = object.__new__(RejectionReasonGate)
+    with pytest.raises(AttributeError):
+        wrapper.__getattr__("gate")
+    with pytest.raises(AttributeError):
+        wrapper.__getattr__("__setstate__")
