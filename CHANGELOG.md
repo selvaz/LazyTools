@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
+
 ### Fixed
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 

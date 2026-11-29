@@ -1,6 +1,7 @@
 """Project dispatcher control for the orchestration MCP server."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -17,6 +18,10 @@ from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 _START_WAIT_SECONDS = 60.0
 _STORE_ENV_VARS = ("LAZYTOOLS_PROJECTS_STORE_DB", "LAZYTOOLS_CODE_BRIDGE_DB", "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB",
                    "LAZYTOOLS_KNOWLEDGE_DB")
+_WAKE_EVENT_KINDS = frozenset({
+    "landed", "land-failed", "failed", "blocked", "review-blocked", "reviewed",
+    "review-unavailable", "merged", "merge-held", "finished",
+})
 
 
 def _absolute(path: str) -> str:
@@ -63,6 +68,83 @@ def dispatch_status(project: str, *, projects_db: str | None = None, last_n: int
             "running_jobs": jobs, "pending_tickets": tickets, "running": owner is not None,
             "owner": owner, "events": events, "log_path": str(log_path),
             "launch_mode": launch_mode}
+
+
+def _wait_cursor(project: str, offset: int, tickets: set[str]) -> str:
+    raw = json.dumps({"project": project, "offset": offset, "tickets": sorted(tickets)},
+                     separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _read_wait_cursor(project: str, cursor: str) -> tuple[int, set[str]]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        value = json.loads(raw)
+        if value["project"] != project or not isinstance(value["offset"], int):
+            raise ValueError
+        return value["offset"], {str(item) for item in value.get("tickets", [])}
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("cursor is invalid or belongs to another project") from exc
+
+
+def dispatch_wait(project: str, *, timeout_s: int = 600, cursor: str = "",
+                  projects_db: str | None = None, db: str | Path | None = None,
+                  registry_db: str | Path | None = None) -> dict[str, Any]:
+    """Wait for a project ticket or an actionable dispatcher event."""
+    project = DispatchTools._project(project)
+    if not isinstance(timeout_s, int) or isinstance(timeout_s, bool) or timeout_s < 0:
+        raise ValueError("timeout_s must be a nonnegative integer")
+    if not isinstance(cursor, str):
+        raise ValueError("cursor must be a string")
+    lock = _dispatch.owner_lock(project, projects_db)
+    log_path = _store.results_dir() / f"dispatch-{lock.path.stem}.jsonl"
+    offset, seen_tickets = _read_wait_cursor(project, cursor) if cursor else (
+        log_path.stat().st_size if log_path.exists() else 0, set())
+    deadline = time.monotonic() + timeout_s
+    delay = 0.1
+    while True:
+        end_offset = log_path.stat().st_size if log_path.exists() else 0
+        dispatcher_events: list[dict[str, Any]] = []
+        if end_offset < offset:
+            offset = 0
+        try:
+            with log_path.open("rb") as log:
+                log.seek(offset)
+                for line in log:
+                    try:
+                        event = json.loads(line)
+                    except (UnicodeDecodeError, ValueError):
+                        continue
+                    if isinstance(event, dict) and event.get("kind") in _WAKE_EVENT_KINDS:
+                        dispatcher_events.append(event)
+        except FileNotFoundError:
+            end_offset = 0
+
+        tasks = _dispatch._tasks(ProjectTaskService(projects_db), project)
+        with _store.build_store(Path(db).expanduser() if db else None) as store:
+            project_jobs = {str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=True)
+                            if str(job.get("task_id") or "").startswith(project + "/")}
+        principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(project,))
+        launcher = _dispatch_launch.BridgeLauncher(
+            str(db) if db else None, principal, project,
+            registry_db=str(registry_db) if registry_db else None,
+        )
+        tickets = [ticket for ticket in launcher.pending() if str(ticket.get("job_id")) in project_jobs]
+        ticket_ids = {str(ticket.get("approval_id") or ticket.get("ticket_id") or ticket.get("id"))
+                      for ticket in tickets}
+        new_tickets = [ticket for ticket in tickets
+                       if str(ticket.get("approval_id") or ticket.get("ticket_id") or ticket.get("id"))
+                       not in seen_tickets]
+        events = [*dispatcher_events, *({"kind": "ticket", "ticket": ticket} for ticket in new_tickets)]
+        counts = dict(Counter(task.status for task in tasks))
+        summary = ", ".join(f"{status}={count}" for status, count in sorted(counts.items())) or "no tasks"
+        if events:
+            return {"events": events, "cursor": _wait_cursor(project, end_offset, seen_tickets | ticket_ids),
+                    "summary": summary}
+        if time.monotonic() >= deadline:
+            return {"events": [], "cursor": cursor, "summary": summary}
+        time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+        delay = min(delay * 2, 5.0)
 
 
 def dispatch_stop(project: str, *, projects_db: str | None = None) -> dict[str, Any]:
@@ -128,6 +210,11 @@ class DispatchTools:
         """Read the project board, running jobs, tickets, owner and recent dispatcher events."""
         return dispatch_status(project, projects_db=self.projects_db, last_n=last_n,
                                launch_mode=self.launch_mode)
+
+    def dispatch_wait(self, project: str, timeout_s: int = 600, cursor: str = "") -> dict[str, Any]:
+        """Block until a project ticket or actionable dispatcher event arrives."""
+        return dispatch_wait(project, timeout_s=timeout_s, cursor=cursor,
+                             projects_db=self.projects_db)
 
     def dispatch_doctor(self, project: str, repo_roots: dict[str, str] | None = None,
                         land: bool = False, cwd: str | None = None,
@@ -234,7 +321,7 @@ class DispatchTools:
     def as_tools(self) -> list[Any]:
         from lazybridge import Tool
 
-        methods: list[Any] = [self.dispatch_status, self.dispatch_doctor]
+        methods: list[Any] = [self.dispatch_status, self.dispatch_wait, self.dispatch_doctor]
         if self.allow_write:
             methods.extend([self.dispatch_start, self.dispatch_stop, self.bridge_cloud_sync, self.bridge_resync])
         return [Tool.wrap(method, name=method.__name__) for method in methods]
