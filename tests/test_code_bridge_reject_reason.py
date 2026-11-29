@@ -15,9 +15,7 @@ from lazytools.code_bridge._registry import ApprovalChannel
 
 
 def _request(command: str = "git status") -> ApprovalRequest:
-    return ApprovalRequest(
-        provider="claude", kind="tool", name="Bash", arguments={"command": command}
-    )
+    return ApprovalRequest(provider="claude", kind="tool", name="Bash", arguments={"command": command})
 
 
 class _Queue:
@@ -37,11 +35,19 @@ def _channel(ticket: Any, *, consumed: bool = True) -> ApprovalChannel:
     queue = _Queue({ticket.approval_id: [ticket]})
     registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
     channel = ApprovalChannel(
-        registry, "job", "revision", "digest", timedelta(minutes=5), 0,
-        lambda: None, lambda: None, lambda: None,
+        registry,
+        "job",
+        "revision",
+        "digest",
+        timedelta(minutes=5),
+        0,
+        lambda: None,
+        lambda: None,
+        lambda: None,
     )
     channel._submit = lambda _request, _prompt: (  # type: ignore[method-assign]
-        SimpleNamespace(approval_id=ticket.approval_id), SimpleNamespace()
+        SimpleNamespace(approval_id=ticket.approval_id),
+        SimpleNamespace(),
     )
     channel._consume = lambda *_args: consumed  # type: ignore[method-assign]
     return channel
@@ -54,6 +60,7 @@ class _AskGate:
     async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
         with self.channel.bind(request):
             allowed = await self.channel.ask("approve")
+        await asyncio.sleep(0)
         return ApprovalDecision.allow() if allowed else ApprovalDecision.deny()
 
 
@@ -64,12 +71,17 @@ def _run(channel: ApprovalChannel, request: ApprovalRequest | None = None) -> Ap
 @pytest.mark.parametrize("use_decision", [True, False])
 def test_ask_rejection_uses_decision_reason_then_ticket_fallback(use_decision: bool) -> None:
     decision = TicketDecision(
-        decider="operator", decided_at=datetime.now(UTC), verdict="rejected",
+        decider="operator",
+        decided_at=datetime.now(UTC),
+        verdict="rejected",
         reason="decision reason",
     )
     ticket = SimpleNamespace(
-        approval_id="reject", status="rejected", actor="operator",
-        decision=decision if use_decision else None, reason="ticket reason",
+        approval_id="reject",
+        status="rejected",
+        actor="operator",
+        decision=decision if use_decision else None,
+        reason="ticket reason",
     )
 
     result = _run(_channel(ticket))
@@ -81,25 +93,22 @@ def test_ask_rejection_uses_decision_reason_then_ticket_fallback(use_decision: b
 @pytest.mark.parametrize("expired_by_time", [True, False])
 def test_ask_reports_expired_by_time_or_status(expired_by_time: bool) -> None:
     ticket = SimpleNamespace(
-        approval_id="expired", status="pending" if expired_by_time else "expired",
+        approval_id="expired",
+        status="pending" if expired_by_time else "expired",
         expires_at=datetime.now(UTC) - timedelta(seconds=1),
     )
     channel = _channel(ticket)
 
     result = _run(channel)
 
-    assert result.message == (
-        "Approval ticket expired without a decision; do not retry the same command"
-    )
+    assert result.message == ("Approval ticket expired without a decision; do not retry the same command")
     if expired_by_time:
         assert channel.registry.queue.expired == ["expired"]
 
 
 @pytest.mark.parametrize("case", ["consume", "missing"])
 def test_failed_consume_and_missing_ticket_are_closed(case: str) -> None:
-    ticket = SimpleNamespace(
-        approval_id=case, status="approved", expires_at=datetime.now(UTC) + timedelta(minutes=1)
-    )
+    ticket = SimpleNamespace(approval_id=case, status="approved", expires_at=datetime.now(UTC) + timedelta(minutes=1))
     channel = _channel(ticket, consumed=False)
     if case == "missing":
         channel.registry.queue.tickets[case] = [None]
@@ -112,8 +121,11 @@ def test_failed_consume_and_missing_ticket_are_closed(case: str) -> None:
 
 def test_rejection_redacts_actor_and_secret_reason_and_truncates() -> None:
     ticket = SimpleNamespace(
-        approval_id="secret", status="rejected", actor="token=actor-secret-value",
-        decision=None, reason="password=hunter2-secret " + "x" * 600,
+        approval_id="secret",
+        status="rejected",
+        actor="token=actor-secret-value",
+        decision=None,
+        reason="password=hunter2-secret " + "x" * 600,
     )
 
     result = _run(_channel(ticket))
@@ -123,19 +135,29 @@ def test_rejection_redacts_actor_and_secret_reason_and_truncates() -> None:
     assert len(result.message.removeprefix("Rejected by token=[redacted]: ")) == 500
 
 
-@pytest.mark.parametrize(("reason", "expected"), [
-    (
-        "actor=ceo mode=supervised class=push_branch: explain the change",
-        "Rejected by ceo: explain the change",
-    ),
-    (
-        "actor=ceo mode=supervised class=push_branch",
-        "Rejected by ceo: ticket rejected without a reason",
-    ),
-])
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (
+            "actor=ceo mode=supervised class=push_branch: explain the change",
+            "Rejected by ceo: explain the change",
+        ),
+        (
+            "actor=ceo mode=supervised class=push_branch: explain the change\nwith context",
+            "Rejected by ceo: explain the change\nwith context",
+        ),
+        (
+            "actor=ceo mode=supervised class=push_branch",
+            "Rejected by ceo: ticket rejected without a reason",
+        ),
+    ],
+)
 def test_ceo_audit_prefix_is_not_shown_to_agent(reason: str, expected: str) -> None:
     ticket = SimpleNamespace(
-        approval_id="ceo", status="rejected", actor="ceo", decision=None,
+        approval_id="ceo",
+        status="rejected",
+        actor="ceo",
+        decision=None,
         reason=reason,
     )
 
@@ -148,20 +170,25 @@ def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
     expires = datetime.now(UTC) + timedelta(minutes=1)
     pending_one = SimpleNamespace(approval_id="r1", status="pending", expires_at=expires)
     pending_two = SimpleNamespace(approval_id="r2", status="pending", expires_at=expires)
-    rejected_one = SimpleNamespace(
-        approval_id="r1", status="rejected", actor="operator", decision=None, reason="R1"
+    rejected_one = SimpleNamespace(approval_id="r1", status="rejected", actor="operator", decision=None, reason="R1")
+    rejected_two = SimpleNamespace(approval_id="r2", status="rejected", actor="operator", decision=None, reason="R2")
+    queue = _Queue(
+        {
+            "r1": [pending_one, pending_one, pending_one, rejected_one],
+            "r2": [pending_two, rejected_two],
+        }
     )
-    rejected_two = SimpleNamespace(
-        approval_id="r2", status="rejected", actor="operator", decision=None, reason="R2"
-    )
-    queue = _Queue({
-        "r1": [pending_one, pending_one, pending_one, rejected_one],
-        "r2": [pending_two, rejected_two],
-    })
     registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
     channel = ApprovalChannel(
-        registry, "job", "revision", "digest", timedelta(minutes=5), 0.001,
-        lambda: None, lambda: None, lambda: None,
+        registry,
+        "job",
+        "revision",
+        "digest",
+        timedelta(minutes=5),
+        0.001,
+        lambda: None,
+        lambda: None,
+        lambda: None,
     )
 
     def submit(request: ApprovalRequest, _prompt: str) -> tuple[Any, Any]:
@@ -177,16 +204,24 @@ def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
         return one, two
 
     one, two = asyncio.run(run_both())
-    # A channel-level shared outcome field is overwritten by R2 before the first call reads R1.
+    # The gate yields after ask, so a channel-level shared outcome field is overwritten by R2
+    # before the first wrapper can read R1.
     assert one.message == "Rejected by operator: R1"
     assert two.message == "Rejected by operator: R2"
 
 
 def test_real_card_approval_still_allows() -> None:
     card = CardApproval(
-        card_id="card", chain=("owner",), task_id="job", action="run",
-        action_class="checks", actor="owner", invocation_id="invocation",
-        policy_digest="policy", request_digest="request", approved_at=datetime.now(UTC),
+        card_id="card",
+        chain=("owner",),
+        task_id="job",
+        action="run",
+        action_class="checks",
+        actor="owner",
+        invocation_id="invocation",
+        policy_digest="policy",
+        request_digest="request",
+        approved_at=datetime.now(UTC),
     )
     ticket = SimpleNamespace(approval_id="unused")
     channel = _channel(ticket)
