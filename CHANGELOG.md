@@ -10,6 +10,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [0.17.0] - 2026-11-29
 
+Requires LazyBridge >= 1.11.0.
+
 ### Added
 - Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
 - Bundled the orchestrator agent skill and its reference guides (#477).
@@ -18,6 +20,20 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added `dispatch-status` and `dispatch-stop` CLI commands (#491).
 - Added MCP tools to resynchronize bridge jobs and cloud state (#497).
 - Added `pr-update` to merge the default branch into a pull request branch before landing (#505).
+- Made cloud dispatch accept open tasks that omit fields supplied by checkout defaults (#487).
+- Corrected dispatcher doctor checks so task problems are reported accurately (#490).
+- Added fixed-timeout task checks for dispatcher validation (#492).
+- Kept the orchestrator skill's operational lessons current (#495).
+- Required a clean bot review before the workspace merge gate accepts a pull request (#501).
+- Included work from the default branch when dispatcher tasks start from an up-to-date base (#504).
+- Improved cloud polling and detached-run recovery (#507).
+- Avoided waiting on rate-limited cloud jobs when capacity is available (#508).
+- Kept dispatcher branches current with main before merging changes (#509).
+- Improved dispatcher handling of cloud jobs that stall during test execution (#510).
+- Updated the orchestrator skill with lessons from dispatcher work (#512).
+- Recovered cancelled dispatcher jobs and recorded their outcomes correctly (#513).
+- Improved task failure handling so dependent tasks are marked consistently (#514).
+- Fixed parsing of shell commands containing split-command syntax (#515).
 
 ### Changed
 - Kept pull request documentation builds from cancelling one another or the main deployment (#478).
@@ -46,6 +62,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Allowed cancelled, unclaimed tasks to be recorded as landed (#506).
 - Removed stale detached-launch queue entries and recovered dead launchers safely (#507).
 - Reused cloud jobs before checking capacity and tolerated extended rate limiting during polling (#489).
+- Fixed dispatch task checks to use a bounded timeout (#492).
+- Prevented dependent tasks from continuing after a prerequisite fails (#508).
+- Recovered finished cloud tasks whose completion signal was missing (#510).
 
 ## [0.16.0] - 2026-11-28
 
