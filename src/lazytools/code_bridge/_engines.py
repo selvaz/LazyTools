@@ -170,6 +170,8 @@ def build_codex_engine(
     from lazybridge.engines.codex.app_server import CodexAppServerClient
     from lazybridge.engines.coding import CodingAgentConfig
 
+    from lazytools.connectors.code_support._codex import resolve_codex_bin
+
     class JobClient(CodexAppServerClient):
         def _spawn_command(self, config_overrides: tuple[str, ...] = ()) -> tuple[str, ...]:
             if launch.report is None and not shell:
@@ -220,7 +222,9 @@ def build_codex_engine(
             policy_credential_id=UUID(credential_id) if credential_id else None,
         )
     else:
-        client = JobClient()
+        executable = resolve_codex_bin()
+        command = (executable, "app-server") if executable else None
+        client = JobClient(command)
     return _make_codex_engine(
         model=model,
         cwd=cwd,

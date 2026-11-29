@@ -214,10 +214,27 @@ class DispatchTools:
             raise PermissionError("dispatch_stop requires --allow-unsafe")
         return dispatch_stop(project, projects_db=self.projects_db)
 
+    def bridge_cloud_sync(self) -> dict[str, Any]:
+        """Poll live cloud jobs and land finished jobs that requested landing."""
+        if not self.allow_write:
+            raise PermissionError("bridge_cloud_sync requires --allow-unsafe")
+        rows = cli.sync_cloud_jobs(None)
+        jobs = [{"job_id": str(row["job_id"]), "outcome": str(row["action"]),
+                 "detail": str(row["detail"])} for row in rows]
+        return {"jobs": jobs, "ok": not any(job["outcome"].endswith("-failed") for job in jobs)}
+
+    def bridge_resync(self, job_id: str, reason: str) -> dict[str, Any]:
+        """Recover a cloud job that was failed by a provider polling error."""
+        if not self.allow_write:
+            raise PermissionError("bridge_resync requires --allow-unsafe")
+        job = cli.resync_job(None, job_id, reason)
+        detail = str(job.get("error") or job.get("cloud_status") or job.get("result") or "")
+        return {"job_id": str(job["job_id"]), "outcome": str(job["status"]), "detail": detail}
+
     def as_tools(self) -> list[Any]:
         from lazybridge import Tool
 
         methods: list[Any] = [self.dispatch_status, self.dispatch_doctor]
         if self.allow_write:
-            methods.extend([self.dispatch_start, self.dispatch_stop])
+            methods.extend([self.dispatch_start, self.dispatch_stop, self.bridge_cloud_sync, self.bridge_resync])
         return [Tool.wrap(method, name=method.__name__) for method in methods]

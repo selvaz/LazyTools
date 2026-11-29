@@ -51,11 +51,18 @@ _POWERSHELL = re.compile(
     r'(?:"C:/+Windows/+System32/+WindowsPowerShell/+v1\.0/+powershell\.exe"'
     r'|C:/+Windows/+System32/+WindowsPowerShell/+v1\.0/+powershell\.exe'
     r'|"C:/+Program Files/+PowerShell/+7/+pwsh\.exe"|powershell(?:\.exe)?|pwsh(?:\.exe)?)'
-    r'(?:(?: +-(?:NoProfile|NonInteractive|NoLogo)))* +-(?:Command|c) +(.+)', re.IGNORECASE,
+    r'(?:(?: +-(?:NoProfile|NonInteractive|NoLogo)))* +-(?:Command|c) +(.+)', re.IGNORECASE | re.DOTALL,
 )
 _CMD = re.compile(r'(?:(?:C:/+Windows/+System32/+)?cmd\.exe|"C:/+Windows/+System32/+cmd\.exe") +/c +(.+)', re.IGNORECASE)
 _SHELL_PAYLOAD = re.compile(r"""(?:'([^']+)'|"([^"]+)")""")
 _SHELL_BINARIES = {"powershell", "pwsh", "cmd", "sh", "bash", "dash", "zsh", "ksh", "fish"}
+_POWERSHELL_EXIT_GUARD = re.compile(
+    r"[ \t]*if[ \t]*\([ \t]*\$LASTEXITCODE[ \t]+-ne[ \t]+0[ \t]*\)[ \t]*"
+    r"\{[ \t]*exit[ \t]+\$LASTEXITCODE[ \t]*\}[ \t]*",
+    # ASCII-only case folding: Unicode lookalikes (U+017F, U+0131) must not match.
+    re.IGNORECASE | re.ASCII,
+)
+_POWERSHELL_VERTICAL_SPACE = re.compile(r''''[^']*'|"[^"]*"|([\x0b\x0c\x1c-\x1e\x85\u2028\u2029])''')
 _SHELL_META = re.compile(r'[;&|<>()`$%!^*?\[\]{}"\x00-\x1f\x7f]')
 # Trailing `> file`, `>> file`, `2> file` and `2>&1`. The targets hold no quotes,
 # so a match cannot start inside a quoted argument that is closed later.
@@ -249,6 +256,16 @@ def compound_requests(request: ApprovalRequest, checkout: Path) -> list[Approval
     # cmd.exe has different command and quoting semantics.
     if shell == "cmd":
         return None
+    if request.provider == "codex" and any(match[1] for match in _POWERSHELL_VERTICAL_SPACE.finditer(text)):
+        return None
+    if shell == "powershell":
+        # Only LF and CRLF delimit guard lines in PowerShell. Other vertical
+        # whitespace must not create segments that the shell would not execute.
+        lines = re.split(r"\r?\n", text)
+        text = "\n".join(
+            line for index, line in enumerate(lines)
+            if not (0 < index < len(lines) - 1 and _POWERSHELL_EXIT_GUARD.fullmatch(line))
+        )
     split = split_command(text)
     if split is None or len(split.segments) < 2:
         return None
