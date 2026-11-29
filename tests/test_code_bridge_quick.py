@@ -114,20 +114,27 @@ def test_provider_lists_quick():
     assert any(tool.name == "bridge_quick" and tool.policy_grant == "edit" for tool in tools)
 
 
-def test_job_parses_real_cli_record_sequence(monkeypatch, tmp_path):
-    result = tmp_path / "result.txt"
-    result.write_text("verdict: no-blocking", encoding="utf-8")
-    records = [
-        {"job_id": "abc123456", "short_id": "abc12345", "where": "local", "engine": "claude", "cwd": str(tmp_path)},
-        {"event": "result", "job_id": "abc123456", "status": "done", "result_path": str(result), "error": None},
-    ]
+def test_job_parses_real_cli_record_sequence(monkeypatch, tmp_path, capsys):
+    import _code_bridge_fakes as fakes
+    from lazytools.code_bridge.cli import main
+
+    monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_POLL_SECONDS", "0.05")
+    script = fakes.install(monkeypatch)
+    script.text = "verdict: no-blocking"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    code = main(["run", "--engine", "codex", "--cwd", str(repo), "--task", "review",
+                 "--root", str(tmp_path), "--db", str(tmp_path / "store.sqlite"), "--json"])
+    captured = capsys.readouterr()
+    assert code == 0
     calls = []
     def run(argv, **kwargs):
         calls.append(argv)
-        return CompletedProcess(argv, 0, "\n".join(json.dumps(r) for r in records), "")
+        return CompletedProcess(argv, code, captured.out, captured.err)
     monkeypatch.setattr(_quick, "_run", run)
-    job = _quick._job("review", tmp_path, "basic", "local", review_of="writer", engine="claude")
-    assert job["engine"] == "claude" and job["result"] == "verdict: no-blocking"
+    job = _quick._job("review", repo, "basic", "local", review_of="writer", engine="codex")
+    assert job["engine"] == "codex" and "verdict: no-blocking" in job["result"]
     assert "--review-of" in calls[0] and "--engine" not in calls[0]
 
 
