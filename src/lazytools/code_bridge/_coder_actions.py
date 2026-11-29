@@ -86,7 +86,7 @@ _GIT_LFS_DEFAULTS = {
     "filter.lfs.process": "git-lfs filter-process",
 }
 _GIT_HOOKS = {
-    "post-index-change", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+    "post-checkout", "post-index-change", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
     "reference-transaction", "pre-auto-gc",
 }
 _SENSITIVE_ADD_NAMES = ("*.jks", "id_*", "*credential*")
@@ -417,6 +417,8 @@ def _git_metadata(cwd: Path, *, checkout: Path | None = None) -> tuple[Path, Pat
 
 def _git_execution_is_local(cwd: Path, common_dir: Path, *, writes: bool, merge: bool = False) -> bool:
     config = f"{_GIT_EXEC_CONFIG}|{_GIT_MERGE_CONFIG}" if merge else _GIT_EXEC_CONFIG
+    if writes:
+        config += r"|^hook\..+\.command$"
     try:
         settings = subprocess.run(
             ["git", "config", "--show-scope", "--get-regexp", config],
@@ -582,7 +584,8 @@ class Workspace:
         if self.git_metadata is None or _git_metadata(cwd, checkout=self.cwd) != self.git_metadata:
             return None
         if not _git_execution_is_local(
-            cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge"}, merge=subcommand == "merge",
+            cwd, self.git_metadata[1], writes=subcommand in {"add", "commit", "merge", "rm", "restore", "checkout"},
+            merge=subcommand == "merge",
         ):
             return None
         if subcommand == "add":

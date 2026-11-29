@@ -157,6 +157,47 @@ def channel_for(registry, cwd, job_id, *, network="on"):
     )
 
 
+@pytest.mark.parametrize(("command", "hook"), [
+    ("git checkout -- tracked.txt", "post-checkout"),
+    ("git restore tracked.txt", "post-index-change"),
+    ("git restore --staged tracked.txt", "post-index-change"),
+    ("git rm --cached tracked.txt", "post-index-change"),
+])
+def test_checkout_local_card_refuses_git_hooks(autonomy_registry, command, hook):
+    cwd, registry = autonomy_registry
+    (cwd / "tracked.txt").touch()
+    git(cwd, "add", "tracked.txt")
+    git(cwd, "commit", "-m", "Track fixture")
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "checkout-hook")
+    req = request(cwd, command, provider="codex")
+    clean = channel._submit(req, command)
+    assert isinstance(clean, CardApproval) and clean.action_class == "checkout_local"
+
+    script = cwd / ".git" / "hooks" / hook
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    decision = channel._submit(req, command)
+    assert isinstance(decision, tuple)
+    ticket, _ = decision
+    assert ticket.status == "pending"
+    assert ticket.request.payload["ticket_class"] != "checkout_local"
+
+
+def test_checkout_local_refuses_configured_git_hooks(autonomy_registry):
+    cwd, registry = autonomy_registry
+    (cwd / "tracked.txt").touch()
+    git(cwd, "add", "tracked.txt")
+    assert configure(registry, "supervised") == 0
+    channel = channel_for(registry, cwd, "configured-hook")
+    git(cwd, "config", "hook.fixture.command", "true")
+    git(cwd, "config", "hook.fixture.event", "post-checkout")
+    command = "git checkout -- tracked.txt"
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    assert isinstance(decision, tuple) and decision[0].status == "pending"
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
 @pytest.mark.parametrize(("preset", "ticket_class"), [
     ("with-production", "delete_files"),
     ("solo-dev", "package_install"),
