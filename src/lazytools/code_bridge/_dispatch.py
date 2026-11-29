@@ -1023,10 +1023,9 @@ class Dispatcher:
                             job_id=job_ref)
             else:
                 try:
-                    family = str(receipt.get("engine_family") or "codex")
-                    author = "claude" if family == "claude_code" else family
-                    base_name = str(job.get("pr_base") or job.get("branch") or "main")
-                    base = self.launcher._git(review_cwd, "rev-parse", f"origin/{base_name}")  # type: ignore[attr-defined]
+                    family = cast(Engine, receipt.get("engine_family") or "codex")
+                    author = _routing.bridge_engine(family)
+                    base = str(job["base_commit"])
                     head = str(job["pushed_sha"])
                     review = self.launcher.independent_review(  # type: ignore[attr-defined]
                         review_cwd, job_ref, author, base, head, str(job["pr_url"]),
@@ -1046,6 +1045,8 @@ class Dispatcher:
                             followup = repair.model_copy(update={
                                 "repair_checkout": str(review_cwd), "cloud_branch": job["landed_branch"],
                                 "cloud_pr_url": job["pr_url"], "engine": author, "fresh": True,
+                                "preserved_base": base, "preserved_commit": head,
+                                "wait_for_budget": False, "not_before": None,
                             })
                             failure, cls = detail, "check"
                         else:
@@ -1324,6 +1325,34 @@ class Dispatcher:
                 self._event("published", task.task_id, published, job_id=str(job_ref))
         else:
             publish_error = None
+        # A cloud landing repaired in a local checkout is pushed directly back
+        # to its PR branch and therefore never enters _settle_cloud again.  Run
+        # the independent review here so every repaired head receives the same
+        # bounded review/repair cycle as the original cloud head.
+        if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
+                and previous.cloud_pr_url):
+            try:
+                author = _routing.bridge_engine(cast(Engine, receipt.get("engine_family") or "codex"))
+                base = previous.preserved_base or str(receipt.get("base_commit") or "")
+                head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                review = self.launcher.independent_review(  # type: ignore[attr-defined]
+                    cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
+                )
+                if review["status"] == "unavailable":
+                    self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
+                elif review.get("verdict") == "no-blocking":
+                    self._event("reviewed", task.task_id,
+                                f"verdict=no-blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+                else:
+                    detail = review.get("body") or "independent review found blocking issues"
+                    if self._repair_retry(task, previous, detail):
+                        accepted, failure_reason, cls = False, detail, "check"
+                    else:
+                        self._event("review-blocked", task.task_id,
+                                    f"verdict=blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+            except Exception as exc:
+                self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
+                            job_id=str(job_ref))
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)

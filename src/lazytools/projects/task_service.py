@@ -1017,6 +1017,11 @@ class ProjectTaskService:
             dispatch.pop("pending_landing")
             dispatch["landing_result"] = {"pr_url": continuation.cloud_pr_url, "error": None}
             dispatch["review_blocked"] = reason
+            # Completion releases the claim and marks an accepted task done.  A
+            # blocking landing review reverses that acceptance until its repair
+            # has itself been accepted, so make the task claimable again and
+            # keep its dependants waiting.
+            _release(task)
             _queue_continuation(task, continuation, reason)
             task.save(store, self.clock())
 
