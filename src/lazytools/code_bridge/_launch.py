@@ -69,7 +69,8 @@ def _compile(
         from lazybridge.engines.codex.app_server import codex_executable
         from lazybridge.engines.codex.policy_launch import runtime_revision
 
-        executable = Path(codex_executable()).resolve(strict=True)
+        selected = codex_executable()
+        executable = Path(selected).resolve(strict=True)
         revision = runtime_revision(str(executable))
     else:
         from claude_agent_sdk import ClaudeAgentOptions

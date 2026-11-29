@@ -10,6 +10,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from lazybridge import Envelope
@@ -521,19 +522,45 @@ def test_release_receipt_matches_runtime_and_policy(tmp_path, monkeypatch):
     path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT", str(path))
     script = fakes.install(monkeypatch)
+    from lazybridge.engines.codex import app_server
+
+    admitted = []
+    selected = codex_executable()
+    monkeypatch.setattr(app_server, "codex_executable", lambda: selected)
+    monkeypatch.setattr(
+        "lazytools.connectors.code_support._codex.resolve_codex_bin",
+        lambda: pytest.fail("governed launch must use the admission resolver"),
+    )
+
+    def admit(policy, executable, release_report):
+        admitted.append((policy, executable, release_report))
+        return SimpleNamespace(policy=policy)
+
+    async def run_admitted(_client, launch, kwargs):
+        assert launch.policy is current_policy_context().effective_policy
+        return "admitted"
+
+    monkeypatch.setattr(app_server.PolicyLaunch, "admit", admit)
+    monkeypatch.setattr(app_server.CodexAppServerClient, "_run_policy_launch", run_admitted)
 
     async def turn(engine, prompt, name):
         from lazybridge import Envelope
 
         assert current_policy_context().effective_policy.profile == "read"
+        result = await engine.kwargs["client"].run(
+            prompt=prompt, model=None, cwd=str(repo), dynamic_tools=[], on_tool_call=None,
+        )
+        assert result == "admitted"
         return Envelope(payload="governed")
 
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     result = _jobs.run_job(engine_name="codex", cwd=str(repo), root=str(tmp_path), task="Read", profile="review")
-    assert result.status == "done"
+    assert result.status == "done", result
     assert record(result.job_id)["launch_mode"] == "governed"
     assert record(result.job_id)["release_receipt"]
     assert script.kwargs["client"].policy_release_report == path
+    assert len(admitted) == 1
+    assert admitted[0][1:] == (selected, path)
     for key in ("runtime_revision", "policy_revision"):
         path.write_text(json.dumps({**report, key: "stale"}), encoding="utf-8")
         with pytest.raises(ValueError, match="Governed local launch refused"):

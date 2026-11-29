@@ -12,6 +12,7 @@ Placement = Literal["local", "cloud"]
 RequestedPlacement = Literal["local", "cloud", "auto"]
 TIERS = ("basic", "writing", "thinking", "critical")
 PLACEMENTS = ("local", "cloud")
+REQUESTED_PROFILES = ("default", "review", "read", "edit", "edit-and-run")
 _TEXT_FIELDS = (
     "task_id", "parent_id", "requested_profile", "placement_reason", "preflight_ref",
     "repo", "assigned_branch", "review_of", "title",
@@ -32,7 +33,8 @@ def release_recovered_dependents(tasks: list[dict[str, Any]]) -> list[str]:
     released = []
     for key, task in indexed.items():
         root = task.get("failed_dependency_id")
-        if root and task.get("status") == "failed" and indexed.get(root, {}).get("status") not in ("failed", "cancelled"):
+        if (root and task.get("status") == "failed"
+                and indexed.get(root, {}).get("status") not in ("failed", "cancelled")):
             task.update(status="todo", error="", completed_at=None)
             task.pop("failed_dependency_id", None)
             released.append(key)
@@ -100,6 +102,8 @@ def plan_fields(task: dict[str, Any]) -> dict[str, Any]:
             fields[name] = value.strip()
     if "task_id" in fields and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", fields["task_id"]):
         raise ValueError("task_id must contain only letters, digits, underscores, periods or hyphens")
+    if "requested_profile" in fields and fields["requested_profile"] not in REQUESTED_PROFILES:
+        raise ValueError(f"invalid requested_profile: {fields['requested_profile']!r}")
     for name, choices in (
         ("tier", TIERS), ("requested_placement", (*PLACEMENTS, "auto")), ("effective_placement", PLACEMENTS)
     ):

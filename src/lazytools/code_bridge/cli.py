@@ -22,7 +22,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from lazybridge import Store
 from lazybridge.ext.approval import ApprovalTicket
@@ -346,6 +346,21 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             limit = slot_config.limits.get(args.engine) or len(holders)
             print(str(EngineBusy(args.engine, limit, holders)), file=sys.stderr)
             return 2
+    try:
+        claim = _task.load(args.task_id, args.claim_token, state="intent")
+        resolver = claim.launch if claim else _launch.resolve_launch
+        launch = resolver(
+            args.engine,
+            resolved_cwd,
+            args.profile,
+            args.network,
+            args.launch_mode,
+            review=bool(args.review_of or args.intentional_review),
+        )
+        _jobs.check_codex_worktree(args.engine, resolved_cwd, launch)
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     # Hand the child absolute paths, so nothing depends on its working directory.
     args.root = str(root)
     args.cwd = str(resolved_cwd)
@@ -363,20 +378,6 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             return 2
         args.task = "@" + str(snapshot.resolve())  # absolute: nothing depends on the child's cwd
     log_path = out_dir / f"{job_id}.log"
-    try:
-        claim = _task.load(args.task_id, args.claim_token, state="intent")
-        resolver = claim.launch if claim else _launch.resolve_launch
-        launch = resolver(
-            args.engine,
-            resolved_cwd,
-            args.profile,
-            args.network,
-            args.launch_mode,
-            review=bool(args.review_of or args.intentional_review),
-        )
-    except (OSError, ValueError, ImportError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
     store = _store.build_store(_db_path(args))
     args.registry_db = registry_db
     if args.db:
@@ -393,7 +394,18 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             registry_db=registry_db,
         ),
     )
-    pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    launcher_pid = os.getpid()
+    if args.wait_for_slot:
+        _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid)
+    try:
+        pid = _spawn_detached(_child_argv(args, job_id), log_path)
+    except BaseException as exc:
+        if args.wait_for_slot:
+            reason = f"could not spawn detached worker: {type(exc).__name__}: {exc}"
+            _jobs.record_detached_refusal(_db_path(args), job_id, task, reason)
+        raise
+    if args.wait_for_slot:
+        _store.publish_detached_pid(store, job_id, pid, owner_pid=launcher_pid)
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
@@ -1540,22 +1552,33 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
         time.sleep(args.interval)
 
 
-def _cmd_resync(args: argparse.Namespace) -> int:
-    store = _store.build_store(_db_path(args))
+class _ResyncJobNotFoundError(ValueError):
+    pass
+
+
+def resync_job(db_path: Path | None, job_id: str, reason: str | None = None) -> dict[str, Any]:
+    """Re-check a cloud job failed by a provider polling error."""
+    store = _store.build_store(db_path)
     registry = _store.build_job_registry(store)
-    job = _jobs.find_job(store, registry, args.job_id)
+    job = _jobs.find_job(store, registry, job_id)
     if job is None:
-        print(f"no job found matching {args.job_id!r}", file=sys.stderr)
-        return 1
+        raise _ResyncJobNotFoundError(f"no job found matching {job_id!r}")
     if not _cloud.is_cloud(job):
-        print(f"job {args.job_id} is a local job", file=sys.stderr)
-        return 2
+        raise ValueError(f"job {job_id} is a local job")
+    job = _cloud.resync(store, registry, job)
+    _record_intervention(store, str(job["job_id"]), "resync", reason)
+    return job
+
+
+def _cmd_resync(args: argparse.Namespace) -> int:
     try:
-        job = _cloud.resync(store, registry, job)
-    except _cloud.CloudError as exc:
+        job = resync_job(_db_path(args), args.job_id, args.reason)
+    except _ResyncJobNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (ValueError, _cloud.CloudError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    _record_intervention(store, str(job["job_id"]), "resync", args.reason)
     if args.json:
         _cloud_json(job)
     else:
@@ -1685,18 +1708,25 @@ def _cmd_land(args: argparse.Namespace, store: Any, registry: Any, job: dict[str
     return 0
 
 
+def sync_cloud_jobs(db_path: Path | None, *, manual: bool = False,
+                    reason: str | None = None) -> list[dict[str, Any]]:
+    """Poll live cloud jobs, landing finished jobs that requested it."""
+    store = _store.build_store(db_path)
+    rows = _cloud_land.sync(db_path)
+    if manual:
+        for row in rows:
+            if row.get("action") != "none":
+                _record_intervention(store, str(row["job_id"]), "cloud-sync", reason)
+    return rows
+
+
 def _cmd_cloud_sync(args: argparse.Namespace) -> int:
     """Reconcile every live cloud job: poll, land the finished ones that asked for it, record failures."""
-    store = _store.build_store(_db_path(args))
     try:
-        rows = _cloud_land.sync(_db_path(args))
+        rows = sync_cloud_jobs(_db_path(args), manual=args.manual, reason=args.reason)
     except (_cloud.CloudError, ValueError) as exc:
         _cloud_print(f"error: {exc}", err=True)
         return 1
-    if args.manual:
-        for row in rows:
-            if row.get("action") != "none":
-                _record_intervention(store, str(row["job_id"]), "cloud-sync", args.reason)
     failed = any(row["action"].endswith("-failed") for row in rows)
     if args.json:
         _cloud_json({"jobs": rows, "ok": not failed})
@@ -2209,6 +2239,24 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 1
 
 
+def _cmd_pr_update(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge import _pr_update
+
+    try:
+        pull = _watch.parse_pull(args.pull)
+        result = _pr_update.update_pull_request(pull.repo, pull.number)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json(result)
+    elif result["status"] == "conflict":
+        print(f"conflict: {pull.label}: {', '.join(cast(list[str], result['conflicts']))}")
+    else:
+        print(f"{result['status']}: {pull.label}")
+    return 0
+
+
 def _add_routing_options(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
     parser.add_argument("--tier", choices=["basic", "writing", "thinking", "critical"], required=required)
     parser.add_argument(
@@ -2232,6 +2280,35 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if any(item.severity == "error" for item in findings) else 0
 
 
+def _cmd_dispatch_status(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge._mcp_dispatch import dispatch_status
+    from lazytools.connectors.projects.tools import _resolve_store_db
+
+    payload = dispatch_status(
+        args.project,
+        projects_db=_resolve_store_db(None),
+        last_n=args.last,
+        db=args.db,
+        registry_db=args.registry_db,
+    )
+    if args.json:
+        _print_json(payload)
+    else:
+        counts = ", ".join(f"{status}={count}" for status, count in payload["task_counts"].items()) or "no tasks"
+        state = "running" if payload["running"] else "stopped"
+        print(f"{args.project}: {state}; {counts}; {len(payload['running_jobs'])} running job(s); "
+              f"{len(payload['pending_tickets'])} pending ticket(s)")
+    return 0
+
+
+def _cmd_dispatch_stop(args: argparse.Namespace) -> int:
+    from lazytools.code_bridge._mcp_dispatch import dispatch_stop
+    from lazytools.connectors.projects.tools import _resolve_store_db
+
+    _print_json(dispatch_stop(args.project, projects_db=_resolve_store_db(None)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lazytools-code-bridge",
@@ -2245,6 +2322,8 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p = sub.add_parser("doctor", help="Check everything a project's tasks need before dispatching.")
     doctor_p.add_argument("--project", required=True, help="Projects board identifier.")
     doctor_p.add_argument("--repo-root", action="append", default=[], metavar="SLUG=PATH")
+    doctor_p.add_argument("--worktree-root", default=None, metavar="PATH",
+                          help="Dispatch worktree root (currently no doctor checks use it).")
     doctor_p.add_argument("--land", action="store_true", help="Also require authenticated GitHub CLI landing.")
     doctor_p.add_argument("--json", action="store_true")
     _add_registry_option(doctor_p)
@@ -2281,6 +2360,19 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Push each published task branch to origin and open its PR (or update an open one).")
     dispatch_p.set_defaults(func=_dispatch.dispatch)
 
+    dispatch_status_p = sub.add_parser("dispatch-status", help="Show a project's dispatcher status.")
+    dispatch_status_p.add_argument("--project", required=True, help="Projects board identifier.")
+    dispatch_status_p.add_argument("--last", type=int, default=50, metavar="N",
+                                   help="Number of recent dispatcher events (default 50).")
+    dispatch_status_p.add_argument("--json", action="store_true", help="Print the full MCP status payload.")
+    _add_registry_option(dispatch_status_p)
+    dispatch_status_p.set_defaults(func=_cmd_dispatch_status)
+
+    dispatch_stop_p = sub.add_parser("dispatch-stop", help="Request graceful dispatcher shutdown.")
+    dispatch_stop_p.add_argument("--project", required=True, help="Projects board identifier.")
+    _add_registry_option(dispatch_stop_p)
+    dispatch_stop_p.set_defaults(func=_cmd_dispatch_stop)
+
     watch_p = sub.add_parser("watch", help="Print new events for one or more GitHub pull requests.")
     watch_p.add_argument("pulls", nargs="+", metavar="owner/repo#pr")
     watch_p.add_argument(
@@ -2301,6 +2393,11 @@ def build_parser() -> argparse.ArgumentParser:
                               "and confirmed mergeability alone. CI that does report must still be green.")
     _add_db_option(watch_p)
     watch_p.set_defaults(func=_cmd_watch)
+
+    pr_update_p = sub.add_parser("pr-update", help="Merge the default branch into a pull-request head branch.")
+    pr_update_p.add_argument("pull", metavar="owner/repo#pr")
+    pr_update_p.add_argument("--json", action="store_true")
+    pr_update_p.set_defaults(func=_cmd_pr_update)
 
     run_p = sub.add_parser("run", help="Run one coding-engine job to completion in this process.")
     run_p.add_argument("--engine", choices=list(_jobs.ENGINES))

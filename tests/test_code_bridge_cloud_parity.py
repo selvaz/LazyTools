@@ -354,7 +354,7 @@ def test_landing_commit_message_prefers_explicit_title_and_skips_report_headings
 def test_apply_land_commits_pushes_and_opens_a_pr(cloud, gh, capsys):
     payload = _submit_json(cloud, capsys, "--open-pr", task="Add retry logic to the fetcher\n\nDetails follow.")
     job_id = payload["job_id"]
-    cloud.set_status("status: ready\nAdded retries and tests.\n")
+    cloud.set_status("status: ready\nAdded retries and tests.\nwriter: codex\n")
     assert _main(cloud, "apply", job_id, "--land", "--json") == 0
     outcome = json.loads(capsys.readouterr().out)
     branch = f"cloud/{job_id[:8]}"
@@ -374,6 +374,8 @@ def test_apply_land_commits_pushes_and_opens_a_pr(cloud, gh, capsys):
     assert argv[argv.index("--base") + 1] == "main" and argv[argv.index("--head") + 1] == branch
     assert argv[argv.index("--title") + 1] == "Add retry logic to the fetcher"
     assert str(cloud.repo.parent) not in create["stdin"] and "Cloud job" in create["stdin"]  # no machine paths
+    assert create["stdin"].endswith("writer: codex\n")
+    assert create["stdin"].splitlines().count("writer: codex") == 1
     job = _job(cloud, job_id)
     assert job["pushed_sha"] == sha and job["pr_url"].endswith("/pull/100") and job["landed_branch"] == branch
 
@@ -1140,6 +1142,36 @@ def test_cloud_sync_reconciles_all_live_jobs(cloud, gh, capsys):
     assert _main(cloud, "cloud-sync") == 0
     assert "no live cloud jobs" in capsys.readouterr().out
     assert len(gh.calls("pr", "create")) == 2
+
+
+def test_cloud_sync_recovers_finished_task_after_status_and_diff_429(cloud, gh, capsys, monkeypatch):
+    job_id = _submit_json(cloud, capsys, "--land", task="Retry provider reads")["job_id"]
+    cloud.set_status(READY)
+    real_run = _cloud.CodexCloud._run
+    failures = {"status": 1, "diff": 1}
+
+    def transient_once(self, verb, *args, **kwargs):
+        if failures.get(verb):
+            failures[verb] -= 1
+            if verb == "status":
+                return 1, "Error: get_task_details failed: HTTP 429 Too Many Requests", ""
+            raise _cloud.CloudError("codex cloud diff exited 1: HTTP 429 Too Many Requests")
+        return real_run(self, verb, *args, **kwargs)
+
+    monkeypatch.setattr(_cloud.CodexCloud, "_run", transient_once)
+    monkeypatch.setattr(_cloud, "PROVIDER_RETRY_BASE_DELAY", 0.0)
+
+    assert _main(cloud, "cloud-sync", "--json") == 0
+    first = json.loads(capsys.readouterr().out)["jobs"][0]
+    assert first["action"] == "waiting" and _job(cloud, job_id)["status"] == "running"
+
+    assert _main(cloud, "cloud-sync", "--json") == 0
+    second = json.loads(capsys.readouterr().out)["jobs"][0]
+    assert second["action"] == "landed"
+    assert _job(cloud, job_id)["status"] == "done"
+    assert not [row for row in (first, second) if row["action"] == "failed"]
+    assert failures == {"status": 0, "diff": 0}
+    assert len([call for call in cloud.calls() if call["argv"][1] == "diff"]) == 1
 
 
 def test_manual_cloud_sync_records_only_processed_jobs(cloud, gh, capsys):

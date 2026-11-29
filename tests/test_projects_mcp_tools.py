@@ -166,6 +166,22 @@ def test_review_warns_about_unordered_overlapping_touches(tmp_path) -> None:
     assert pt._store.read("blackboard:project:alpha")["tasks"][0]["touches"] == ["src/**/*.py"]
 
 
+def test_review_and_promote_plan_with_repository_labels(tmp_path) -> None:
+    pt = _rw(tmp_path)
+    pt.projects_create("alpha", "Alpha", "x")
+    tasks = [
+        {"text": "a", "acceptance_criteria": ["a passes"], "repo": "local-repo"},
+        {"text": "b", "acceptance_criteria": ["b passes"], "repo": "another-repo"},
+    ]
+    args = ("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)
+
+    assert pt.projects_review_plan(*args)["ok"]
+    assert pt.projects_promote(*args).startswith("promoted")
+    assert [task["repo"] for task in pt._store.read("blackboard:project:alpha")["tasks"]] == [
+        "local-repo", "another-repo"
+    ]
+
+
 def test_projects_pause_resume_close_lifecycle(tmp_path) -> None:
     pt = _rw(tmp_path)
     pt.projects_create("alpha", "Alpha", "x")
@@ -246,6 +262,32 @@ def _promoted(tmp_path) -> ProjectsTools:
     assert pt.projects_review_plan("alpha", "obs", "2026-12-01T00:00:00+00:00", subtasks)["ok"] is True
     pt.projects_promote("alpha", "obs", "2026-12-01T00:00:00+00:00", subtasks)
     return pt
+
+
+def test_projects_get_task_returns_stored_revision_and_checks(tmp_path) -> None:
+    pt = _rw(tmp_path)
+    pt.projects_create("alpha", "Alpha", "x")
+    tasks = [
+        {"task_id": "build", "text": "build it", "checks": ["pytest"],
+         "acceptance_criteria": ["tests pass"]},
+        {"task_id": "review", "text": "review it", "acceptance_criteria": ["review passes"]},
+    ]
+    assert pt.projects_review_plan("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)["ok"]
+    pt.projects_promote("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)
+
+    stored = pt.projects_get_task("alpha", "build")
+    assert stored["revision"] == pt._store.read("blackboard:project:alpha")["tasks"][0]["revision"]
+    assert stored["checks"] == ["pytest"]
+
+
+def test_projects_get_task_errors_on_unknown_ids_and_is_read_only(tmp_path) -> None:
+    pt = ProjectsTools(store_db=str(tmp_path / "store.sqlite"), allow_write=False)
+    with pytest.raises(ValueError, match="unknown project"):
+        pt.projects_get_task("missing", "task")
+    writer = _promoted(tmp_path)
+    with pytest.raises(ValueError, match="unknown task"):
+        writer.projects_get_task("alpha", "missing")
+    assert "projects_get_task" in {tool.name for tool in pt.as_tools()}
 
 
 @pytest.mark.parametrize("value", ["2026-11-13T18:00", "2026-11-13"])

@@ -67,3 +67,19 @@ def test_skill_names_only_existing_cli_commands() -> None:
     subcommands = next(action for action in parser._actions if action.__class__.__name__ == "_SubParsersAction")
     named = set(CLI_NAME.findall(_skill_text()))
     assert named <= set(subcommands.choices), sorted(named - set(subcommands.choices))
+
+
+def test_skill_preserves_mcp_task_inspection_and_revision_lookup() -> None:
+    text = _skill_text()
+    assert 'projects_get_task(P, task_id)' in text
+    assert 'before dispatch' in text
+    assert 'MCP `projects_get_task`' in text
+    assert 'in MCP, or the Python board read (section 2 step 5)' in text
+
+
+def test_plan_verification_describes_mcp_task_reads() -> None:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    verification = skill.split("5. Confirm what was stored", 1)[1].split("\n6.", 1)[0]
+    assert "projects_get_task(P, task_id)" in verification
+    assert "MCP alone cannot read" not in verification
+    assert "Gap G6" not in verification
