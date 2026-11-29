@@ -26,7 +26,7 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 | Review plan | `projects_review_plan(project_id, observable_result, deadline, subtasks)` | `ProjectsTools.projects_review_plan` | = |
 | Promote | `projects_promote(project_id, observable_result, deadline, subtasks)` | `ProjectsTools.projects_promote` | = |
 | Add tasks / retire others | `projects_revise_plan(project_id, reason, new_tasks, keep?)` | `ProjectsTools.projects_revise_plan` / `lazytools.projects.plan_edit.revise_plan` | = |
-| Edit unclaimed task | `projects_edit_task(project, task_id, expected_revision, changes, reason)` | `ProjectTaskService(db).edit_task(principal, ...)` | ~ (revision unreadable, Gap G6) |
+| Edit unclaimed task | `projects_edit_task(project, task_id, expected_revision, changes, reason)` | `ProjectTaskService(db).edit_task(principal, ...)` | yes (`projects_get_task` supplies the revision) |
 | Mark landed | `projects_mark_landed(project, task_id, pr_url, merge_commit, reason)` | `ProjectTaskService(db).mark_landed(principal, ...)` | = |
 | Task dates / hold | `projects_schedule_task(project_id, task_index, expected_text, reason, planned_start_at?, due_at?, hold?)` | `plan_edit.set_task_schedule` | = |
 | Project deadline | `projects_set_deadline(project_id, target_completion_at, schedule_timezone?)` | `ProjectsTools.projects_set_deadline` | = |
@@ -107,7 +107,6 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 | G3 | Dispatcher status (board by status, project tickets, owner, recent events) | CLI | `lazytools-code-bridge dispatch-status --project P [--last N] --json`, same payload as `dispatch_status`. |
 | G4 | Graceful dispatcher stop | CLI | `lazytools-code-bridge dispatch-stop --project P` writing the same stop file. |
 | G5 | Lessons search/record | CLI | `lazytools-code-bridge lessons search Q` / `lessons record --topic --what-worked [--gotchas]` over the same knowledge DB (`LAZYTOOLS_KNOWLEDGE_DB`). |
-| G6 | Read a task's stored fields: `task_id`, `revision`, `checks`, `dependency_ids`, `touches`, `repo` (needed by `projects_edit_task`, `projects_mark_landed`, dispatcher events, and to catch a dropped `checks` key) | MCP (no read tool returns them; `projects_schedule` gives index and text only). Python: `Store(db).read("blackboard:project:<id>")` | Add `task_id`, `revision`, `repo`, `dependency_ids`, `touches`, `checks` to `projects_schedule` tasks (or a `projects_task(project, task_id)` read). |
 | G7 | Read a receipt | CLI (`verify-receipt` verifies only) | `verify-receipt --show` or a `receipt` command printing the record. |
 | G8 | `run` options `--title`, `--effort`, `--routine`, `--needs`, `--timeout`, `--max-continuations`, `--max-wall`, `--wait-for-slot`, `--strict`, `--require-fresh`, `--no-brief-check` | MCP | Add the safe ones to `code_bridge_submit` (title, effort, needs, timeout, max_wall, wait_for_slot, strict, require_fresh). |
 | G9 | `route` options `--session`, `--model`, `--effort`, `--review-of`; `--cwd` is fixed to the code root | MCP | Add them to `bridge_route` (cwd settable inside the code root). |
