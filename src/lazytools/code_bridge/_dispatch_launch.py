@@ -218,6 +218,24 @@ class BridgeLauncher:
     def _create_checkout(self, task: dict[str, Any], repo: Path, checkout: Path,
                          safe_project: str, safe_task: str) -> Path:
         checkout.parent.mkdir(parents=True, exist_ok=True)
+        # Only this task can claim this checkout. A leftover sibling is an interrupted creation.
+        staging = checkout.with_name(f".{checkout.name}~creating")
+        if staging.exists():
+            if os.name == "nt":  # Git objects are read-only on Windows.
+                for directory, _, files in os.walk(staging):
+                    for name in files:
+                        path = Path(directory) / name
+                        if not path.is_symlink():
+                            path.chmod(stat.S_IREAD | stat.S_IWRITE)
+            shutil.rmtree(staging)
+        conflict = self._populate_checkout(task, repo, staging, safe_project, safe_task)
+        staging.rename(checkout)
+        if conflict:
+            self.conflicts[str(task["task_id"])] = conflict
+        return checkout
+
+    def _populate_checkout(self, task: dict[str, Any], repo: Path, checkout: Path,
+                           safe_project: str, safe_task: str) -> str | None:
         dependencies = task.get("dependencies", [])
         commits = [str(item["artifact_ref"]) for item in dependencies if item.get("artifact_ref")]
         assigned = task.get("assigned_branch")
@@ -235,7 +253,9 @@ class BridgeLauncher:
         # A local clone, not a linked worktree: its .git lives inside the checkout, so a
         # sandboxed agent can commit there (a linked worktree keeps its index and merge
         # state under the main repository, outside the sandbox).
-        self._git(repo, "clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+        # Clearing read-only attributes during Windows cleanup must affect only this clone.
+        copy_objects = ("--no-hardlinks",) if os.name == "nt" else ()
+        self._git(repo, "clone", "--quiet", "--local", "--no-checkout", *copy_objects, str(repo), str(checkout))
         origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"],
                                 text=True, capture_output=True, check=False).stdout.strip()
         if origin:
@@ -249,14 +269,15 @@ class BridgeLauncher:
             if value or not subprocess.run(["git", "-C", str(checkout), "config", "--get", key],
                                            text=True, capture_output=True, check=False).stdout.strip():
                 self._git(checkout, "config", key, value or fallback)
-        for sibling in sorted(path for path in checkout.parent.iterdir() if path != checkout and (path / ".git").is_dir()):
+        for sibling in sorted(path for path in checkout.parent.iterdir()
+                              if "~" not in path.name and (path / ".git").is_dir()):
             subprocess.run(["git", "-C", str(checkout), "fetch", "--quiet", str(sibling), "+HEAD:refs/dispatch/" + sibling.name],
                            text=True, capture_output=True, check=False)
         self._git(checkout, "config", "dispatch.branch", str(branch))  # publication checks it
         if task.get("preserved_commit") or task.get("preserved_branch"):
             # Never replay dependency merges or recompute the base for preserved work.
             self._restore_preserved(task, checkout, str(branch))
-            return checkout
+            return None
         self._git(checkout, "checkout", "--quiet", "-B", str(branch), str(base))
         for index, commit in enumerate(commits[1:], start=1):
             result = subprocess.run(
@@ -270,19 +291,17 @@ class BridgeLauncher:
                     # resolve and conclude with an ordinary commit (that resolution is the
                     # task's first piece of work, so the base is set before the merge).
                     self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
-                    self.conflicts[str(task["task_id"])] = commit
-                    return checkout
+                    return commit
                 subprocess.run(
                     ["git", "-C", str(checkout), "merge", "--abort"],
                     text=True, capture_output=True, check=False,
                 )
-                shutil.rmtree(checkout, ignore_errors=True)
                 detail = (result.stderr or result.stdout).strip().splitlines()
                 raise RuntimeError("dependency merge conflict" if unmerged else
                                    f"dependency merge failed: {detail[-1] if detail else 'git merge error'}")
         # Set after dependency merges: the task must add its own commits on top.
         self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
-        return checkout
+        return None
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         cwd = self._checkout({**task, "task_id": claim["task_id"]})
