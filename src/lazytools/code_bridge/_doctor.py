@@ -51,6 +51,15 @@ def _finding(severity: Literal["error", "warning"], code: str, subject: str,
     return Finding(severity, code, subject, message, fix)
 
 
+def _held_task_warnings(findings: list[Finding], held_task_ids: set[str]) -> list[Finding]:
+    """Demote findings scoped to tasks that dispatch cannot currently start."""
+    return [
+        Finding("warning", finding.code, finding.subject, f"task is held; {finding.message}", finding.fix)
+        if finding.subject in held_task_ids else finding
+        for finding in findings
+    ]
+
+
 def _engine_name(engine: str) -> str:
     """Router names (claude_code) and bridge names (claude) for the same engine."""
     return "claude" if engine in {"claude_code", "claude"} else engine
@@ -363,7 +372,8 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         if auth is None or auth.returncode:
             findings.append(_finding("error", "gh-auth-missing", "landing", "GitHub CLI is not authenticated",
                                      "Install gh and run `gh auth login`, or provide GH_TOKEN."))
-    return findings
+    held_task_ids = {task.task_id for task in active if task.data.get("start_hold")}
+    return _held_task_warnings(findings, held_task_ids)
 
 
 __all__ = ["Finding", "check_project"]
