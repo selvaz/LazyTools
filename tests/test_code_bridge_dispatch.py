@@ -1887,6 +1887,138 @@ def test_crash_preserves_work_and_the_retry_resumes_the_same_conversation(
     assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
 
 
+UNKNOWN_OUTCOME = (
+    "Turn was accepted but its outcome is unknown: Codex App Server exited before completing the request"
+)
+
+
+def test_unknown_outcome_without_commit_relaunches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "claimed"
+    assert any(event.startswith("retry p/A ") and "[infra]" in event for event in events)
+
+
+@pytest.mark.parametrize("missing", ["clone", "base tag"])
+def test_unknown_outcome_requires_commit_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str,
+) -> None:
+    dispatch, service, jobs, launched, _, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    if missing == "clone":
+        clone.rename(tmp_path / "lost-clone")
+    else:
+        subprocess.run(["git", "-C", str(clone), "tag", "-d", "dispatch-base"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "claimed"
+    assert service.evidence[-1].failure_class == "infra"
+    assert not source_git("branch", "--list", "dispatch/p/A")
+
+
+def test_unknown_outcome_with_commit_runs_checks_and_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    checked = tmp_path / "checked"
+    service.rows["A"]["checks"] = [
+        f'"{sys.executable}" -c "from pathlib import Path; Path(r\'{checked}\').write_text(\'yes\')"'
+    ]
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("done\n")
+    subprocess.run(["git", "-C", str(clone), "add", "work.txt"], check=True)
+    subprocess.run(["git", "-C", str(clone), "commit", "-m", "finish task"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert checked.read_text() == "yes"
+    assert service.rows["A"]["status"] == "done"
+    assert len(launched) == 1
+
+
+def test_repeated_unknown_outcomes_fail_at_retry_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    dispatch.pass_once()
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert service.rows["A"]["status"] == "failed"
+    assert len(launched) == 2
+
+
+@pytest.mark.parametrize("commits_on_retry", [False, True])
+def test_unknown_outcome_after_preserving_work_requires_a_retry_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commits_on_retry: bool,
+) -> None:
+    dispatch, service, jobs, launched, _, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("half done\n")
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    dispatch.pass_once()
+    assert len(launched) == 2
+    assert source_git("show", "dispatch-attempt/p/A/1:work.txt") == "half done"
+
+    if commits_on_retry:
+        (clone / "work.txt").write_text("done\n")
+        subprocess.run(["git", "-C", str(clone), "commit", "-am", "finish task"], check=True)
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    if commits_on_retry:
+        assert service.rows["A"]["status"] == "done"
+        assert source_git("show", "dispatch/p/A:work.txt") == "done"
+    else:
+        assert service.rows["A"]["status"] == "failed"
+        assert service.evidence[-1].failure_class == "infra"
+        assert not source_git("branch", "--list", "dispatch/p/A")
+
+
+def test_two_unknown_outcomes_do_not_publish_the_preservation_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch, service, jobs, launched, events, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    service.rows["A"]["checks"] = []
+    dispatch.pass_once()
+    base = source_git("rev-parse", "dispatch-base", cwd=clone)
+    (clone / "work.txt").write_text("half done\n")
+    assert source_git("rev-parse", "HEAD", cwd=clone) == base
+    assert source_git("status", "--porcelain", cwd=clone) == "?? work.txt"
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    preserved = source_git("rev-parse", "dispatch-attempt/p/A/1")
+    assert preserved != base
+    assert source_git("show", f"{preserved}:work.txt") == "half done"
+    assert source_git("rev-parse", "dispatch-base", cwd=clone) == base
+    assert source_git("rev-parse", "HEAD", cwd=clone) == preserved
+    assert source_git("status", "--porcelain", cwd=clone) == ""
+    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+
+    dispatch.pass_once()
+
+    assert len(launched) == 2
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].state == "blocked"
+    assert not any(event.startswith("published ") for event in events)
+    assert not source_git("branch", "--list", "dispatch/p/A")
+
+
 def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
