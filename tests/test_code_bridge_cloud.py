@@ -83,6 +83,34 @@ def test_provider_retry_stops_after_backoff_overshoots_deadline(monkeypatch):
     assert timeouts == [300.0, 151.0]
 
 
+def test_apply_timeout_is_not_retried_after_partial_change(tmp_path):
+    calls = 0
+
+    def call(_timeout):
+        nonlocal calls
+        calls += 1
+        (tmp_path / "partial.txt").write_text("partial\n", encoding="utf-8")
+        raise _cloud.CloudError("request timed out")
+
+    with pytest.raises(_cloud.CloudError, match=r"not retried.*partially changed"):
+        _cloud._retry_transient_provider_call(call, retry_timeouts=False)
+    assert calls == 1
+    assert (tmp_path / "partial.txt").is_file()
+
+
+def test_path_containing_500_is_not_retried():
+    calls = 0
+
+    def call(_timeout):
+        nonlocal calls
+        calls += 1
+        raise _cloud.CloudError("cannot open /tmp/build-500/output.patch")
+
+    with pytest.raises(_cloud.CloudError, match="build-500"):
+        _cloud._retry_transient_provider_call(call)
+    assert calls == 1
+
+
 FAKE_CODEX = textwrap.dedent(
     """
     import argparse, json, os, re, sys

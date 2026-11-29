@@ -6,6 +6,7 @@ from lazybridge import Store
 from lazybridge.ext.planners import DurableBlackboard
 
 from lazytools.projects import plan_edit
+from lazytools.projects.task_fields import settle_failed_dependencies
 
 
 def _board(store: Store, project_id: str, tasks: list[str]) -> DurableBlackboard:
@@ -55,6 +56,28 @@ def test_reopen_task_requires_minimum_reason_length() -> None:
     plan_edit.retire_task(store, "alpha", 0, "t0", "gone", "obsolete")
     short = plan_edit.reopen_task(store, "alpha", 0, "t0", "too short")
     assert short.startswith("REJECTED") and "minimum" in short
+
+
+def test_reopen_releases_previously_attempted_dependency_block() -> None:
+    store = Store()
+    _board(store, "alpha", ["root", "blocked", "own failure"])
+    key = plan_edit._board_key("alpha")
+    doc = store.read(key)
+    root, blocked, own_failure = doc["tasks"]
+    root.update(task_id="root", status="failed", error="root failed")
+    blocked.update(task_id="blocked", dependency_ids=["root"], attempts=2)
+    own_failure.update(task_id="own", dependency_ids=["root"], status="failed", error="own failure")
+    assert settle_failed_dependencies(doc["tasks"], 123.0)[0] == [("blocked", "root")]
+    assert blocked["failed_dependency_id"] == "root"
+    blocked["error"] = "dependency failure details changed"
+    store.write(key, doc)
+
+    result = plan_edit.reopen_task(store, "alpha", 0, "root", "The root cause has been corrected")
+    assert "reopened task 0" in result
+    tasks = store.read(key)["tasks"]
+    assert tasks[1]["status"] == "todo" and tasks[1]["attempts"] == 2
+    assert "failed_dependency_id" not in tasks[1]
+    assert tasks[2]["status"] == "failed" and tasks[2]["error"] == "own failure"
 
 
 def test_reopen_task_bounded_by_max_autonomous_reopens() -> None:

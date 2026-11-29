@@ -162,9 +162,9 @@ def build_codex_engine(
     whatever that file says.
 
     ``temp_dir`` -- the job's own temp directory (``_tempdir``), already
-    vetted -- is the ONE extra writable root; ``None`` adds none. Sandbox
-    NETWORK access is deliberately left off: with no network inside the
-    sandbox, every ``git push`` and ``gh`` write has to escalate, and the
+    vetted -- is an extra writable root. Sandbox NETWORK access is deliberately
+    left off: with no network inside the sandbox, every ``git push`` and ``gh``
+    write has to escalate, and the
     escalation is what the approval gate sees. (Live web search is Codex's
     own tool, not shell network access.)"""
     from lazybridge.engines.codex.app_server import CodexAppServerClient

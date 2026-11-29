@@ -216,7 +216,7 @@ def test_failed_start_snapshot_is_not_treated_as_unborn_head(tmp_path, repo, mon
     def transient_git_failure(path, *args):
         commands.append(args)
         assert args[0] != "rev-list", "counted all historical commits after start snapshot failed"
-        if len(commands) == 1:
+        if args == ("rev-parse", "--verify", "--quiet", "HEAD") and commands.count(args) == 1:
             raise subprocess.TimeoutExpired("git", 10)
         return real_git(path, *args)
 
