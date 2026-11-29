@@ -168,7 +168,7 @@ subset, or set `LAZYTOOLS_MCP_PROVIDERS=datahub,statistical` in the env.
 | `code_sessions` | `CodeSessionTools(...)` | list/bind/rename/forget native aliases | explicit opt-in with `--allow-unsafe` |
 | `code_bridge` | `CodeBridgeTools(...)` | `code_bridge_submit`, `code_bridge_status`, `code_bridge_result` — local and cloud coding jobs through `lazytools-code-bridge` | `--allow-unsafe`; cloud jobs also need `allow_cloud=true` per call |
 | `fleet` | `FleetTools(...)` | `bridge_jobs`, `bridge_pending`, `bridge_route`, `bridge_autonomy`, `bridge_models`, `capabilities_search`, `bridge_events` (+ `bridge_approve`, `bridge_reject`, `bridge_cancel` with `--allow-unsafe`) | none |
-| `dispatch` | `DispatchTools(...)` | `dispatch_status` (+ `dispatch_start`, `dispatch_stop` with `--allow-unsafe`) | file-backed projects store |
+| `dispatch` | `DispatchTools(...)` | `dispatch_status`, `dispatch_wait` (+ `dispatch_start`, `dispatch_stop` with `--allow-unsafe`) | file-backed projects store |
 | `knowledge` | `KnowledgeTools(...)` | `lessons_search` (+ `lessons_record` with `--allow-unsafe`) — the dispatcher's lessons store | none (core) |
 | `pr` | `PrTools(...)` | `pr_watch_poll` (+ `pr_navigate`, `bridge_publish`, `bridge_apply` with `--allow-unsafe`) | `gh` CLI, authenticated |
 | `code_review` | `codex_reviewer(...)`, `codex_consultant(...)`, `codex_native_reviewer(...)` — Tools that delegate through `CodexEngine` | `codex_code_review`, `codex_ask`, `codex_review_changes` | `--allow-unsafe` + a locally authenticated `codex` CLI (opt-in only, see below) |
@@ -462,7 +462,11 @@ with `--allow-unsafe`.
 
 `dispatch_status(project, last_n=50)` reports task IDs and counts by status, active project jobs,
 their pending tickets, the live dispatcher owner and recent JSON events. `last_n` is
-bounded to 1,000. With `--allow-unsafe`, `dispatch_start(project, repo_roots=None,
+bounded to 1,000. `dispatch_wait(project, timeout_s=300, cursor="")` waits for a new
+approval ticket or actionable dispatcher outcome and returns `events`, a task-count
+`summary`, and an advanced resumable `cursor`, including on timeout. The timeout is
+bounded to 300 seconds. Reuse the cursor to avoid gaps and duplicates; transient store
+read errors are retried within the wait. With `--allow-unsafe`, `dispatch_start(project, repo_roots=None,
 worktree_root=None, land=False, cwd=None)` starts a detached supervised dispatcher and returns
 the owner PID, launcher PID, and event log path after confirming ownership. If the child exits
 first, the result reports failure and includes the new log tail. After 60 seconds a live
@@ -479,7 +483,8 @@ The operator sets `dispatch_launch_mode` in the server configuration, and
 returns `running: true`, the request remains pending. Running jobs continue and can
 be adopted by the next dispatcher. Supervision logs unexpected exceptions and
 retries after 5 seconds, doubling to a maximum of 5 minutes. It stops on a clean
-exit or a shutdown request. Follow job and approval changes with `bridge_events`
+exit or a shutdown request. Follow actionable dispatcher outcomes and approvals with
+`dispatch_wait`; follow all job and approval changes with `bridge_events`
 and decide tickets with `bridge_approve` or `bridge_reject`. These tools are never
 available on task-scoped servers. Configure the same file-backed projects store for
 the server and dispatcher with `projects_store_db` or `LAZYTOOLS_PROJECTS_STORE_DB`.

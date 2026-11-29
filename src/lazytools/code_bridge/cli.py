@@ -2337,7 +2337,10 @@ def _cmd_dispatch_wait(args: argparse.Namespace) -> int:
         _print_json(payload)
     else:
         print(payload["summary"])
-    return 0
+        for event in payload["events"]:
+            print(json.dumps(event, sort_keys=True))
+        print(f"cursor: {payload['cursor']}")
+    return 0 if payload["events"] else 3
 
 
 def _cmd_dispatch_stop(args: argparse.Namespace) -> int:
@@ -2421,7 +2424,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     dispatch_wait_p = sub.add_parser("dispatch-wait", help="Wait for actionable project activity.")
     dispatch_wait_p.add_argument("--project", required=True, help="Projects board identifier.")
-    dispatch_wait_p.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
+    dispatch_wait_p.add_argument("--timeout", type=int, default=300, metavar="SECONDS",
+                                 help="Wait for at most 300 seconds (default 300).")
     dispatch_wait_p.add_argument("--cursor", default="", help="Cursor returned by the previous wait.")
     dispatch_wait_p.add_argument("--json", action="store_true", help="Print the full MCP wait payload.")
     _add_registry_option(dispatch_wait_p)

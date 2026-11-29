@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -51,14 +52,16 @@ def test_landed_event_wakes_wait(wait_tools: _mcp_dispatch.DispatchTools, monkey
     assert result["events"] == [{"kind": "landed", "task_id": "p/todo"}]
 
 
-def test_timeout_returns_empty_with_same_cursor(
+def test_timeout_returns_advanced_cursor(
     wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
 
     result = wait_tools.dispatch_wait("p", timeout_s=0, cursor="")
 
-    assert result == {"events": [], "cursor": "", "summary": "running=1, todo=1"}
+    assert result["events"] == []
+    assert result["cursor"]
+    assert _mcp_dispatch._read_wait_cursor("p", result["cursor"])[0] == 0
 
 
 def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
@@ -68,6 +71,8 @@ def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
     pending = [{"approval_id": "approval-1", "job_id": "job"}]
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: pending)
     first = wait_tools.dispatch_wait("p", timeout_s=0)
+    repeated = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
+    assert repeated["events"] == []
     pending.clear()
     log = wait_tools._log("p")
     log.write_text('{"kind":"landed","task_id":"p/todo"}\n', encoding="utf-8")
@@ -80,5 +85,57 @@ def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
     assert third["cursor"] == second["cursor"]
 
     monkeypatch.setenv("LAZYTOOLS_PROJECTS_STORE_DB", str(Path(wait_tools.projects_db)))
-    assert cli.main(["dispatch-wait", "--project", "p", "--timeout", "0", "--json"]) == 0
+    assert cli.main(["dispatch-wait", "--project", "p", "--timeout", "0", "--json"]) == 3
     assert json.loads(capsys.readouterr().out)["events"] == []
+
+
+def test_snapshot_does_not_repeat_line_appended_during_read(
+    wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
+    first = wait_tools.dispatch_wait("p", timeout_s=0)
+    log = wait_tools._log("p")
+    log.write_text('{"kind":"ready"}\n', encoding="utf-8")
+    original_open = Path.open
+    appended = False
+
+    def appending_open(path: Path, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        nonlocal appended
+        if path == log and args and args[0] == "rb" and not appended:
+            appended = True
+            with original_open(log, "a", encoding="utf-8") as stream:
+                stream.write('{"kind":"landed","task_id":"p/todo"}\n')
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", appending_open)
+    snapshot = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
+    landed = wait_tools.dispatch_wait("p", timeout_s=0, cursor=snapshot["cursor"])
+    repeated = wait_tools.dispatch_wait("p", timeout_s=0, cursor=landed["cursor"])
+
+    assert snapshot["events"] == []
+    assert landed["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert repeated["events"] == []
+
+
+def test_half_written_line_is_read_after_completion(
+    wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
+    first = wait_tools.dispatch_wait("p", timeout_s=0)
+    log = wait_tools._log("p")
+    log.write_text('{"kind":"landed",', encoding="utf-8")
+
+    half = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
+    assert _mcp_dispatch._read_wait_cursor("p", half["cursor"])[0] == 0
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write('"task_id":"p/todo"}\n')
+
+    complete = wait_tools.dispatch_wait("p", timeout_s=0, cursor=half["cursor"])
+    assert complete["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+
+
+def test_all_literal_failure_events_are_actionable() -> None:
+    source = Path(_dispatch.__file__).read_text(encoding="utf-8")
+    emitted_failures = set(re.findall(r'_event\("([^"\n]*fail(?:ed|ure)[^"\n]*)"', source))
+
+    assert emitted_failures <= _dispatch.ACTIONABLE_EVENT_KINDS
