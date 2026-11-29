@@ -14,57 +14,49 @@ Requires LazyBridge >= 1.11.0.
 
 ### Added
 - Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
-- Bundled the orchestrator agent skill and its reference guides (#477).
 - Added an MCP `dispatch_doctor` tool for running project dispatch checks (#483).
 - Added a `projects_get_task` tool for reading a task's stored fields (#484).
+- Allowed unclaimed todo tasks to be edited with repository and routing fields (#488).
 - Added `dispatch-status` and `dispatch-stop` CLI commands (#491).
-- Added MCP tools to resynchronize bridge jobs and cloud state (#497).
-- Added `pr-update` to merge the default branch into a pull request branch before landing (#505).
-- Made cloud dispatch accept open tasks that omit fields supplied by checkout defaults (#487).
-- Corrected dispatcher doctor checks so task problems are reported accurately (#490).
-- Added fixed-timeout task checks for dispatcher validation (#492).
-- Kept the orchestrator skill's operational lessons current (#495).
-- Required a clean bot review before the workspace merge gate accepts a pull request (#501).
-- Included work from the default branch when dispatcher tasks start from an up-to-date base (#504).
-- Improved cloud polling and detached-run recovery (#507).
-- Avoided waiting on rate-limited cloud jobs when capacity is available (#508).
-- Kept dispatcher branches current with main before merging changes (#509).
-- Improved dispatcher handling of cloud jobs that stall during test execution (#510).
-- Updated the orchestrator skill with lessons from dispatcher work (#512).
-- Recovered cancelled dispatcher jobs and recorded their outcomes correctly (#513).
-- Improved task failure handling so dependent tasks are marked consistently (#514).
-- Fixed parsing of shell commands containing split-command syntax (#515).
+- Added the writing engine to locally and cloud-landed pull request bodies (#492).
+- Added `bridge_cloud_sync` and `bridge_resync` MCP tools for cloud recovery (#497).
+- Added `pr-update` to merge the default branch into a pull request branch (#505).
+- Added a configurable task check timeout and one retry for timed-out checks (#509).
 
 ### Changed
-- Kept pull request documentation builds from cancelling one another or the main deployment (#478).
 - Verified compatibility with LazyBridge 1.11.1 without raising the minimum dependency (#481).
+- Made dry runs and doctor report incomplete open tasks without blocking ready tasks (#490).
+- Made doctor check release evidence for governed task launches before dispatch (#493).
 - Updated the orchestrator skill with operational lessons from 28 November (#495).
+- Made doctor give contextual task-editing guidance for local paths in cloud briefs (#500).
+- Preferred stable Codex executables unless `CODEX_BIN` overrides discovery, and warned when only a prerelease is available (#502).
+- Made queued local launches visible, recoverable when their waiter dies, and serviced in FIFO order (#507).
+- Made doctor report task-scoped findings for held tasks as warnings (#508).
+- Made operator-cancelled jobs fail without automatic retries and allowed stale or cancelled claims to be marked landed (#513).
+- Restricted `pr-update` in task contexts and configured GitHub CLI credentials for its Git operations (#514).
 
 ### Fixed
 - `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
+- Made MCP `dispatch_start` use the requested working directory and recognize the dispatcher owner on Windows (#475).
+- Stopped documentation builds on different refs from cancelling one another or an active deployment (#478).
 - Recognized Windows shell wrappers whose paths contain doubled separators (#479).
-- Made MCP `dispatch_start` use the same working directory and launch path as the CLI dispatcher (#475).
-- Made `doctor` report autonomy preset classes that lack a live owner card (#480).
-- Made `doctor` resolve relative check paths from the repository root (#482).
-- Prevented dispatcher workspace preparation from failing when a reusable clone already exists (#485).
-- Kept Codex CLI error logs out of cloud job workspaces and sanitized legacy logs (#496).
-- Prevented local paths mentioned in briefs from causing false cloud-preflight findings (#500).
-- Improved Codex executable resolution and diagnostics for prerelease CLI installations (#502).
-- Made dispatcher auto-launch diagnose missing local engine configuration before starting work (#493).
-- Recognized the PowerShell command wrappers emitted by Codex on Windows (#499).
-- Retried transient cloud-provider polling failures instead of failing jobs (#486).
-- Recovered dispatcher tasks after native Codex sessions exit unexpectedly (#494).
-- Allowed title-only project tasks to use the dispatcher's checkout defaults (#488).
-- Made dispatcher tests cover repositories whose global ignore rules hide error logs (#498).
-- Preserved cloud retry deadlines across repeated transient failures (#504).
-- Resolved linked-worktree Git directories correctly for bridge jobs (#501).
-- Preserved dependency-blocked task state when editing project plans (#503).
-- Allowed cancelled, unclaimed tasks to be recorded as landed (#506).
-- Removed stale detached-launch queue entries and recovered dead launchers safely (#507).
-- Reused cloud jobs before checking capacity and tolerated extended rate limiting during polling (#489).
-- Fixed dispatch task checks to use a bounded timeout (#492).
-- Prevented dependent tasks from continuing after a prerequisite fails (#508).
-- Recovered finished cloud tasks whose completion signal was missing (#510).
+- Warned about delegated autonomy classes without live cards and stale hands, and reissued hands when cards are missing (#480).
+- Stopped doctor treating values of pytest options as missing test paths (#482).
+- Recovered committed work after an engine crash with an unknown outcome and verified it before publication (#485).
+- Retried transient cloud provider errors during status, diff, and apply calls within the provider timeout (#486).
+- Preserved Windows path backslashes and quoted arguments when splitting acceptance commands (#487).
+- Kept jobs running through repeated cloud polling failures and adopted reusable jobs before resubmitting (#489).
+- Retried failed native sessions with a fresh session while preserving the checkout and failure context (#494).
+- Kept Codex CLI error logs out of repositories by moving changed logs to the bridge directory (#496).
+- Isolated Git test fixtures from global ignore rules that hide `error.log` (#498).
+- Recognized PowerShell's exit-code guard in routine wrapped commands without accepting ambiguous separators (#499).
+- Added linked-worktree Git metadata directories to Codex writable roots (#501).
+- Reopened automatically dependency-blocked tasks when their prerequisite is marked landed (#503).
+- Avoided retrying timed-out cloud apply operations and narrowed transient error matching (#504).
+- Allowed unclaimed cancelled tasks to be marked landed (#506).
+- Hardened dead queued-worker recovery against PID reuse and races with completed jobs (#510).
+- Isolated the test suite's quota cache from the real home directory (#512).
+- Retried cloud landing once when the base moved, reporting conflicts without scheduling repair (#515).
 
 ## [0.16.0] - 2026-11-28
 
