@@ -166,11 +166,16 @@ def _clone_head(cwd: Path) -> str | None:
     return git("rev-parse", "HEAD") or None if git("config", "--get", "dispatch.branch") else None
 
 
-def _has_new_commit(cwd: Path) -> bool:
-    """True when the checkout has commits after its `dispatch-base` tag (or has no tag)."""
-    count = subprocess.run(["git", "-C", str(cwd), "rev-list", "--count", "dispatch-base..HEAD"],
+def _has_new_commit(
+    cwd: Path, *, base: str = "refs/tags/dispatch-base", require_evidence: bool = False,
+) -> bool:
+    """Check for commits since the given base, requiring a verifiable checkout for crash recovery."""
+    git = ["git", "-C", str(cwd)]
+    if require_evidence:
+        git.append("--git-dir=.git")  # inspect the task checkout without searching parent directories
+    count = subprocess.run([*git, "rev-list", "--count", f"{base}..HEAD"],
                            text=True, capture_output=True, check=False)
-    return count.returncode != 0 or count.stdout.strip() != "0"
+    return not require_evidence if count.returncode else int(count.stdout) > 0
 
 
 def _checks_changed_checkout(cwd: Path, expected_head: Any) -> str | None:

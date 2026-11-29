@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
+from lazybridge.policy import PolicyError
 
 from lazytools.code_bridge import _cloud, _dispatch, _doctor
 from lazytools.code_bridge._dispatch import Task
@@ -36,6 +40,24 @@ def test_detached_root_is_an_error(tmp_path: Path) -> None:
 def test_missing_pytest_path_is_an_error(tmp_path: Path) -> None:
     findings = _doctor._command_findings("p/t", {"checks": ["python -m pytest tests/no.py"]}, tmp_path)
     assert "check-path-missing" in {item.code for item in findings}
+
+
+@pytest.mark.parametrize(("option", "value"), [
+    ("-p", "no:cacheprovider"), ("-k", "not slow"), ("-m", "unit"), ("-c", "pytest.ini"),
+    ("--rootdir", "project"), ("-o", "addopts=-q"), ("--deselect", "tests/old.py::test_old"),
+])
+def test_pytest_option_values_are_not_paths(tmp_path: Path, option: str, value: str) -> None:
+    command = shlex.join(["python", "-m", "pytest", "-q", option, value, "tests/x.py"])
+    findings = _doctor._command_findings("p/t", {"checks": [command]}, tmp_path)
+    assert [finding.message.rsplit(": ", 1)[-1] for finding in findings
+            if finding.code == "check-path-missing"] == ["tests/x.py"]
+
+
+def test_pytest_long_option_equals_value_is_not_a_path(tmp_path: Path) -> None:
+    command = "python -m pytest --rootdir=project tests/x.py"
+    findings = _doctor._command_findings("p/t", {"checks": [command]}, tmp_path)
+    assert [finding.message.rsplit(": ", 1)[-1] for finding in findings
+            if finding.code == "check-path-missing"] == ["tests/x.py"]
 
 
 def test_pytest_path_named_in_task_text_is_allowed(tmp_path: Path) -> None:
@@ -209,6 +231,23 @@ def test_cloud_preflight_receives_requested_network(monkeypatch, tmp_path: Path)
     assert networks == [True, False]
 
 
+def test_local_path_cloud_preflight_fix_edits_quoted_task_fragment(tmp_path: Path) -> None:
+    brief = "Installer rule: no fixed C:/ProgramData path; use a configurable directory instead."
+    reason = "brief references a local absolute path unavailable in cloud: C:/ProgramData"
+
+    fix = _doctor._cloud_preflight_fix(reason, brief, tmp_path)
+
+    assert "projects_edit_task" in fix
+    assert repr("ller rule: no fixed C:/ProgramData path; use a configu") in fix
+    assert "cloud-preflight probe" not in fix
+
+
+def test_missing_manifest_cloud_preflight_fix_runs_probe(tmp_path: Path) -> None:
+    fix = _doctor._cloud_preflight_fix("cloud preflight manifest is missing", "ordinary task", tmp_path)
+
+    assert fix == f"Run cloud-preflight probe --repo {tmp_path}."
+
+
 def test_task_without_repo_runs_in_the_dispatcher_repository(monkeypatch, tmp_path: Path) -> None:
     """Load test 5: tasks without `repo` use the dispatcher's own checkout, as dispatch does."""
     task = Task("p/t", "1", "todo", {"requested_placement": "local", "engine_preference": ["codex"]}, None)
@@ -230,6 +269,85 @@ def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> N
     assert "engine-cli-missing" not in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
     monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: False)
     assert "engine-cli-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+
+
+def test_governed_launch_requires_matching_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+
+    def refused(*_args, **_kwargs):
+        raise PolicyError("Governed local launch refused. No green release check matches")
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", refused)
+    governed = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" in {item.code for item in governed}
+    assert "governed-launch-unavailable" not in {
+        item.code for item in _doctor.check_project("p", _args(tmp_path, launch_mode="legacy"))
+    }
+
+    monkeypatch.setattr(_doctor._launch, "resolve_launch", lambda *_args, **_kwargs: object())
+    matched = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert "governed-launch-unavailable" not in {item.code for item in matched}
+
+
+def test_auto_claim_requires_green_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.delenv("LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT", raising=False)
+    monkeypatch.setattr(_doctor._launch, "_compile", lambda *_args: ({"eligible": False,
+                        "ineligibility_reasons": ["No green release check"]}, None))
+    findings = _doctor.check_project("p", _args(tmp_path))
+    assert any(f.code == "governed-launch-unavailable" for f in findings)
+
+
+def test_preferred_engine_does_not_exclude_fallback_release_check(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    checked = []
+
+    def compile_policy(engine, _policy, _report):
+        checked.append(engine)
+        return {"eligible": engine == "codex", "ineligibility_reasons": ["No matching release check"]}, (
+            "codex-receipt" if engine == "codex" else None
+        )
+
+    monkeypatch.setattr(_doctor._launch, "_compile", compile_policy)
+    findings = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert checked == ["codex", "claude"]
+    assert any(f.code == "governed-launch-unavailable" for f in findings)
+
+
+def test_review_task_checks_read_policy_release(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "engine_preference": ["codex"],
+                                      "review_of": "p/writer"}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    profiles = []
+    def compile_policy(_engine, policy, _report):
+        profiles.append(policy.profile)
+        eligible = policy.profile == "read"
+        return {"eligible": eligible, "ineligibility_reasons": ["No matching release check"]}, (
+            "read-receipt" if eligible else None
+        )
+    monkeypatch.setattr(_doctor._launch, "_compile", compile_policy)
+    findings = _doctor.check_project("p", _args(tmp_path, launch_mode="governed"))
+    assert profiles == ["read", "read"]
+    assert not any(f.code == "governed-launch-unavailable" for f in findings)
+
+def test_doctor_warns_when_only_prerelease_codex_is_available(monkeypatch, tmp_path: Path) -> None:
+    task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
+                                      "engine_preference": ["codex"]}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor, "resolve_codex_bin", lambda: "/app/prerelease/codex.exe")
+    monkeypatch.setattr(_doctor, "codex_cli_prerelease", lambda _path: True)
+    monkeypatch.setattr(_doctor, "codex_cli_version", lambda _path: "0.167.0-alpha.4.1")
+
+    finding = next(item for item in _doctor.check_project("p", _args(tmp_path))
+                   if item.code == "codex-cli-prerelease")
+    assert finding.severity == "warning"
+    assert "0.167.0-alpha.4.1" in finding.message
+    assert finding.fix == "Set CODEX_BIN to a stable Codex CLI build."
 
 
 def test_cloud_task_without_repo_is_still_an_error(monkeypatch, tmp_path: Path) -> None:

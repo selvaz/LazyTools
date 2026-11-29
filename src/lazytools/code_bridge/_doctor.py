@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from lazybridge.policy import PolicyError
+
 from lazytools.code_bridge import (
     _cloud,
     _cloud_preflight,
@@ -21,10 +23,12 @@ from lazytools.code_bridge import (
     _concurrency,
     _credentials,
     _installed,
+    _launch,
     _registry,
     _store,
 )
 from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
+from lazytools.connectors.code_support._codex import codex_cli_prerelease, codex_cli_version, resolve_codex_bin
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
@@ -50,6 +54,19 @@ def _finding(severity: Literal["error", "warning"], code: str, subject: str,
 def _engine_name(engine: str) -> str:
     """Router names (claude_code) and bridge names (claude) for the same engine."""
     return "claude" if engine in {"claude_code", "claude"} else engine
+
+
+def _cloud_preflight_fix(reason: str, brief: str, root: Path) -> str:
+    if "brief references a local absolute path unavailable in cloud" not in reason:
+        return f"Run cloud-preflight probe --repo {root}."
+    match = _cloud_preflight._LOCAL_PATH.search(brief)
+    if match is None:
+        return "Use projects_edit_task to remove or replace the local absolute path in the task text."
+    context = 20
+    start = max(0, match.start() - context)
+    end = min(len(brief), match.end() + context)
+    fragment = brief[start:end].replace("\n", " ")
+    return f"Use projects_edit_task to edit the task text near {fragment!r}, removing or replacing the local absolute path."
 
 
 def _mappings(args: argparse.Namespace) -> tuple[dict[str, Path], list[Finding]]:
@@ -108,7 +125,10 @@ def _command_findings(task_id: str, task: dict[str, Any], root: Path) -> list[Fi
             pytest_at = 2
         if pytest_at is None:
             continue
-        options_with_value = {"-k", "-m", "--maxfail", "--tb", "--capture", "--basetemp", "-o", "--override-ini"}
+        options_with_value = {
+            "-p", "-k", "-m", "-c", "--rootdir", "--deselect", "--maxfail", "--tb",
+            "--capture", "--basetemp", "-o", "--override-ini",
+        }
         skip_value = False
         for raw in words[pytest_at + 1:]:
             if skip_value:
@@ -168,6 +188,21 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 tasks = []
 
     active = [task for task in tasks if task.status not in TERMINAL]
+    local_engines = [
+        task.data.get("engine_preference") or ("codex", "claude")
+        for task in active
+        if str(task.data.get("requested_placement") or task.data.get("effective_placement") or "local") == "local"
+    ]
+    needs_codex = any(
+        "codex" in ((engines,) if isinstance(engines, str) else engines) for engines in local_engines
+    )
+    codex_bin = resolve_codex_bin() if needs_codex else None
+    if codex_bin and codex_cli_prerelease(codex_bin):
+        version = codex_cli_version(codex_bin) or "unknown"
+        findings.append(_finding(
+            "warning", "codex-cli-prerelease", "codex", f"only a prerelease Codex CLI is available: {version}",
+            "Set CODEX_BIN to a stable Codex CLI build.",
+        ))
     task_names = {task.task_id.rsplit("/", 1)[-1] for task in tasks}
     config = _cloud.load_config()
     try:
@@ -194,6 +229,24 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 findings.extend(_git_findings(slug, root))
                 checked_roots.add(key)
             findings.extend(_command_findings(task.task_id, data, root))
+            launch_mode = getattr(args, "launch_mode", None) or "auto"
+            if launch_mode != "legacy":
+                if launch_mode == "auto":
+                    launch_mode = "governed"  # Dispatcher launches carry a task claim.
+                profile = str(data.get("requested_profile") or "default")
+                network = "on" if data.get("requested_network") else "off"
+                # Preference ranks engines; it does not prevent the router from falling back.
+                for engine in ("codex", "claude"):
+                    try:
+                        _launch.resolve_launch(_engine_name(str(engine)), root, profile, network, launch_mode,
+                                               review=bool(data.get("review_of")))
+                    except PolicyError as exc:
+                        if "Governed local launch refused" in str(exc):
+                            findings.append(_finding(
+                                "error", "governed-launch-unavailable", task.task_id, str(exc),
+                                "Pass --launch-mode legacy or record a matching green release check.",
+                            ))
+                            break
         for dependency in data.get("dependency_ids", []) or []:
             name = str(dependency).rsplit("/", 1)[-1]
             if name not in task_names:
@@ -217,7 +270,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 )
                 if not result.eligible:
                     findings.append(_finding(severity, "cloud-preflight", task.task_id, result.reason,
-                                             f"Run cloud-preflight probe --repo {root}."))
+                                             _cloud_preflight_fix(result.reason, str(data.get("text") or ""), root)))
         if placement == "local":
             engines = data.get("engine_preference") or ("codex", "claude")
             if isinstance(engines, str):

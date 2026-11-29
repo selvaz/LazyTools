@@ -68,11 +68,13 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import tomllib
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -111,6 +113,8 @@ _MODEL_RE = re.compile(r"[A-Za-z0-9_.:/\[\]-]{1,100}")
 #: Seconds any single ``codex cloud`` call may take. Submitting and polling
 #: are short network round-trips; ``apply`` downloads and applies one diff.
 CLI_TIMEOUT = 300.0
+_ERROR_LOG_RETENTION_SECONDS = 7 * 24 * 60 * 60
+_MOVED_ERROR_LOG = re.compile(r"[a-z]+-error-\d+-\d+\.log")
 #: Non-terminal statuses a cloud job record can hold. "submitting" holds a
 #: place in the cloud limit while ``codex cloud exec`` is still running.
 ACTIVE_STATUSES = ("submitting", "running")
@@ -786,10 +790,52 @@ def _codex_argv() -> list[str]:
     )
 
 
+def _error_log_state(log: Path) -> tuple[int, int] | None:
+    """Return size and modification time, or None if there is no regular log."""
+    try:
+        info = log.lstat()
+    except FileNotFoundError:
+        return None
+    return (info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
+
+
 class CodexCloud:
     """Codex Cloud through the official CLI (``codex cloud exec|status|diff|apply``)."""
 
     name = "codex"
+
+    @staticmethod
+    def _cli_dir() -> Path:
+        """Return a bridge-owned cwd so Codex cannot write logs into a checkout."""
+        path = _concurrency.config_path().parent / "results" / "codex-cloud"
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise CloudError(f"could not create the Codex Cloud CLI directory {path}: {exc}") from exc
+        return path
+
+    @staticmethod
+    def _move_error_log(log: Path, before: tuple[int, int] | None, cli_dir: Path, verb: str) -> None:
+        # Only remove a log if this invocation created or changed it.
+        try:
+            after = _error_log_state(log)
+        except OSError:
+            return
+        if after is None or after == before:
+            return
+        try:
+            log.replace(cli_dir / f"{verb}-error-{os.getpid()}-{time.time_ns()}.log")
+        except OSError:
+            # Replace can fail across volumes or while a log is locked.
+            with suppress(OSError):
+                log.unlink(missing_ok=True)
+            return
+        cutoff = time.time() - _ERROR_LOG_RETENTION_SECONDS
+        with suppress(OSError):
+            for old in cli_dir.glob("*-error-*.log"):
+                with suppress(OSError):
+                    if _MOVED_ERROR_LOG.fullmatch(old.name) and old.stat().st_mtime < cutoff:
+                        old.unlink(missing_ok=True)
 
     def env_for(self, repo: str, config: CloudConfig, routine: str | None = None) -> str:
         if routine is not None:
@@ -801,24 +847,34 @@ class CodexCloud:
         return env_id
 
     def _run(self, *args: str, cwd: Path | None = None, allow_failure: bool = False,
-             input: str | None = None) -> tuple[int, str, str]:
+             input: str | None = None, timeout: float | None = None) -> tuple[int, str, str]:
         argv = [*_codex_argv(), "cloud", *args]
+        cli_dir = self._cli_dir()
+        cwd = cwd or cli_dir
+        log = cwd / "error.log"
+        try:
+            before = _error_log_state(log)
+        except OSError as exc:
+            raise CloudError(f"could not inspect the Codex Cloud error log in {cwd}: {exc}") from exc
+        timeout = CLI_TIMEOUT if timeout is None else timeout
         try:
             proc = subprocess.run(
                 argv,
-                cwd=str(cwd) if cwd else None,
+                cwd=str(cwd),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=CLI_TIMEOUT,
+                timeout=timeout,
                 input=input,
                 stdin=None if input is not None else subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as exc:
-            raise CloudError(f"codex cloud {args[0]} timed out after {CLI_TIMEOUT:g}s") from exc
+            raise CloudError(f"codex cloud {args[0]} timed out after {timeout:g}s") from exc
         except OSError as exc:
             raise CloudError(f"could not start the Codex CLI: {exc}") from exc
+        finally:
+            self._move_error_log(log, before, cli_dir, args[0])
         if proc.returncode != 0 and not allow_failure:
             detail = redact((proc.stderr or proc.stdout or "").strip())
             raise CloudError(f"codex cloud {args[0]} exited {proc.returncode}: {detail[:2000]}")
@@ -1672,10 +1728,6 @@ def apply_job(
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
         output = prov.apply(str(job["cloud_handle"]), worktree=worktree) if applied_files else ""
-        # Current Codex CLI versions write this diagnostic beside the files
-        # they apply.  It can contain account identifiers and is tool output,
-        # never task output.
-        (worktree / "error.log").unlink(missing_ok=True)
         cleaned_artifacts = clean_bridge_artifacts(worktree, base)
         skipped_artifacts = list(dict.fromkeys([*skipped_artifacts, *cleaned_artifacts]))
         report_dir = worktree / ".bridge"

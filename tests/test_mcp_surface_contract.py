@@ -205,6 +205,7 @@ PULSE_TOOLS = {
 PROJECTS_READ = {
     "projects_list",
     "projects_get",
+    "projects_get_task",
     "projects_schedule",
     "projects_timeline",
     "projects_gantt",
