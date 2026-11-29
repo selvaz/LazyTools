@@ -67,6 +67,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
+    "base moved: diff does not apply",
     UNKNOWN_OUTCOME_MARKER,
 )
 BUDGET_ERRORS = (
@@ -902,6 +903,18 @@ class Dispatcher:
             self.service.record_submit(self.principal, task.task_id, token, job_ref)
             self._event("reconciled", task.task_id, "adopted", job_id=job_ref)
         status = job.get("status")
+        landing_error_text = str(job.get("land_failure") or "")
+        moved_base = "has moved" in landing_error_text
+        retry_landing = getattr(self.launcher, "retry_cloud_land_on_moved_base", None)
+        if status == "done" and moved_base and retry_landing and not job.get("dispatcher_rebase_attempted"):
+            job = self._store_step(task.task_id, lambda: retry_landing(job_ref))
+            if job.get("landed_at"):
+                self._event("rebase-landed", task.task_id, "base moved; diff applied onto the new base",
+                            job_id=job_ref)
+            else:
+                detail = str(job.get("land_failure") or job.get("land_error") or "landing failed")
+                self._event("rebase-land-failed", task.task_id, detail, job_id=job_ref)
+            status = job.get("status")
         expired = self._expired(receipt)
         landing_owed = status == "done" and _cloud_land.needs_finishing(job) and not job.get("land_failure")
         if status not in TERMINAL or landing_owed:

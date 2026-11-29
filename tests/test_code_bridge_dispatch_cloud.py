@@ -51,6 +51,7 @@ class FakeCloudLauncher:
         self.launches: list[tuple[str, str, str]] = []
         self.free = True
         self.cancelled: list[str] = []
+        self.rebase_landings: list[str] = []
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         raise AssertionError("a cloud task must not take the local launch path")
@@ -90,6 +91,16 @@ class FakeCloudLauncher:
     def land(self, job_id: str) -> None:
         self.jobs[job_id].update(status="done", landed_at=1.0, pr_url="https://github.com/org/repo/pull/7",
                                  pushed_sha=self.sha, landed_branch="cloud/abc")
+
+    def retry_cloud_land_on_moved_base(self, job_ref: str) -> dict[str, Any]:
+        self.rebase_landings.append(job_ref)
+        job = self.jobs[job_ref]
+        if job.get("rebase_conflict"):
+            job["land_failure"] = "base moved: diff does not apply"
+        else:
+            self.land(job_ref)
+            job.pop("land_failure", None)
+        return job
 
 
 @pytest.fixture
@@ -216,6 +227,42 @@ def test_cloud_job_that_did_not_land_fails(service: ProjectTaskService, landed: 
     data = board_task(service)
     assert data["status"] == "failed"
     assert data["error"] == "cloud job did not land: base branch moved"
+
+
+def test_moved_base_is_retried_once_and_checked(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
+    admit(service, check("ok.py"))
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    job_id = launched(service, launcher, events)
+    launcher.jobs[job_id].update(
+        status="done",
+        land_failure="origin/main has moved from aaa to bbb; refusing to apply onto a branch the agent never saw",
+    )
+
+    dispatcher(service, launcher, events).pass_once()
+
+    assert launcher.rebase_landings == [job_id]
+    assert board_task(service)["status"] == "done"
+    assert f"rebase-landed {PROJECT}/A base moved; diff applied onto the new base" in events
+
+
+def test_moved_base_conflict_fails_without_repair(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
+    admit(service, check("bad.py"))
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    job_id = launched(service, launcher, events)
+    launcher.jobs[job_id].update(
+        status="done", rebase_conflict=True,
+        land_failure="origin/main has moved from aaa to bbb; refusing to apply onto a branch the agent never saw",
+    )
+
+    dispatcher(service, launcher, events).pass_once()
+
+    data = board_task(service)
+    assert launcher.rebase_landings == [job_id]
+    assert data["status"] == "failed"
+    assert data["error"] == "cloud job did not land: base moved: diff does not apply"
+    assert data["dispatches"][-1]["failure_class"] == "infra"
+    assert len(launcher.launches) == 1
+    assert f"rebase-land-failed {PROJECT}/A base moved: diff does not apply" in events
 
 
 def test_failed_cloud_job_fails_with_its_error(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
