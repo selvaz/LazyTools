@@ -174,7 +174,7 @@ async def test_code_tool_annotations_distinguish_reads_and_writes(workspace):
     }
     writers = {
         "codex_write", "claude_code_write", "code_sessions_bind", "code_sessions_rename", "code_sessions_forget",
-        "code_bridge_submit",
+        "code_bridge_submit", "bridge_quick",
     }
     assert set(annotations) == readers | writers
     for name in readers:

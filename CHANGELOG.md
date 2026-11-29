@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Added `lazytools-code-bridge quick` and the `bridge_quick` MCP tool for a checked, opposite-engine-reviewed speed path for small low-risk changes.
 - Updated the verified LazyTools ecosystem ref to `v0.17.1`.
 
 ## [0.17.1] - 2026-11-29

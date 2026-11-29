@@ -268,10 +268,40 @@ class CodeBridgeTools:
         """One job's result or error, with the pushed branch, PR and review-comment fields for cloud jobs."""
         return self._query("result", job_id)
 
+    def bridge_quick(
+        self, repo_root: str, task: str, checks: list[str], tier: str = "basic",
+        where: str = "local", project: str | None = None,
+    ) -> dict[str, Any]:
+        """Deliver one small, low-risk change with checks and an opposite-engine review.
+
+        Args: repo_root (``SLUG=PATH``); task (brief text, not an @file); checks
+        (one or more commands); tier (basic or writing); where (local only); project (optional board project id). Never merges.
+        """
+        if not isinstance(task, str) or not task.strip() or task.startswith("@"):
+            raise ValueError("task must be non-empty text and may not start with '@'")
+        if not isinstance(checks, list) or not checks or not all(isinstance(v, str) and v.strip() for v in checks):
+            raise ValueError("checks must be a non-empty list of commands")
+        slug, sep, path = repo_root.partition("=")
+        if not sep or not slug.strip() or not path.strip():
+            raise ValueError("repo_root must be SLUG=PATH")
+        resolved = Path(path).expanduser().resolve()
+        if not resolved.is_relative_to(Path(self._root)):
+            raise PolicyDenied("bridge_quick", "The repository is outside the code root.")
+        if tier not in ("basic", "writing") or where != "local":
+            raise ValueError("tier must be basic or writing and where must be local")
+        argv = ["quick", "--repo-root", f"{slug}={resolved}", "--task", task, "--tier", tier,
+                "--where", where, "--json"]
+        for command in checks:
+            argv += ["--check", command]
+        if project:
+            argv += ["--project", project]
+        return self._call(argv, SUBMIT_TIMEOUT * 3)
+
     def as_tools(self) -> list[Any]:
         from lazybridge import Tool
 
         tools = [
+            Tool.wrap(self.bridge_quick, name="bridge_quick", description=self.bridge_quick.__doc__),
             Tool.wrap(
                 self.code_bridge_submit,
                 name="code_bridge_submit",
