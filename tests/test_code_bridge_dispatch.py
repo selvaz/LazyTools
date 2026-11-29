@@ -2478,7 +2478,7 @@ def test_verification_recovers_on_the_same_checkout_without_launching_an_agent(
         assert lesson["topic"] == f"r: flaky check {test_id}"
 
 
-@pytest.mark.parametrize("first", ["flaky", "infra", "timeout"])
+@pytest.mark.parametrize("first", ["flaky", "infra", "timeout", "timeout_then_failure"])
 def test_timeout_in_any_check_invocation_never_starts_repair(
     first: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, knowledge_store: Store,
 ) -> None:
@@ -2486,8 +2486,10 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
 
     timeout = "check failed: pytest (timed out after 1 minute)"
     initial = {"flaky": "check failed: pytest (exit 1)\nAssertionError",
-               "infra": "check failed: pytest (exit 1)\ndatabase is locked", "timeout": timeout}[first]
-    results = iter([initial, timeout] if first == "timeout" else [initial, timeout, timeout])
+               "infra": "check failed: pytest (exit 1)\ndatabase is locked", "timeout": timeout,
+               "timeout_then_failure": timeout}[first]
+    last = "check failed: pytest (exit 1)\nAssertionError" if first == "timeout_then_failure" else timeout
+    results = iter([initial, last] if first.startswith("timeout") else [initial, timeout, last])
     monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *args, **kwargs: next(results))
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.knowledge_store = knowledge_store
@@ -2503,7 +2505,7 @@ def test_timeout_in_any_check_invocation_never_starts_repair(
     assert service.rows["A"]["status"] == "failed"
     assert service.evidence[-1].failure_class == "check-timeout"
     assert service.evidence[-1].continuation is None
-    assert sum(event.startswith("check-timeout ") for event in events) == 2
+    assert sum(event.startswith("check-timeout ") for event in events) == (1 if first == "timeout_then_failure" else 2)
     assert 30 in delays
     lesson, = DurableKnowledgeBase(knowledge_store).find_lessons("check timeout")
     assert lesson["topic"] == "r: check timeout"

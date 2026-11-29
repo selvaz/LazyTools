@@ -2060,7 +2060,8 @@ For dispatcher checks, `check_timeout_s` sets the per-invocation timeout
 the pair can hold the claim for up to twice the timeout plus that delay.
 Other checks and retries can add more time. The dispatcher's heartbeat renews
 its owned claims during verification. A repeated timeout fails the task as
-`check-timeout` without starting a repair job.
+`check-timeout` without starting a repair job; a test failure on the retry
+also remains a timeout rather than starting a repair.
 
 The dispatcher publishes the local branch `dispatch/<project>/<task>` in the source
 checkout (`published TASK BRANCH`) before completing the task (`done TASK`). With

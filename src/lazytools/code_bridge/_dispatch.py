@@ -463,7 +463,9 @@ class Dispatcher:
                 if failure is None:
                     return None, None
                 if "(timed out after " not in failure.splitlines()[0]:
-                    return failure, _check_class(failure)
+                    kind = _check_class(failure)
+                    # A failed timeout retry must not turn a timeout into repair work.
+                    return ("check timed out", "check-timeout") if attempt and kind == "check" else (failure, kind)
                 self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
                 if attempt == 0:
                     self.sleep(CHECK_TIMEOUT_BACKOFF_SECONDS)
