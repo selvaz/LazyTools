@@ -287,10 +287,12 @@ class EngineSlot:
     queue_path: Path | None = None
 
     def _join_queue(self, job_id: str) -> None:
+        pid = os.getpid()
+        started_at = _lockfile.process_start_time(pid)
         with _guard(self.slot_dir):
             path = self.slot_dir / f"{self.engine}-{job_id}.queue"
             if not path.exists():
-                payload = {"pid": os.getpid(), "job_id": job_id, "submitted_at": time.time_ns()}
+                payload = {"pid": pid, "started_at": started_at, "job_id": job_id, "submitted_at": time.time_ns()}
                 path.write_text(json.dumps(payload), encoding="utf-8")
             self.queue_path = path
 
@@ -301,7 +303,13 @@ class EngineSlot:
             for path in _queue_files(self.slot_dir, self.engine):
                 meta = _read(path) or {}
                 pid = meta.get("pid")
-                if not isinstance(pid, int) or not _lockfile._pid_alive(pid):
+                started_at = meta.get("started_at")
+                alive = type(pid) is int and pid > 0 and (
+                    not _lockfile.process_has_exited(pid, started_at)
+                    if started_at is not None
+                    else _lockfile._pid_alive(pid)
+                )
+                if not alive:
                     with contextlib.suppress(OSError):
                         path.unlink()
                     continue

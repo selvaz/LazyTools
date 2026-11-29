@@ -179,6 +179,22 @@ def test_waiting_slots_are_granted_in_submission_order(env):
     assert started == ["first", "second", "third"]
 
 
+def test_waiter_with_a_reused_pid_does_not_block_the_queue(env, monkeypatch):
+    process_start_time = "original-process"
+    monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: process_start_time)
+    first = EngineSlot("codex", 1, slot_dir())
+    first._join_queue("first")
+    assert _lockfile._pid_alive(os.getpid())
+
+    # The next process has the same live PID and a different OS start time.
+    process_start_time = "replacement-process"
+    second = EngineSlot("codex", 1, slot_dir())
+    second._join_queue("second")
+
+    assert second._queue_head()
+    assert not (slot_dir() / "codex-first.queue").exists()
+
+
 @pytest.fixture
 def local_claim(monkeypatch):
     path = os.environ["LAZYTOOLS_PROJECTS_STORE_DB"]
