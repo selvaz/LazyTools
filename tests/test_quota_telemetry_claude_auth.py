@@ -72,6 +72,18 @@ def test_credentials_are_redacted_from_reports_and_exceptions(
     assert "dXNlcjpwYXNz" not in reading.error
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("ANTHROPIC_API_KEY=sk-ant-xxx", "ANTHROPIC_API_KEY=[redacted]"),
+    ("OPENAI_API_KEY: sk-1", "OPENAI_API_KEY: [redacted]"),
+    ('password: "hun ter2"', 'password: "[redacted]"'),
+    ("Cookie: sessionid=abc; token=zzz", "Cookie: [redacted] token=[redacted]"),
+    ("sessionid=abc", "sessionid=[redacted]"),
+    ("Current session: 8% used · resets tomorrow", "Current session: 8% used · resets tomorrow"),
+])
+def test_report_redaction(raw: str, expected: str) -> None:
+    assert quota_telemetry._redact_report(raw) == expected
+
+
 def test_empty_report_keeps_generic_parse_error(monkeypatch: pytest.MonkeyPatch) -> None:
     reading = _read(monkeypatch, result=SimpleNamespace(session=None, weekly={}, raw_text=""))
     assert reading.error == "no session or weekly percentage could be parsed out of the usage report"

@@ -59,13 +59,18 @@ CLAUDE_LOGIN_FIX = "run claude then /login in a terminal"
 _CLAUDE_AUTH_RE = re.compile(r"authenticate|oauth|login|expired", re.IGNORECASE)
 _CLAUDE_AUTH_SCHEME_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
 _CLAUDE_SECRET_RE = re.compile(
-    r'''(?i)(["']?\b(?:token|api[_-]?key|secret|password|authorization)["']?\s*[:=]\s*["']?)([^"'\s,}]+)'''
+    r'''(?i)(["']?\b[A-Za-z0-9_]*(?:token|api[_-]?key|secret|password|authorization|session[_-]?id|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^"'\s,}]+)'''
 )
 
 
 def _redact_report(text: str) -> str:
     text = _CLAUDE_AUTH_SCHEME_RE.sub("[redacted]", text)
-    return _CLAUDE_SECRET_RE.sub(lambda match: f"{match.group(1)}[redacted]", text)
+    def redact(match: re.Match[str]) -> str:
+        value = match.group(2)
+        quote = value[0] if value[0] in "\"'" else ""
+        return f"{match.group(1)}{quote}[redacted]{quote}"
+
+    return _CLAUDE_SECRET_RE.sub(redact, text)
 
 
 def _zero_usage_report(text: str) -> bool:
