@@ -149,10 +149,14 @@ def record_queued(
     store = _store.build_store(db_path)
     registry = _store.build_job_registry(store)
     now = time.time()
+    try:
+        started_at = _lockfile.process_start_time(pid)
+    except ProcessLookupError:
+        started_at = None
     existing = _store.read_meta(store, job_id) or {}
     _store.write_meta(store, job_id, {
         **existing, "job_id": job_id, "engine": engine, "cwd": str(cwd),
-        "pid": pid,
+        "pid": pid, "started_at": started_at,
         "created_at": existing.get("created_at", now), "updated_at": now,
     })
     registry.write(job_id, task, tool_name=engine, status="queued")
@@ -1079,18 +1083,28 @@ def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
 def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
     """Turn a queued record whose detached waiter died into a durable failure."""
     pid = job.get("pid")
-    if job.get("status") != "queued" or type(pid) is not int or _lockfile._pid_alive(pid):
+    if (
+        job.get("status") != "queued"
+        or type(pid) is not int
+        or not _lockfile.process_has_exited(pid, job.get("started_at"))
+    ):
         return job
     job_id = str(job["job_id"])
     reason = f"queued launch process {pid} died while waiting for an engine slot"
-    now = time.time()
+    key = f"{_store.JOB_PREFIX}{job_id}"
+    current = store.read(key)
     meta = _store.read_meta(store, job_id) or {}
+    if (
+        not isinstance(current, dict)
+        or current.get("status") != "queued"
+        or meta.get("pid") != pid
+        or not store.compare_and_swap(key, current, {**current, "status": "failed", "error": reason})
+    ):
+        latest = registry.find(job_id)
+        return {**(_store.read_meta(store, job_id) or {}), **(latest or job)}
+    now = time.time()
     meta.update({"updated_at": now, "completed_at": now})
     _store.write_meta(store, job_id, meta)
-    registry.write(
-        job_id, job["objective"], tool_name=str(job.get("tool_name") or job.get("engine", "")),
-        status="failed", error=reason,
-    )
     return {**meta, **registry.find(job_id)}
 
 
