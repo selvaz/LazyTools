@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import sys
 from argparse import Namespace
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -17,26 +19,41 @@ def args(tmp_path: Path) -> Namespace:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch):
+def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    tmp_result_dir = tmp_path
     jobs: list[dict[str, str]] = []
+    calls = []
     finished: list[str] = []
     monkeypatch.setattr(_quick, "_record_task", lambda *a: (object(), "quick-repo/task-1"))
     monkeypatch.setattr(_quick, "_finish_task", lambda store, task, url: finished.append(url))
     monkeypatch.setattr(_quick._installed, "installed_engines", lambda: {"codex", "claude"})
 
+    heads = iter(["b" * 40, "a" * 40, "a" * 40])
     def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[:4] == [sys.executable, "-m", "lazytools.code_bridge", "run"]:
+            job = jobs.pop(0)
+            path = tmp_result_dir / (job["job_id"] + ".txt")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(job.get("result", "done"), encoding="utf-8")
+            records = [{"job_id": job["job_id"], "short_id": job["job_id"][:8], "where": "local",
+                        "engine": job.get("engine", "claude"), "cwd": str(path.parent)},
+                       {"event": "result", "job_id": job["job_id"], "status": "done",
+                        "result_path": str(path), "error": None}]
+            return CompletedProcess(argv, 0, "\n".join(map(json.dumps, records)), "")
         if argv[:2] == ["git", "rev-parse"]:
-            return CompletedProcess(argv, 0, "a" * 40 + "\n", "")
+            return CompletedProcess(argv, 0, next(heads) + "\n", "")
         if argv[:3] == ["gh", "pr", "create"]:
             return CompletedProcess(argv, 0, "https://example.test/pr/1\n", "")
         return CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(_quick, "_run", run)
-    return jobs, finished
+    monkeypatch.setattr(_quick, "_test_jobs", jobs, raising=False)
+    return jobs, finished, calls
 
 
 def install_jobs(monkeypatch: pytest.MonkeyPatch, values: list[dict[str, str]]) -> None:
-    monkeypatch.setattr(_quick, "_job", lambda *a, **k: values.pop(0))
+    _quick._test_jobs.extend(values)
 
 
 def test_happy_path_opens_pr(monkeypatch, tmp_path, harness):
@@ -47,6 +64,12 @@ def test_happy_path_opens_pr(monkeypatch, tmp_path, harness):
     assert result.pr_url == "https://example.test/pr/1"
     assert result.verdict == "no-blocking"
     assert harness[1] == [result.pr_url]
+    push = next(call for call in harness[2] if call[:2] == ["git", "push"])
+    comment = next(call for call in harness[2] if call[:3] == ["gh", "pr", "comment"])
+    assert push[-1].startswith("a" * 40 + ":refs/heads/")
+    assert "head: " + "a" * 40 in comment[-1]
+    assert comment[-1].count("verdict:") == 1
+    assert "safe_merge.sh" in result.merge_gate and "--ack" in result.merge_gate
 
 
 def test_failing_check_is_repaired_once(monkeypatch, tmp_path, harness):
@@ -89,3 +112,50 @@ def test_provider_lists_quick():
 
     tools = CodeBridgeTools().as_tools()
     assert any(tool.name == "bridge_quick" and tool.policy_grant == "edit" for tool in tools)
+
+
+def test_job_parses_real_cli_record_sequence(monkeypatch, tmp_path):
+    result = tmp_path / "result.txt"
+    result.write_text("verdict: no-blocking", encoding="utf-8")
+    records = [
+        {"job_id": "abc123456", "short_id": "abc12345", "where": "local", "engine": "claude", "cwd": str(tmp_path)},
+        {"event": "result", "job_id": "abc123456", "status": "done", "result_path": str(result), "error": None},
+    ]
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return CompletedProcess(argv, 0, "\n".join(json.dumps(r) for r in records), "")
+    monkeypatch.setattr(_quick, "_run", run)
+    job = _quick._job("review", tmp_path, "basic", "local", review_of="writer", engine="claude")
+    assert job["engine"] == "claude" and job["result"] == "verdict: no-blocking"
+    assert "--review-of" in calls[0] and "--engine" not in calls[0]
+
+
+@pytest.mark.parametrize("text", ["verdict: blocking\nverdict: no-blocking", "verdict: blocking\nverdict: blocking", " verdict: blocking", "verdict: unknown"])
+def test_verdict_rejects_invalid_or_duplicate(text):
+    with pytest.raises(RuntimeError):
+        _quick._verdict(text)
+
+
+def test_checks_use_argv_and_redact(monkeypatch, tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return CompletedProcess(argv, 0, "token=secret", "")
+    monkeypatch.setattr(_quick.subprocess, "run", run)
+    monkeypatch.setattr(_quick._cloud, "redact", lambda text: text.replace("secret", "[redacted]"))
+    ok, results = _quick._checks(['tool "two words"'], tmp_path)
+    assert ok and calls[0][0] == ["tool", "two words"] and calls[0][1]["shell"] is False
+    assert "secret" not in results[0]["output"]
+
+
+def test_ready_head_requires_commit_and_clean_tree(monkeypatch, tmp_path):
+    monkeypatch.setattr(_quick, "_run", lambda argv, **kw: CompletedProcess(argv, 0, "base\n", ""))
+    with pytest.raises(RuntimeError, match="commit beyond"):
+        _quick._ready_head(tmp_path, "base")
+    def dirty(argv, **kw):
+        return CompletedProcess(argv, 0, "dirty.txt\n" if argv[1] == "status" else "head\n", "")
+    monkeypatch.setattr(_quick, "_run", dirty)
+    with pytest.raises(RuntimeError, match="clean"):
+        _quick._ready_head(tmp_path, "base")
+

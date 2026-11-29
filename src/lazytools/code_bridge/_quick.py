@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -16,7 +15,8 @@ from typing import Any
 
 from lazybridge import Store
 
-from lazytools.code_bridge import _installed, _review_choice
+from lazytools.code_bridge import _cloud, _installed, _review_choice
+from lazytools.code_bridge._navigator import _split_command
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import adopt_existing_project, get_project
 
@@ -43,22 +43,31 @@ def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True) -> sub
 def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None = None,
          engine: str | None = None) -> dict[str, Any]:
     argv = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(clone),
-            "--where", where, "--tier", tier, "--json", "--task", task]
-    if engine:
+            "--where", where, "--root", str(clone), "--tier", tier, "--json", "--task", task]
+    if engine and not review_of:
         argv += ["--engine", engine]
     if review_of:
         argv += ["--review-of", review_of, "--profile", "review", "--intentional-review"]
     completed = _run(argv, check=False)
     if completed.returncode:
         raise RuntimeError((completed.stderr or completed.stdout).strip() or "bridge job failed")
-    for line in reversed(completed.stdout.splitlines()):
+    records = []
+    for line in completed.stdout.splitlines():
         try:
             value = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(value, dict) and value.get("job_id"):
-            return value
-    raise RuntimeError("bridge job returned no JSON job record")
+        if isinstance(value, dict):
+            records.append(value)
+    identity = next((r for r in records if r.get("engine") and r.get("job_id")), None)
+    terminal = next((r for r in records if r.get("event") == "result"), None)
+    if not identity or not terminal or terminal.get("job_id") != identity["job_id"]:
+        raise RuntimeError("bridge job returned incomplete or mismatched JSON records")
+    if terminal.get("status") != "done" or not terminal.get("result_path"):
+        raise RuntimeError(str(terminal.get("error") or "bridge job has no persisted result"))
+    return {**terminal, "engine": identity["engine"],
+            "result": Path(terminal["result_path"]).read_text(encoding="utf-8")}
+
 
 
 def _projects_store() -> Store:
@@ -99,20 +108,39 @@ def _finish_task(store: Store, task_ref: str, pr_url: str) -> None:
 def _checks(commands: list[str], clone: Path) -> tuple[bool, list[dict[str, Any]]]:
     results = []
     for command in commands:
-        proc = subprocess.run(command, cwd=clone, shell=True, text=True, capture_output=True)
-        results.append({"command": command, "ok": proc.returncode == 0,
-                        "output": (proc.stdout + proc.stderr)[-12000:]})
+        try:
+            argv = _split_command(command)
+            if not argv:
+                raise ValueError("empty check command")
+            proc = subprocess.run(argv, cwd=clone, shell=False, text=True, capture_output=True)
+            ok, output = proc.returncode == 0, proc.stdout + proc.stderr
+        except (OSError, ValueError) as exc:
+            ok, output = False, str(exc)
+        results.append({"command": command, "ok": ok,
+                        "output": _cloud.redact(output)[-12000:]})
     return all(item["ok"] for item in results), results
 
 
 def _verdict(text: str) -> str:
-    match = re.search(r"(?im)^\s*verdict:\s*(no-blocking|blocking)\s*$", text)
-    if not match:
-        raise RuntimeError("independent review did not provide 'verdict: no-blocking|blocking'")
-    return match.group(1).lower()
+    lines = re.findall(r"(?im)^verdict:[^\r\n]*", text)
+    if len(lines) != 1 or not re.fullmatch(r"(?i)verdict:\s*(no-blocking|blocking)\s*", lines[0]):
+        raise RuntimeError("independent review must provide exactly one valid verdict line")
+    return lines[0].split(":", 1)[1].strip().lower()
+
+
+def _ready_head(clone: Path, base: str) -> str:
+    head = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
+    if head == base or _run(["git", "merge-base", "--is-ancestor", base, head], cwd=clone, check=False).returncode:
+        raise RuntimeError("writer must produce at least one commit beyond the base")
+    if _run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=clone).stdout.strip():
+        raise RuntimeError("working tree must be clean before push and review")
+    return head
+
 
 
 def execute(args: Any) -> QuickSummary:
+    if args.where != "local":
+        raise ValueError("quick supports local execution only")
     slug, sep, source = args.repo_root.partition("=")
     if not sep or not slug or not source:
         raise ValueError("--repo-root must be SLUG=PATH")
@@ -129,6 +157,7 @@ def execute(args: Any) -> QuickSummary:
     _run(["git", "clone", "--no-local", remote or str(source_path), str(clone)])
     branch = f"lazytools/quick-{int(time.time())}"
     _run(["git", "switch", "-c", branch], cwd=clone)
+    base = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
     writer = _job(brief, clone, args.tier, args.where)
     summary.writer_job = str(writer["job_id"])
     writer_engine = str(writer.get("engine") or "")
@@ -146,24 +175,31 @@ def execute(args: Any) -> QuickSummary:
     if reviewer not in _installed.installed_engines():
         summary.error = f"opposite engine unavailable: {reviewer} is required to review {writer_engine}"
         return summary
-    head = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
-    review_prompt = ("Read-only independent review of the final head. Report findings and include exactly one line "
+    head = _ready_head(clone, base)
+    review_prompt = (f"Read-only independent review of commit {head}. Report findings and include exactly one line "
                      "'verdict: no-blocking' or 'verdict: blocking'.")
-    review = _job(review_prompt, clone, args.tier, args.where, review_of=summary.writer_job, engine=reviewer)
+    review = _job(review_prompt, clone, args.tier, args.where, review_of=summary.repair_job or summary.writer_job)
     summary.review_job = str(review["job_id"])
+    if review["engine"] != reviewer:
+        raise RuntimeError("review job did not use the opposite engine")
     review_text = str(review.get("result") or review.get("output") or "")
     summary.verdict = _verdict(review_text)
     if summary.verdict == "blocking":
         summary.error = "independent review found blocking issues"
         return summary
-    _run(["git", "push", "-u", "origin", branch], cwd=clone)
+    if _ready_head(clone, base) != head:
+        raise RuntimeError("review changed HEAD; refusing to push an unreviewed commit")
+    _run(["git", "push", "-u", "origin", f"{head}:refs/heads/{branch}"], cwd=clone)
     title = next((line.lstrip("# ").strip() for line in brief.splitlines() if line.strip()), "Quick change")
     pr = _run(["gh", "pr", "create", "--head", branch, "--title", title[:120], "--body", brief], cwd=clone)
     summary.pr_url = pr.stdout.strip().splitlines()[-1]
+    findings = "\n".join(line for line in review_text.splitlines() if not re.match(r"(?i)^verdict:", line))
     comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nhead: {head}\n"
-               f"verdict: {summary.verdict}\n\n{review_text}")
+               f"verdict: {summary.verdict}\n\n{findings}")
     _run(["gh", "pr", "comment", summary.pr_url, "--body", comment], cwd=clone)
-    summary.merge_gate = f"lazytools-code-bridge publish --task {shlex.quote(task_ref)} --repo {shlex.quote(str(source_path))} --branch {shlex.quote(branch)}"
+    summary.merge_gate = ("Run your repository merge gate: preview with bash <ecosystem-ops>/ops-scripts/"
+                          "safe_merge.sh <Repo> <PR>, then separately run it with "
+                          "--ack <token> --merge --delete-branch.")
     _finish_task(store, task_ref, summary.pr_url)
     return summary
 
