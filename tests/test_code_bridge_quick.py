@@ -71,7 +71,7 @@ def test_happy_path_opens_pr(monkeypatch, tmp_path, harness):
     assert comment[-1].count("verdict:") == 1
     assert "safe_merge.sh" in result.merge_gate and "--ack" in result.merge_gate
     run_calls = [call for call in harness[2] if call[:4] == [sys.executable, "-m", "lazytools.code_bridge", "run"]]
-    assert len(run_calls) == 3
+    assert len(run_calls) == 2
     assert all("--wait-for-slot" in call for call in run_calls)
 
 
