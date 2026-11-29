@@ -198,6 +198,48 @@ def test_write_gate_and_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         lock.release()
 
 
+def test_cloud_recovery_tools_are_unsafe(monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _mcp_dispatch.DispatchTools()
+    assert "bridge_cloud_sync" not in expand_tools([tools], read_only=False)
+    assert "bridge_resync" not in expand_tools([tools], read_only=False)
+    with pytest.raises(PermissionError, match="allow-unsafe"):
+        tools.bridge_cloud_sync()
+    with pytest.raises(PermissionError, match="allow-unsafe"):
+        tools.bridge_resync("job", "provider returned HTTP 429")
+
+    unsafe = _mcp_dispatch.DispatchTools(allow_write=True)
+    assert "bridge_cloud_sync" not in expand_tools([unsafe], read_only=True)
+    assert "bridge_resync" not in expand_tools([unsafe], read_only=True)
+
+
+def test_cloud_sync_reports_each_job_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_mcp_dispatch.cli, "sync_cloud_jobs", lambda db: [
+        {"job_id": "finished", "action": "landed", "detail": "https://example.invalid/pr/1"},
+        {"job_id": "running", "action": "waiting", "detail": "provider task is pending"},
+    ])
+
+    assert _mcp_dispatch.DispatchTools(allow_write=True).bridge_cloud_sync() == {
+        "jobs": [
+            {"job_id": "finished", "outcome": "landed", "detail": "https://example.invalid/pr/1"},
+            {"job_id": "running", "outcome": "waiting", "detail": "provider task is pending"},
+        ],
+        "ok": True,
+    }
+
+
+def test_resync_reports_recovered_job_and_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def resync(db: Path | None, job_id: str, reason: str) -> dict[str, str]:
+        calls.append((db, job_id, reason))
+        return {"job_id": job_id, "status": "done", "cloud_status": "ready"}
+
+    monkeypatch.setattr(_mcp_dispatch.cli, "resync_job", resync)
+    result = _mcp_dispatch.DispatchTools(allow_write=True).bridge_resync("failed", "provider returned HTTP 429")
+    assert result == {"job_id": "failed", "outcome": "done", "detail": "ready"}
+    assert calls == [(None, "failed", "provider returned HTTP 429")]
+
+
 def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))

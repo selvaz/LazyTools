@@ -1540,22 +1540,33 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
         time.sleep(args.interval)
 
 
-def _cmd_resync(args: argparse.Namespace) -> int:
-    store = _store.build_store(_db_path(args))
+class _ResyncJobNotFoundError(ValueError):
+    pass
+
+
+def resync_job(db_path: Path | None, job_id: str, reason: str | None = None) -> dict[str, Any]:
+    """Re-check a cloud job failed by a provider polling error."""
+    store = _store.build_store(db_path)
     registry = _store.build_job_registry(store)
-    job = _jobs.find_job(store, registry, args.job_id)
+    job = _jobs.find_job(store, registry, job_id)
     if job is None:
-        print(f"no job found matching {args.job_id!r}", file=sys.stderr)
-        return 1
+        raise _ResyncJobNotFoundError(f"no job found matching {job_id!r}")
     if not _cloud.is_cloud(job):
-        print(f"job {args.job_id} is a local job", file=sys.stderr)
-        return 2
+        raise ValueError(f"job {job_id} is a local job")
+    job = _cloud.resync(store, registry, job)
+    _record_intervention(store, str(job["job_id"]), "resync", reason)
+    return job
+
+
+def _cmd_resync(args: argparse.Namespace) -> int:
     try:
-        job = _cloud.resync(store, registry, job)
-    except _cloud.CloudError as exc:
+        job = resync_job(_db_path(args), args.job_id, args.reason)
+    except _ResyncJobNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (ValueError, _cloud.CloudError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    _record_intervention(store, str(job["job_id"]), "resync", args.reason)
     if args.json:
         _cloud_json(job)
     else:
@@ -1685,18 +1696,25 @@ def _cmd_land(args: argparse.Namespace, store: Any, registry: Any, job: dict[str
     return 0
 
 
+def sync_cloud_jobs(db_path: Path | None, *, manual: bool = False,
+                    reason: str | None = None) -> list[dict[str, Any]]:
+    """Poll live cloud jobs, landing finished jobs that requested it."""
+    store = _store.build_store(db_path)
+    rows = _cloud_land.sync(db_path)
+    if manual:
+        for row in rows:
+            if row.get("action") != "none":
+                _record_intervention(store, str(row["job_id"]), "cloud-sync", reason)
+    return rows
+
+
 def _cmd_cloud_sync(args: argparse.Namespace) -> int:
     """Reconcile every live cloud job: poll, land the finished ones that asked for it, record failures."""
-    store = _store.build_store(_db_path(args))
     try:
-        rows = _cloud_land.sync(_db_path(args))
+        rows = sync_cloud_jobs(_db_path(args), manual=args.manual, reason=args.reason)
     except (_cloud.CloudError, ValueError) as exc:
         _cloud_print(f"error: {exc}", err=True)
         return 1
-    if args.manual:
-        for row in rows:
-            if row.get("action") != "none":
-                _record_intervention(store, str(row["job_id"]), "cloud-sync", args.reason)
     failed = any(row["action"].endswith("-failed") for row in rows)
     if args.json:
         _cloud_json({"jobs": rows, "ok": not failed})
