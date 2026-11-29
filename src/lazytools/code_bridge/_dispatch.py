@@ -642,7 +642,7 @@ class Dispatcher:
                 required_engine and decision.provider != required_engine
             ):
                 slot_wait = decision.reason == "wait_for_slot" or decision.provider in busy
-                if requested == "auto" and slot_wait and self.cloud_placer is not None:
+                if requested == "auto" and data.get("repo") and slot_wait and self.cloud_placer is not None:
                     where = "cloud"
                 else:
                     cause = "local slot" if slot_wait else "quota/pace"
@@ -1595,9 +1595,13 @@ def dispatch_missing_fields(data: dict[str, Any]) -> list[str]:
         invalid.append("requested_placement")
     if profile and profile not in _launch.PROFILES:
         invalid.append("requested_profile")
-    if requested_placement(data) in ("cloud", "auto") and not data.get("repo"):
+    if placement == "cloud" and not data.get("repo"):
         invalid.append("repo")
     return invalid
+
+
+def local_only_without_repo(data: dict[str, Any]) -> bool:
+    return data.get("requested_placement") in (None, "", "auto") and not data.get("repo")
 
 
 def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str], None] = print,
@@ -1610,6 +1614,8 @@ def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str],
     for identifier, task in held.items():
         emit(f"held {project_id}/{identifier}" + (f" ({task.hold_reason})" if task.hold_reason else ""))
     for task in tasks:
+        if task.status == "todo" and local_only_without_repo(task.data):
+            emit(f"note {task.task_id} runs locally only (no repo)")
         if task.status == "todo" and not task.data.get("checks"):
             emit(f"note {task.task_id} task has no checks; any new commit would mark it done")
     incomplete = {task.task_id.rsplit("/", 1)[1]: dispatch_missing_fields(task.data) for task in tasks

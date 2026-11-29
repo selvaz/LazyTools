@@ -27,7 +27,13 @@ from lazytools.code_bridge import (
     _registry,
     _store,
 )
-from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks, dispatch_missing_fields
+from lazytools.code_bridge._dispatch import (
+    TERMINAL,
+    _cloud_environments,
+    _tasks,
+    dispatch_missing_fields,
+    local_only_without_repo,
+)
 from lazytools.connectors.code_support._codex import codex_cli_prerelease, codex_cli_version, resolve_codex_bin
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService
@@ -200,7 +206,8 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
     local_engines = [
         task.data.get("engine_preference") or ("codex", "claude")
         for task in active
-        if str(task.data.get("requested_placement") or task.data.get("effective_placement") or "local") == "local"
+        if (local_only_without_repo(task.data)
+            or str(task.data.get("requested_placement") or task.data.get("effective_placement") or "local") == "local")
     ]
     needs_codex = any(
         "codex" in ((engines,) if isinstance(engines, str) else engines) for engines in local_engines
@@ -221,6 +228,11 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
     checked_roots: set[tuple[str, Path]] = set()
     for task in active:
         data = task.data
+        if local_only_without_repo(data):
+            findings.append(_finding(
+                "warning", "local-only-no-repo", task.task_id, "runs locally only (no repo)",
+                "Set repo to allow cloud placement.",
+            ))
         missing = dispatch_missing_fields(data)
         if missing:
             fields = ", ".join(missing)
@@ -238,9 +250,10 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
         slug = str(data.get("repo") or "")
         root = roots.get(slug.casefold())
         requested = str(data.get("requested_placement") or data.get("effective_placement") or "local")
-        # A LOCAL task without `repo` runs in the dispatcher's own repository, exactly as dispatch does;
-        # a cloud task always needs an explicit repository (dispatch refuses it otherwise).
-        if root is None and cwd_slug and (cwd_slug == slug.casefold() or (not slug and requested != "cloud")):
+        # Tasks without a repo run in the dispatcher's checkout unless they explicitly request cloud.
+        if root is None and cwd_slug and (cwd_slug == slug.casefold() or (
+            not slug and (requested != "cloud" or local_only_without_repo(data))
+        )):
             root = Path.cwd().resolve()
         if root is None:
             if "repo" not in missing:
@@ -295,7 +308,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 if not result.eligible:
                     findings.append(_finding(severity, "cloud-preflight", task.task_id, result.reason,
                                              _cloud_preflight_fix(result.reason, str(data.get("text") or ""), root)))
-        if placement == "local":
+        if placement == "local" or local_only_without_repo(data):
             engines = data.get("engine_preference") or ("codex", "claude")
             if isinstance(engines, str):
                 engines = (engines,)

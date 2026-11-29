@@ -422,8 +422,8 @@ def test_dry_run_matches_default_dispatch_and_notes_missing_checks() -> None:
 
 
 @pytest.mark.parametrize("fields,expected", [
-    ({}, ["repo"]),
-    ({"requested_placement": "auto"}, ["repo"]),
+    ({}, []),
+    ({"requested_placement": "auto"}, []),
     ({"requested_placement": "cloud"}, ["repo"]),
     ({"requested_placement": "local"}, []),
     ({"requested_profile": "read"}, []),
@@ -433,10 +433,18 @@ def test_repo_requirement_follows_dispatch_placement(fields: dict[str, str], exp
     assert dispatch_missing_fields(fields) == expected
 
 
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_dry_run_notes_auto_without_repo(placement: str | None) -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["A"].update(repo="", requested_placement=placement)
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert "note p/A runs locally only (no repo)" in events
+    assert "ready p/A" in events
+    assert not any(line.startswith("not-dispatchable p/A") for line in events)
+
+
 @pytest.mark.parametrize("fields,problem", [
     ({"requested_placement": "cloud", "repo": ""}, "repo"),
-    ({"requested_placement": "auto", "repo": ""}, "repo"),
-    ({"repo": ""}, "repo"),
     ({"requested_placement": "elsewhere"}, "requested_placement"),
     ({"requested_profile": "unknown"}, "requested_profile"),
 ])
@@ -1770,6 +1778,22 @@ def _pace_router(
     monkeypatch.setattr(_routing, "load_default_tiers", lambda: load_tiers(DEFAULT_PATH))
     monkeypatch.setattr(_concurrency, "engine_at_limit", lambda *_: [])
     return _routers(tmp_path / "bridge.sqlite", {})[0]
+
+
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_auto_without_repo_waits_for_local_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, placement: str | None,
+) -> None:
+    router = _pace_router(tmp_path, monkeypatch)
+    events: list[str] = []
+    cloud_calls: list[Any] = []
+    task = Task("p/A", "r1", "todo", {"tier": "thinking", "requested_placement": placement}, None)
+    dispatch = Dispatcher(FakeService(), TaskPrincipal(actor="d", role="orchestrator", projects=("p",)),
+                          None, "p", router=router, emit=events.append,  # type: ignore[arg-type]
+                          cloud_placer=lambda *args: cloud_calls.append(args))  # type: ignore[arg-type,return-value]
+    assert dispatch._place(task, dispatch._requested(task), {"codex": "busy"}, {}) is None
+    assert not cloud_calls
+    assert any(line.startswith("waiting p/A ") and "local slot" in line for line in events)
 
 
 def test_check_repair_waits_for_its_original_engine_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

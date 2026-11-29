@@ -304,6 +304,19 @@ def test_task_without_repo_runs_in_the_dispatcher_repository(monkeypatch, tmp_pa
     assert "repo-root-unresolved" not in codes and "engine-cli-missing" not in codes
 
 
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_auto_without_repo_warns_it_runs_locally(monkeypatch, tmp_path: Path, placement: str | None) -> None:
+    task = Task("p/t", "1", "todo", {"requested_placement": placement}, None)
+    _fake_project(monkeypatch, tmp_path, task)
+    monkeypatch.setattr(_doctor._cloud, "repo_root", lambda path: tmp_path)
+    monkeypatch.setattr(_doctor._cloud, "repo_slug", lambda _path: "owner/repo")
+    monkeypatch.setattr(_doctor._installed, "engine_available", lambda _engine: True)
+    findings = _doctor.check_project("p", _args(tmp_path, repo_root=[]))
+    assert any(item.code == "local-only-no-repo" and item.severity == "warning"
+               and item.message == "runs locally only (no repo)" for item in findings)
+    assert not any(item.code in ("task-not-dispatchable", "repo-root-unresolved") for item in findings)
+
+
 def test_engine_check_uses_the_bridge_resolver(monkeypatch, tmp_path: Path) -> None:
     """Codex is found the way jobs launch it (CODEX_BIN, PATH, app install dir), not by PATH alone."""
     task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "local",
