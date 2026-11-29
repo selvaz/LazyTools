@@ -178,11 +178,10 @@ class BridgeLauncher:
         ):
             raise RuntimeError("The checkout prepared for cloud check repair is unavailable")
         preserved = task.get("preserved_commit") or task.get("preserved_branch")
-        if checkout.exists() and not (preserved or repair_checkout):
-            if reason := self._checkout_reuse_error(checkout):
-                evidence = checkout.with_name(f".{checkout.name}~rejected-{time.time_ns()}")
-                checkout.rename(evidence)
-                self.replaced_checkouts[str(task["task_id"])] = f"moved {checkout} to {evidence}: {reason}"
+        if checkout.exists() and not (preserved or repair_checkout) and (reason := self._checkout_reuse_error(checkout)):
+            evidence = checkout.with_name(f".{checkout.name}~rejected-{time.time_ns()}")
+            checkout.rename(evidence)
+            self.replaced_checkouts[str(task["task_id"])] = f"moved {checkout} to {evidence}: {reason}"
         if not checkout.exists():
             if not preserved:
                 # Only a fresh clone starts from the source base; preserved work keeps its own.
@@ -237,16 +236,17 @@ class BridgeLauncher:
     def _create_checkout(self, task: dict[str, Any], repo: Path, checkout: Path,
                          safe_project: str, safe_task: str) -> Path:
         checkout.parent.mkdir(parents=True, exist_ok=True)
-        # Only this task can claim this checkout. A leftover sibling is an interrupted creation.
-        staging = checkout.with_name(f".{checkout.name}~creating")
-        if staging.exists():
+        # Only this task can claim this checkout. Never reuse the path of an interrupted clone.
+        prefix = f".{checkout.name}~tmp-"
+        for stale in checkout.parent.glob(f"{prefix}*"):
             if os.name == "nt":  # Git objects are read-only on Windows.
-                for directory, _, files in os.walk(staging):
+                for directory, _, files in os.walk(stale):
                     for name in files:
                         path = Path(directory) / name
                         if not path.is_symlink():
                             path.chmod(stat.S_IREAD | stat.S_IWRITE)
-            shutil.rmtree(staging)
+            shutil.rmtree(stale)
+        staging = Path(tempfile.mkdtemp(prefix=prefix, dir=checkout.parent))
         conflict = self._populate_checkout(task, repo, staging, safe_project, safe_task)
         staging.rename(checkout)
         if conflict:
@@ -325,11 +325,18 @@ class BridgeLauncher:
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         cwd = self._checkout({**task, "task_id": claim["task_id"]})
         text = str(task["text"])
+        launch_state = "clean" if _dispatch_workspace._checkout_is_clean(cwd) else "dirty"
         if conflict := self.conflicts.pop(str(claim["task_id"]), None):
+            # A fresh checkout was clean before applying this dependency. Its staged
+            # changes are safe to include while concluding this exact merge.
+            launch_state = "merge " + self._git(cwd, "rev-parse", "--verify", "MERGE_HEAD")
             text = (f"This checkout is in the middle of merging dependency commit {conflict} and has "
                     "conflicts (see `git status`). First resolve every conflict so the changes of both "
                     "sides are kept, run the tests, then `git add` the files and `git commit` to "
                     "conclude the merge. Then do the task below.\n\n" + text)
+        # Bind the durable record to this job so a restart can verify it at settlement.
+        self._git(cwd, "config", "--local", "dispatch.launch-state",
+                  f"{local_job_id(claim['claim_token'])} {launch_state}")
         command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
                    "--root", str(cwd),
                    "--task", text, "--tier", task.get("tier") or "thinking",

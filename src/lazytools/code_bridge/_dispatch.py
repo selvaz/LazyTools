@@ -1189,7 +1189,8 @@ class Dispatcher:
         )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
-            workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(cwd, task.task_id)
+            workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(
+                cwd, task.task_id, job_id=str(job_ref))
             if workspace_error:
                 accepted = False
                 job = {**job, "error": workspace_error}
@@ -1299,7 +1300,8 @@ class Dispatcher:
         if followup and cwd is not None and not resume_failed:
             # Keep the engine's work, without committing files the failed checks may have edited.
             preserved, preserve_error = _dispatch_workspace._preserve_attempt(
-                cwd, task.task_id, int(receipt["attempt"]), commit_uncommitted=not bool(check_failure))
+                cwd, task.task_id, int(receipt["attempt"]), commit_uncommitted=not bool(check_failure),
+                job_id=str(job_ref))
             if preserve_error:
                 self._event("preserve-failed", task.task_id, preserve_error, job_id=str(job_ref))
             elif preserved:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -26,14 +27,25 @@ def _checkout_is_clean(cwd: Path) -> bool:
     )
 
 
-def _conclude_workspace(cwd: Path, task_id: str) -> tuple[str | None, str | None]:
-    """Make a finished job's checkout committed, or say why it is not.
+def _deletion_refusal(git: Callable[..., subprocess.CompletedProcess[str]], job_id: str | None) -> str | None:
+    if job_id is not None:
+        state = git("config", "--local", "--get", "dispatch.launch-state").stdout.strip()
+        if state == f"{job_id} clean":
+            return None
+        if state.startswith(f"{job_id} merge "):
+            merge = git("rev-parse", "--verify", "MERGE_HEAD")
+            if merge.returncode == 0 and state == f"{job_id} merge {merge.stdout.strip()}":
+                return None  # the dispatcher applied this dependency to a fresh checkout
+    deleted = git("diff", "--no-renames", "--ignore-submodules=none", "--diff-filter=D", "--name-only", "-z", "HEAD")
+    if deleted.returncode:
+        return "could not verify tracked file deletions in a checkout without a clean launch record"
+    if deleted.stdout:
+        return "refusing to commit tracked file deletions because the checkout was dirty or unverified at launch"
+    return None
 
-    A sandboxed agent cannot write a linked worktree's merge metadata, so a merge the
-    dispatcher left for it to resolve stays open even when every conflict is fixed. If
-    no conflict markers remain, conclude that merge here (the dispatcher runs outside
-    the sandbox). Any other uncommitted change means the task is not done.
-    """
+
+def _conclude_workspace(cwd: Path, task_id: str, *, job_id: str | None = None) -> tuple[str | None, str | None]:
+    """Commit finished work, including a resolved dependency merge, outside the engine sandbox."""
     def git(*argv: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", str(cwd), *argv], text=True, capture_output=True, check=False)
 
@@ -49,6 +61,8 @@ def _conclude_workspace(cwd: Path, task_id: str) -> tuple[str | None, str | None
              if line.strip() and not _is_litter(line[3:])]
     if not dirty:
         return None, None
+    if refusal := _deletion_refusal(git, job_id):
+        return refusal, None
     merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
     # Never stage tool litter (the Codex CLI writes error.log with account details),
     # and unstage any the agent already staged.
@@ -111,7 +125,7 @@ class Preserved:
 
 
 def _preserve_attempt(
-    cwd: Path, task_id: str, attempt: int, *, commit_uncommitted: bool = True,
+    cwd: Path, task_id: str, attempt: int, *, commit_uncommitted: bool = True, job_id: str | None = None,
 ) -> tuple[Preserved | None, str | None]:
     """Keep a failed attempt's work on `dispatch-attempt/<project>/<task>/<n>` before a retry.
 
@@ -135,6 +149,8 @@ def _preserve_attempt(
     safe_task = re.sub(r"[^A-Za-z0-9_.-]+", "-", task)
     unresolved = tuple(_conflict_markers(cwd))
     if dirty and commit_uncommitted:
+        if refusal := _deletion_refusal(git, job_id):
+            return None, refusal
         merge_head = git("rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
         git("add", "-A", "--", ".", *(f":(exclude){pattern}" for pattern in COMMIT_EXCLUDES))
         staged_litter = [path for path in git("diff", "--cached", "--name-only").stdout.splitlines()
