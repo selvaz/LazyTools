@@ -1839,12 +1839,11 @@ def _flag(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
-def test_crash_preserves_work_and_the_retry_resumes_the_same_conversation(
+def test_crash_preserves_work_and_the_retry_starts_a_fresh_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from lazybridge.engines.sessions import default_session_registry
 
-    from lazytools.code_bridge._dispatch_launch import RESUME_PROMPT
     dispatch, service, jobs, launched, events, source_git, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.pass_once()
     assert _flag(launched[0], "--session") == "dispatch-attempt-1"
@@ -1868,23 +1867,64 @@ def test_crash_preserves_work_and_the_retry_resumes_the_same_conversation(
     assert git("rev-list", "--count", "dispatch-base..HEAD") == "1"  # the kept work counts as the task's
     assert source_git("rev-parse", branch) == git("rev-parse", "HEAD")
     retry = launched[1]
-    assert _flag(retry, "--session") == "dispatch-attempt-1" and _flag(retry, "--task") == RESUME_PROMPT
+    assert _flag(retry, "--session") == "dispatch-attempt-2"
+    assert default_session_registry().resolve("codex", clone, "dispatch-attempt-2") is None
+    retry_brief = _flag(retry, "--task")
+    assert "work.txt" in retry_brief
+    assert "Codex App Server exited before completing the request" in retry_brief
+    assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
+    assert git("show", "--name-only", "--format=", "HEAD") == "work.txt"
+
+
+def test_session_metadata_failure_on_resume_retries_once_with_a_fresh_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazybridge.engines.sessions import default_session_registry
+
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("half done\n")
+    jobs["job-A"].update(status="failed", error="connection reset", cwd=str(clone),
+                         session_name="dispatch-attempt-1", native_id="thread-1", engine="codex")
+    dispatch.pass_once()
+    assert _flag(launched[1], "--session") == "dispatch-attempt-1"
     assert default_session_registry().resolve("codex", clone, "dispatch-attempt-1") == "thread-1"
+
+    jobs["job-A"].update(status="failed", error=("failed to read thread: thread-store internal error: "
+                                                  "failed to read session metadata"))
+    dispatch.pass_once()
+    assert len(launched) == 3
+    assert _flag(launched[2], "--session") == "dispatch-attempt-3"
+    assert default_session_registry().resolve("codex", clone, "dispatch-attempt-3") is None
+    assert "failed to read session metadata" in _flag(launched[2], "--task")
     assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
 
-    # The engine cannot load the conversation: a fresh one starts on the preserved work.
-    jobs["job-A"].update(status="failed", cwd=str(clone), session_name="dispatch-attempt-1", native_id="thread-1",
-                         engine="codex", error="No bridge policy binding for this native session; use a new session alias")
+
+@pytest.mark.parametrize("max_retries", [1, 2])
+def test_resumed_crash_consumes_infra_retry_and_starts_fresh_if_budget_remains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_retries: int,
+) -> None:
+    from lazybridge.engines.sessions import default_session_registry
+
+    dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.max_retries = max_retries
     dispatch.pass_once()
-    assert any(event.startswith("retry p/A resume failed") for event in events)
-    fresh = launched[2]
-    assert _flag(fresh, "--session") == "dispatch-attempt-3"
-    text = _flag(fresh, "--task")
-    assert "interrupted by the system" in text and "work.txt" in text and text.endswith("Do A")
-    assert "work of interrupted attempt 1" in text
-    assert default_session_registry().resolve("codex", clone, "dispatch-attempt-3") is None
-    assert git("show", "--name-only", "--format=", "HEAD") == "work.txt"
+    jobs["job-A"].update(status="failed", error="connection reset", cwd=str(clone),
+                         session_name="dispatch-attempt-1", native_id="thread-1", engine="codex")
+    dispatch.pass_once()
+    assert _flag(launched[1], "--session") == "dispatch-attempt-1"
     assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 1
+
+    jobs["job-A"].update(status="failed", error="Codex App Server exited before completing the request")
+    dispatch.pass_once()
+    if max_retries == 1:
+        assert len(launched) == 2
+        assert service.rows["A"]["status"] == "failed"
+    else:
+        assert len(launched) == 3
+        assert service.rows["A"]["attempt_continuation"]["infra_retries"] == 2
+        assert _flag(launched[2], "--session") == "dispatch-attempt-3"
+        assert default_session_registry().resolve("codex", clone, "dispatch-attempt-3") is None
 
 
 UNKNOWN_OUTCOME = (
@@ -1892,15 +1932,23 @@ UNKNOWN_OUTCOME = (
 )
 
 
-def test_unknown_outcome_without_commit_relaunches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [UNKNOWN_OUTCOME, UNKNOWN_OUTCOME.partition(":")[0]])
+def test_unknown_outcome_without_commit_relaunches_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str,
+) -> None:
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
+    jobs["job-A"].update(status="failed", error=error, cwd=str(clone), engine="codex",
+                         session_name="dispatch-attempt-1", native_id="thread-1")
 
     dispatch.pass_once()
 
     assert len(launched) == 2
     assert service.rows["A"]["status"] == "claimed"
+    continuation = service.rows["A"]["attempt_continuation"]
+    assert continuation["native_id"] is None and continuation["fresh"] is True
+    assert continuation["infra_retries"] == 1
+    assert _flag(launched[1], "--session") == "dispatch-attempt-2"
     assert any(event.startswith("retry p/A ") and "[infra]" in event for event in events)
 
 
@@ -1942,20 +1990,29 @@ def test_unknown_outcome_with_commit_runs_checks_and_finishes(
 
     assert checked.read_text() == "yes"
     assert service.rows["A"]["status"] == "done"
+    assert service.evidence[-1].state == "accepted"
     assert len(launched) == 1
 
 
 def test_repeated_unknown_outcomes_fail_at_retry_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dispatch, service, jobs, launched, _, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    dispatch.max_retries = 3
     dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
-    dispatch.pass_once()
-    jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex")
 
-    dispatch.pass_once()
+    for attempt in range(1, 5):
+        assert len(launched) == attempt
+        session = f"dispatch-attempt-{attempt}"
+        assert _flag(launched[-1], "--session") == session
+        jobs["job-A"].update(status="failed", error=UNKNOWN_OUTCOME, cwd=str(clone), engine="codex",
+                             session_name=session, native_id=f"thread-{attempt}")
+        dispatch.pass_once()
 
     assert service.rows["A"]["status"] == "failed"
-    assert len(launched) == 2
+    assert len(launched) == 4
+    assert [item.continuation.infra_retries for item in service.evidence[:-1]] == [1, 2, 3]
+    assert service.evidence[-1].continuation is None
+    for attempt in launched[1:]:
+        assert UNKNOWN_OUTCOME in _flag(attempt, "--task")
 
 
 @pytest.mark.parametrize("commits_on_retry", [False, True])
@@ -2071,7 +2128,6 @@ def test_preserve_never_commits_litter(tmp_path: Path) -> None:
 def test_preserved_conflicted_merge_stays_unresolved_for_the_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from lazytools.code_bridge._dispatch_launch import RESUME_PROMPT
     from lazytools.code_bridge._dispatch_workspace import _conclude_workspace
     dispatch, service, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.pass_once()
@@ -2096,7 +2152,7 @@ def test_preserved_conflicted_merge_stays_unresolved_for_the_retry(
     assert "UNRESOLVED" in git("log", "-1", "--format=%B")
     assert service.rows["A"]["attempt_continuation"]["preserved_unresolved"] == ["f.txt"]
     retry = _flag(launched[1], "--task")
-    assert retry.startswith(RESUME_PROMPT) and "merge is UNRESOLVED" in retry and "f.txt" in retry
+    assert "engine failure was" in retry and "merge is UNRESOLVED" in retry and "f.txt" in retry
     # The preservation commit left a clean checkout, but its markers are still caught.
     assert git("status", "--porcelain") == ""
     assert _conclude_workspace(clone, "p/A") == ("unresolved conflict markers in f.txt", None)
@@ -2392,6 +2448,34 @@ def test_verification_recovers_on_the_same_checkout_without_launching_an_agent(
         assert lesson["topic"] == f"r: flaky check {test_id}"
 
 
+@pytest.mark.parametrize("step", ["check", "publish"])
+def test_crash_marker_in_step_failure_does_not_relaunch(
+    step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge import _dispatch_workspace
+
+    dispatch, service, jobs, launched, _, git, clone = _retrying_dispatch(tmp_path, monkeypatch)
+    if step == "check":
+        service.rows["A"]["checks"] = ["verify"]
+        failure = "check failed: verify\nconnection reset after engine exited"
+        monkeypatch.setattr(_dispatch_workspace, "_check_failure", lambda *_args, **_kwargs: failure)
+    else:
+        failure = "publish failed: app server exited"
+        monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: (None, failure))
+    dispatch.pass_once()
+    (clone / "work.txt").write_text("done\n")
+    git("add", "work.txt", cwd=clone)
+    git("commit", "-qm", "Finish task", cwd=clone)
+    jobs["job-A"].update(status="done", cwd=str(clone))
+
+    dispatch.pass_once()
+
+    assert len(launched) == 1
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].failure_class == "infra"
+    assert service.evidence[-1].failure_reason == failure
+
+
 @pytest.mark.parametrize("step", ["engine", "check"])
 def test_budget_failure_waits_for_reset_without_spending_a_repair(
     step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -2441,7 +2525,6 @@ def test_restart_between_settlement_and_launch_resumes_the_preserved_work(
 ) -> None:
     from lazybridge.engines.sessions import default_session_registry
 
-    from lazytools.code_bridge._dispatch_launch import RESUME_PROMPT
     service, launched, crash_first_attempt, dispatcher, placement, git, board_task = _real_retrying_dispatch(
         tmp_path, monkeypatch)
     events: list[str] = []
@@ -2451,15 +2534,16 @@ def test_restart_between_settlement_and_launch_resumes_the_preserved_work(
     assert len(launched) == 1
     continuation = board_task()["attempt_continuation"]
     preserved = git("rev-parse", "dispatch-attempt/queue-test/A/1")
-    assert continuation["preserved_commit"] == preserved and continuation["native_id"] == "thread-1"
+    assert continuation["preserved_commit"] == preserved and continuation["native_id"] is None
     git("checkout", "--quiet", "-B", "dispatch/queue-test/A", "dispatch-base")  # the clone moved meanwhile
 
     restarted = dispatcher(events)  # a new process: nothing survives in memory
     placement(service, "A")
     restarted.pass_once()
     retry = launched[1]
-    assert _flag(retry, "--task") == RESUME_PROMPT and _flag(retry, "--session") == "dispatch-attempt-1"
-    assert default_session_registry().resolve("codex", Path(_flag(retry, "--cwd")), "dispatch-attempt-1") == "thread-1"
+    assert "Codex App Server exited" in _flag(retry, "--task")
+    assert _flag(retry, "--session") == "dispatch-attempt-2"
+    assert default_session_registry().resolve("codex", Path(_flag(retry, "--cwd")), "dispatch-attempt-2") is None
     assert git("rev-parse", "HEAD") == preserved
     assert git("rev-list", "--count", "dispatch-base..HEAD") == "1"  # the artifact check counts the kept work
     assert board_task()["dispatches"][-1]["receipt"]["base_commit"] == git("rev-parse", "dispatch-base")
@@ -2600,7 +2684,7 @@ def test_recreated_clone_keeps_original_base_when_source_moved(tmp_path: Path, m
     assert git("rev-list", "--count", "dispatch-base..HEAD") == "1"
 
 
-def test_resume_refused_before_submit_starts_a_fresh_conversation_on_the_preserved_work(
+def test_crash_starts_fresh_without_attempting_a_refused_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, launched, crash_first_attempt, _, placement, git, board_task = _real_retrying_dispatch(
@@ -2609,23 +2693,41 @@ def test_resume_refused_before_submit_starts_a_fresh_conversation_on_the_preserv
     dispatch = crash_first_attempt(events)
     dispatch.pass_once()  # settles the crash and prepares the retry
     placement(service, "A")
-    dispatch.pass_once()  # the resumed attempt is refused before begin_submit
-    assert len(launched) == 2 and board_task()["dispatches"][-1]["state"] == "intent"
-    preserved = git("rev-parse", "dispatch-attempt/queue-test/A/1")
-    dispatch.pass_once()  # settles the refusal (it never reaches the provider boundary)
-    assert any(event.startswith("retry queue-test/A resume failed") for event in events)
-    refused = board_task()["dispatches"][-1]
-    assert refused["state"] == "absent" and "use a new session alias" in refused["launch_error"]
-    assert board_task()["attempt_continuation"]["fresh"] is True
-    placement(service, "A")
     dispatch.pass_once()
-    fresh = launched[2]
-    assert _flag(fresh, "--session") == "dispatch-attempt-3"
+    assert len(launched) == 2 and board_task()["dispatches"][-1]["state"] == "submitted"
+    preserved = git("rev-parse", "dispatch-attempt/queue-test/A/1")
+    assert not any(event.startswith("retry queue-test/A resume failed") for event in events)
+    assert board_task()["attempt_continuation"]["fresh"] is True
+    fresh = launched[1]
+    assert _flag(fresh, "--session") == "dispatch-attempt-2"
     text = _flag(fresh, "--task")
     assert "interrupted by the system" in text and "work.txt" in text and text.endswith("Do A")
     assert git("rev-parse", "HEAD") == preserved
     assert git("rev-list", "--count", "dispatch-base..HEAD") == "1"
-    assert board_task()["status"] == "claimed" and board_task()["dispatches"][-1]["state"] == "submitted"
+    assert board_task()["status"] == "claimed"
+
+
+def test_refused_resume_passes_the_reason_to_the_fresh_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, launched, start, _, placement, _, board_task = _real_retrying_dispatch(
+        tmp_path, monkeypatch, refuse_resume=True)
+    dispatch = start([], error="connection reset")
+    dispatch.pass_once()
+    placement(service, "A")
+    dispatch.pass_once()  # tries to resume the first conversation
+    dispatch.pass_once()  # settles the refusal before submission
+    assert board_task()["dispatches"][1]["state"] == "absent"
+    assert board_task()["attempt_continuation"]["fresh"] is True
+
+    placement(service, "A")
+    dispatch.pass_once()
+
+    assert [_flag(attempt, "--session") for attempt in launched] == [
+        "dispatch-attempt-1", "dispatch-attempt-1", "dispatch-attempt-3",
+    ]
+    assert "use a new session alias" in _flag(launched[-1], "--task")
+    assert board_task()["dispatches"][-1]["state"] == "submitted"
 
 
 def test_engine_pinned_repair_waits_without_usable_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
