@@ -88,7 +88,7 @@ class PlacementEvidence(BaseModel):
     effort: Nonempty | None = None
 
 
-FailureClass = Literal["check", "infra", "flaky", "budget", "policy"]
+FailureClass = Literal["check", "check-timeout", "infra", "flaky", "budget", "policy"]
 
 
 class AttemptContinuation(BaseModel):
@@ -510,6 +510,7 @@ class ProjectTaskService:
         allowed = {
             "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
             "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
+            "check_timeout_s",
         }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")

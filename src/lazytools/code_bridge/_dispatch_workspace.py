@@ -193,7 +193,9 @@ def _checks_changed_checkout(cwd: Path, expected_head: Any) -> str | None:
     return None
 
 
-def _check_failure(command: str, cwd: Path | None, *, tail_lines: int | None = None) -> str | None:
+def _check_failure(
+    command: str, cwd: Path | None, *, tail_lines: int | None = None, timeout_s: int = 900,
+) -> str | None:
     message = f"check failed: {command}"
     if cwd is None:
         return f"{message} (missing task checkout)"
@@ -203,14 +205,16 @@ def _check_failure(command: str, cwd: Path | None, *, tail_lines: int | None = N
             raise ValueError("empty command")
         result = subprocess.run(
             argv, cwd=cwd, env={**os.environ, "PYTHONPATH": "src"}, shell=False,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15 * 60, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s, check=False,
         )
         if result.returncode == 0:
             return None
         message += f" (exit {result.returncode})"
         output = result.stdout
     except subprocess.TimeoutExpired as exc:
-        message += " (timed out after 15 minutes)"
+        minutes = timeout_s // 60
+        duration = f"{minutes} minute{'s' if minutes != 1 else ''}" if timeout_s % 60 == 0 else f"{timeout_s} seconds"
+        message += f" (timed out after {duration})"
         output = exc.output or b""
     except (OSError, ValueError) as exc:
         return f"{message} (could not run)\n{exc}"

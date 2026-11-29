@@ -165,6 +165,31 @@ def test_edit_claimed_task_is_refused(queue):
     assert result["error"]["code"] == "conflict"
 
 
+@pytest.mark.parametrize("timeout", [59, 7201, 60.0, "900"])
+def test_edit_check_timeout_refuses_invalid_values(queue, timeout):
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+
+    result = projects.projects_edit_task(
+        PROJECT, "a", revision(service, "a"), {"check_timeout_s": timeout}, "Set check timeout",
+    )
+
+    assert result["error"]["code"] == "invalid"
+
+
+def test_edit_check_timeout_accepts_bounded_integer(queue):
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+
+    result = projects.projects_edit_task(
+        PROJECT, "a", revision(service, "a"), {"check_timeout_s": 1200}, "Set check timeout",
+    )
+
+    assert result["ok"]
+    with Store(db=str(service.path)) as store:
+        assert store.read(_board_key(PROJECT))["tasks"][0]["check_timeout_s"] == 1200
+
+
 @pytest.mark.parametrize("retry", ["prepare", "reconcile"])
 def test_edit_repository_after_dispatch_is_refused(queue, retry):
     projects, service = queue

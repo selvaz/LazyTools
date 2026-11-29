@@ -57,6 +57,7 @@ TERMINAL = frozenset({"done", "partial", "failed", "interrupted", "cancelled"})
 DEFAULT_STALE_MINUTES = 10
 DEFAULT_TOOL_STALE_MINUTES = 60  # one tool call running longer than this is stale
 DEFAULT_MAX_CHECK_RETRIES = 2
+CHECK_TIMEOUT_BACKOFF_SECONDS = 30
 PLACEMENT_SECONDS = 3660  # placement stays valid while a detached job waits for its engine slot
 STALE_HEARTBEAT = "engine heartbeat went stale"
 NEXT_TIER = {"basic": "writing", "writing": "thinking", "thinking": "critical"}
@@ -454,39 +455,55 @@ class Dispatcher:
         failed_classes: list[FailureClass] = []
         flaky: list[str] = []
         recovered_infra = False
+        timeout_s = task.data.get("check_timeout_s", 900)
+
+        def run_check(command: str) -> tuple[str | None, FailureClass | None]:
+            for attempt in range(2):
+                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
+                if failure is None:
+                    return None, None
+                if "(timed out after " not in failure.splitlines()[0]:
+                    kind = _check_class(failure)
+                    # A failed timeout retry must not turn a timeout into repair work.
+                    return ("check timed out", "check-timeout") if attempt and kind == "check" else (failure, kind)
+                self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
+                if attempt == 0:
+                    self.sleep(CHECK_TIMEOUT_BACKOFF_SECONDS)
+            return "check timed out", "check-timeout"
+
         for command in task.data.get("checks") or ():
-            failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+            failure, kind = run_check(command)
             if failure is None:
                 continue
             unchanged = cwd is not None and not _dispatch_workspace._checks_changed_checkout(cwd, expected_head)
             retries = 0
-            while failure and _check_class(failure) == "infra" and unchanged and retries < self.max_retries:
+            while failure and kind == "infra" and unchanged and retries < self.max_retries:
                 self._event("retry", task.task_id, f"{failure.splitlines()[0]} [infra]", job_id=job_ref)
                 self._backoff(retries)
                 retries += 1
-                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                failure, kind = run_check(command)
                 unchanged = not _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd else False
             if failure is None:
                 recovered_infra = True
                 continue
-            kind = _check_class(failure)
             if unchanged and kind == "check":
-                repeated = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                repeated, repeated_kind = run_check(command)
                 if repeated is None and cwd is not None and not _dispatch_workspace._checks_changed_checkout(
                     cwd, expected_head
                 ):
                     flaky.extend(re.findall(r"(?m)^FAILED (.+?::.+?)(?: - .*|$)", failure) or [command])
                     continue
                 if repeated is not None:
-                    failure, kind = repeated, _check_class(repeated)
+                    failure, kind = repeated, repeated_kind
             failures.append(failure)
+            assert kind is not None
             failed_classes.append(kind)
         changed = _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd is not None else None
         if changed:
             failures.append(changed)
             failed_classes.append("check")
         if failures:
-            priority: tuple[FailureClass, ...] = ("policy", "check", "infra", "budget")
+            priority: tuple[FailureClass, ...] = ("policy", "check-timeout", "check", "infra", "budget")
             kind = next(kind for kind in priority if kind in failed_classes)
             return "\n".join(failures), kind, tuple(dict.fromkeys(flaky))
         return None, "flaky" if flaky else "infra" if recovered_infra else None, tuple(dict.fromkeys(flaky))
@@ -518,8 +535,9 @@ class Dispatcher:
         if evidence.state == "accepted":
             self._event("done", task.task_id, job_id=job_ref)
             return
-        if cls in ("check", "infra", "policy"):
-            lesson = {"check": "check failure", "infra": "engine crash", "policy": "rejected ticket"}[cls]
+        if cls in ("check", "check-timeout", "infra", "policy"):
+            lesson = {"check": "check failure", "check-timeout": "check timeout",
+                      "infra": "engine crash", "policy": "rejected ticket"}[cls]
             self._record_lesson(task, lesson, reason)
         detail = f"{reason.splitlines()[0]} [{cls}]"
         tier = (task.data.get("attempt_continuation") or {}).get("escalation_tier")
@@ -1507,8 +1525,9 @@ class Dispatcher:
                 self._event("deferred", task.task_id, str(exc).replace(chr(10), " "))
 
     def _keep_leases(self, stop: Event, interval: float) -> None:
-        # Checks, provider calls and Git operations may occupy the main thread
-        # for several ticks. Keep its claims alive while those calls run.
+        # _run starts this thread around every pass, including --once. It renews
+        # owned claims at most every lease_seconds / 3 while checks (including
+        # two timeout periods and their backoff), provider calls or Git run.
         while not stop.wait(interval):
             try:
                 self.service.renew_dispatcher_claims(self.principal, self.project_id, self.owner)

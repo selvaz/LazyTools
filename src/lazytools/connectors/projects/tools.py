@@ -657,7 +657,7 @@ class ProjectsTools:
 
         Supported changes are text, title, checks, acceptance_criteria, tier,
         dependency_ids, touches, engine_preference, repo, requested_placement,
-        requested_profile, and requested_network.
+        requested_profile, requested_network, and check_timeout_s.
         """
         try:
             if not self._edit_allowed:

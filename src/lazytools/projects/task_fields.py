@@ -122,6 +122,11 @@ def plan_fields(task: dict[str, Any]) -> dict[str, Any]:
         if type(retries) is not int or retries < 0:
             raise ValueError("max_check_retries must be a nonnegative integer")
         fields["max_check_retries"] = retries
+    if "check_timeout_s" in task:
+        timeout = task["check_timeout_s"]
+        if type(timeout) is not int or not 60 <= timeout <= 7200:
+            raise ValueError("check_timeout_s must be an integer from 60 through 7200")
+        fields["check_timeout_s"] = timeout
     for name in ("dependency_ids", "acceptance_criteria", "checks", "touches"):
         if name in task:
             values = task[name]
