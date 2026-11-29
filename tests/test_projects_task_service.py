@@ -13,7 +13,13 @@ from lazybridge import Store
 from lazytools.connectors.projects import ProjectsTools
 from lazytools.projects import contracts, verification
 from lazytools.projects.plan_edit import _board_key
-from lazytools.projects.task_service import CompletionEvidence, PlacementEvidence, ProjectTaskService, TaskPrincipal
+from lazytools.projects.task_service import (
+    AttemptContinuation,
+    CompletionEvidence,
+    PlacementEvidence,
+    ProjectTaskService,
+    TaskPrincipal,
+)
 from lazytools.projects.task_store import TaskServiceError
 
 PROJECT = "queue-test"
@@ -185,6 +191,30 @@ def test_edit_repository_after_dispatch_is_refused(queue, retry):
     assert projects.projects_edit_task(PROJECT, "a", old_revision, {
         "repo": "org/repo", "text": "Changed work",
     }, "Clarify work")["ok"]
+
+
+def test_edit_repository_after_reconciled_continuation_preserves_state(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    receipt = claim(service, "a")
+    job = submit(service, receipt)
+    service.clock.now += 61
+    continuation = AttemptContinuation(preserved_branch="work/a", session="previous-session")
+    service.reconcile_dispatch(
+        OPERATOR, receipt["task_id"], receipt["attempt"], "terminated", job_ref=job,
+        evidence_ref="provider-terminated", continuation=continuation,
+    )
+    old_revision = revision(service, "a")
+    with Store(db=str(service.path)) as store:
+        before = store.read(_board_key(PROJECT))["tasks"][0]
+    assert before["status"] == "todo" and before["attempt_continuation"] == continuation.model_dump(mode="json")
+
+    result = projects.projects_edit_task(PROJECT, "a", old_revision, {"repo": "org/other"}, "Move work")
+
+    assert result["error"]["code"] == "conflict"
+    with Store(db=str(service.path)) as store:
+        assert store.read(_board_key(PROJECT))["tasks"][0] == before
 
 
 def test_edit_rejects_invalid_dependencies_and_fields(queue):
