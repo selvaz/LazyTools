@@ -34,9 +34,9 @@ from typing import Any
 
 from lazytools.code_bridge import _cloud, _concurrency, _gh, _installed, _jobs, _lockfile, _store
 from lazytools.code_bridge._cloud import CloudError, redact
+from lazytools.code_bridge._independent_review import REVIEW_MARKER
 from lazytools.code_bridge._review_choice import choose_reviewer, opposite_engine
 
-REVIEW_MARKER = "<!-- independent-review v1 -->"
 REVIEW_FILE = "REVIEW.md"
 #: A claim older than this is abandoned (the process holding it died).
 CLAIM_STALE_SECONDS = 900.0

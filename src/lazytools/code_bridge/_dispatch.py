@@ -206,6 +206,22 @@ def _placement_detail(decision: RoutingDecision) -> str:
     return " | ".join(parts)
 
 
+def _review_author(task: Task) -> str | None:
+    """Return the sole engine family in the task's complete attempt history."""
+    authors = {
+        _routing.bridge_engine(_routing.provider(str(receipt["engine_family"])))
+        for dispatch in task.data.get("dispatches", ())
+        if isinstance(dispatch, dict)
+        and isinstance((receipt := dispatch.get("receipt")), dict)
+        and receipt.get("engine_family")
+    }
+    # Some test/service readers supply the current dispatch separately from data.
+    current = (task.dispatch or {}).get("receipt", {})
+    if current.get("engine_family"):
+        authors.add(_routing.bridge_engine(_routing.provider(str(current["engine_family"]))))
+    return next(iter(authors)) if len(authors) == 1 else None
+
+
 LocalRouter = Callable[[str, dict[Engine, str], tuple[Engine, ...], Fallback, Engine | None], RoutingDecision]
 CloudPlacer = Callable[[dict[str, Any], str], tuple[RoutingDecision, str]]
 RouteCache = dict[tuple[str, tuple[Engine, ...], Fallback, tuple[tuple[Engine, str], ...], Engine | None],
@@ -229,7 +245,7 @@ class Dispatcher:
                  capacity: Callable[[str], int | None] | None = None,
                  cloud_placer: CloudPlacer | None = None,
                  local_holders: Callable[[str], set[str]] | None = None,
-                 land: bool = False):
+                 land: bool = False, auto_review: bool = False):
         if parallel is not None and parallel < 1:
             raise ValueError("--parallel must be at least 1")
         if stale_minutes < 1:
@@ -252,6 +268,7 @@ class Dispatcher:
         self.cloud_placer = cloud_placer
         self.local_holders = local_holders
         self.land = land  # push each published branch to origin and open its PR
+        self.auto_review = auto_review
         # Accepted, published tasks awaiting landing; drained after every claimed task is settled.
         self.landings: list[tuple[Task, Path, str, str, list[str]]] = []
         self.unsupported: set[str] = set()
@@ -625,8 +642,10 @@ class Dispatcher:
         continuation = task.data.get("attempt_continuation") or {}
         if engine := continuation.get("engine"):
             family = _routing.provider(engine)
-            if (_dispatch_launch._resumes(continuation, family)
-                    and _dispatch_launch.resumable(continuation, getattr(self.launcher, "launch_mode", None))):
+            if ((continuation.get("repair_checkout") and self.auto_review and continuation.get("cloud_pr_url"))
+                    or (_dispatch_launch._resumes(continuation, family)
+                        and _dispatch_launch.resumable(
+                            continuation, getattr(self.launcher, "launch_mode", None)))):
                 return family
         return None
 
@@ -647,12 +666,13 @@ class Dispatcher:
         continuation = data.get("attempt_continuation") or {}
         tier = continuation.get("escalation_tier") or data.get("tier") or "thinking"
         required_engine = self._required_engine(task)
+        review_repair = bool(self.auto_review and continuation.get("cloud_pr_url"))
         rerouted_pinned_engine: Engine | None = None
         where, environment = "local", None
         if requested in ("local", "auto") and self.router is not None:
             try:
                 preference, fallback = _routing_options(data)
-                if required_engine and required_engine not in busy:
+                if required_engine and required_engine not in busy and not review_repair:
                     eligibility_key = (tier, preference, fallback, tuple(busy.items()), None)
                     if eligibility_key not in picks:
                         picks[eligibility_key] = self.router(tier, busy, preference, fallback, None)
@@ -1023,6 +1043,47 @@ class Dispatcher:
             failure = failure or ("claim lease expired" if expired else None)
         else:
             failure = None
+        if failure is None and landed and self.auto_review and not recorded:
+            review_cwd, checkout_error = self._cloud_check_checkout(task, job, job_ref)
+            if review_cwd is None:
+                self._event("review-unavailable", task.task_id, checkout_error or "review checkout unavailable",
+                            job_id=job_ref)
+            else:
+                try:
+                    head = str(job["pushed_sha"])
+                    author = _review_author(task)
+                    base = self.launcher.review_base(review_cwd, head)  # type: ignore[attr-defined]
+                    review = ({"status": "unavailable", "detail": "mixed authorship"} if author is None else
+                              self.launcher.independent_review(  # type: ignore[attr-defined]
+                                  review_cwd, job_ref, author, base, head, str(job["pr_url"])))
+                    if review["status"] == "unavailable":
+                        self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
+                    elif review.get("verdict") == "no-blocking":
+                        self._event("reviewed", task.task_id,
+                                    f"verdict=no-blocking pr={job['pr_url']} head={head}", job_id=job_ref)
+                    else:
+                        detail = review.get("body") or "independent review found blocking issues"
+                        previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
+                        repair = self._repair_retry(task, previous, detail)
+                        prepare = getattr(self.launcher, "prepare_cloud_repair", None)
+                        if repair and prepare:
+                            prepare(review_cwd, task.data, job)
+                            followup = repair.model_copy(update={
+                                "repair_checkout": str(review_cwd), "cloud_branch": job["landed_branch"],
+                                "cloud_pr_url": job["pr_url"], "engine": author, "fresh": True,
+                                "preserved_commit": head,
+                                "wait_for_budget": False, "not_before": None,
+                            })
+                            failure, cls = detail, "check"
+                        else:
+                            self._event("review-blocked", task.task_id,
+                                        f"verdict=blocking pr={job['pr_url']} head={head}", job_id=job_ref)
+                except Exception as exc:
+                    self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500], job_id=job_ref)
+                finally:
+                    remove = getattr(self.launcher, "remove_cloud_checkout", None)
+                    if remove is not None and followup is None:
+                        remove(review_cwd)
         if failure and cls is None:
             cls = _error_class(failure)
         settled = self._conclude(
@@ -1290,6 +1351,37 @@ class Dispatcher:
                 self._event("published", task.task_id, published, job_id=str(job_ref))
         else:
             publish_error = None
+        # A cloud landing repaired in a local checkout is pushed directly back
+        # to its PR branch and therefore never enters _settle_cloud again.  Run
+        # the independent review here so every repaired head receives the same
+        # bounded review/repair cycle as the original cloud head.
+        if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
+                and previous.cloud_pr_url):
+            try:
+                head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                author = _review_author(task)
+                base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
+                if author is None:
+                    review = {"status": "unavailable", "detail": "mixed authorship"}
+                else:
+                    review = self.launcher.independent_review(  # type: ignore[attr-defined]
+                        cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
+                    )
+                if review["status"] == "unavailable":
+                    self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
+                elif review.get("verdict") == "no-blocking":
+                    self._event("reviewed", task.task_id,
+                                f"verdict=no-blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+                else:
+                    detail = review.get("body") or "independent review found blocking issues"
+                    if self._repair_retry(task, previous, detail):
+                        accepted, failure_reason, cls = False, detail, "check"
+                    else:
+                        self._event("review-blocked", task.task_id,
+                                    f"verdict=blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+            except Exception as exc:
+                self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
+                            job_id=str(job_ref))
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
@@ -1383,6 +1475,52 @@ class Dispatcher:
             except Exception as exc:
                 pr_url, land_failure = None, " ".join(_cloud.redact(str(exc)).split())[:500] or "landing failed"
             dispatch = task.dispatch or {}
+            review: dict[str, str] | None = None
+            if pr_url and self.auto_review:
+                previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
+                author = _review_author(task)
+                try:
+                    head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                    base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
+                    if author is None:
+                        review = {"status": "unavailable", "detail": "mixed authorship"}
+                    else:
+                        review = self.launcher.independent_review(  # type: ignore[attr-defined]
+                            cwd, job_ref, author, base, head, pr_url,
+                        )
+                except Exception as exc:
+                    review = {"status": "unavailable", "detail": " ".join(str(exc).split())[:500]}
+                if review["status"] == "unavailable":
+                    self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
+                elif review.get("verdict") == "no-blocking":
+                    self._event("reviewed", task.task_id,
+                                f"verdict=no-blocking pr={pr_url} head={head}", job_id=job_ref)
+                else:
+                    detail = review.get("body") or "independent review found blocking issues"
+                    failures = (*previous.check_failures, detail)
+                    limit = task.data.get("max_check_retries", DEFAULT_MAX_CHECK_RETRIES)
+                    if len(failures) <= limit:
+                        continuation = previous.model_copy(update={
+                            "preserved_branch": branch, "preserved_commit": head,
+                            "engine": author, "native_id": None, "fresh": True,
+                            "check_failures": failures, "cloud_pr_url": pr_url,
+                        })
+                        try:
+                            self.service.reopen_after_dispatch_review(
+                                self.principal, task.task_id, dispatch["receipt"]["attempt"], self.owner,
+                                continuation, detail,
+                            )
+                        except TaskServiceError as exc:
+                            if exc.code != "stale":
+                                raise
+                            self._event("review-unavailable", task.task_id,
+                                        "stale landing could not be reopened", job_id=job_ref)
+                            continue
+                        self._event("retry", task.task_id, "independent review requested repair [check]",
+                                    job_id=job_ref)
+                        continue
+                    self._event("review-blocked", task.task_id,
+                                f"verdict=blocking pr={pr_url} head={head}", job_id=job_ref)
             if dispatch.get("pending_landing"):
                 self.service.finish_dispatch_landing(
                     self.principal, task.task_id, dispatch["receipt"]["attempt"], self.owner,
@@ -1815,6 +1953,7 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
                           capacity=capacity, cloud_placer=cloud_placer, local_holders=local_holders,
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
+                          auto_review=bool(getattr(args, "auto_review", False)),
                           stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
         dispatcher._event("started", args.project,
                           f"launch_mode={getattr(args, 'launch_mode', None) or 'auto'}")

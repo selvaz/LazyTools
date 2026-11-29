@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from lazytools.code_bridge._independent_review import REVIEW_MARKER
 from lazytools.code_bridge._review import (
     BLOCKING_SEVERITIES,
     INDEPENDENT_LEVELS,
@@ -30,7 +31,6 @@ from lazytools.code_bridge._review import (
 )
 
 DEFAULT_MAX_ROUNDS = 3
-REVIEW_MARKER = "<!-- independent-review v1 -->"
 DEFAULT_CHECKS = (
     "pytest tests -k code_bridge",
     "ruff check",

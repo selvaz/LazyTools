@@ -104,6 +104,7 @@ class AttemptContinuation(BaseModel):
     session: Nonempty | None = None  # the failed attempt's session alias
     native_id: Nonempty | None = None  # its engine conversation; None starts a fresh one
     engine: Nonempty | None = None
+    original_author: Nonempty | None = None  # PR author's engine; retained across review repairs
     fresh: bool = False
     previous_failure: str = ""  # infra context included in a fresh retry's brief
     check_failures: tuple[str, ...] = ()  # one diagnostic per verification retry already prepared
@@ -999,6 +1000,30 @@ class ProjectTaskService:
                 raise TaskServiceError("stale", "Landing is no longer owned by this dispatcher")
             dispatch.pop("pending_landing")
             dispatch["landing_result"] = {"pr_url": pr_url, "error": error}
+            task.save(store, self.clock())
+
+    def reopen_after_dispatch_review(
+        self, principal: TaskPrincipal, task_id: str, attempt: int, owner: DispatcherOwner,
+        continuation: AttemptContinuation, reason: str,
+    ) -> None:
+        """Queue a repair after an independent review blocks an already-landed attempt."""
+        principal.require_role("orchestrator")
+        with transaction(self.path, write=True) as store:
+            task = _scoped_task(store, principal, task_id)
+            dispatch = task.data["dispatches"][-1]
+            receipt = dispatch["receipt"]
+            if (receipt["attempt"] != attempt or receipt["executor"] != principal.actor
+                    or receipt.get("dispatcher_owner") != owner or not dispatch.get("pending_landing")):
+                raise TaskServiceError("stale", "Review repair is no longer owned by this dispatcher")
+            dispatch.pop("pending_landing")
+            dispatch["landing_result"] = {"pr_url": continuation.cloud_pr_url, "error": None}
+            dispatch["review_blocked"] = reason
+            # Completion releases the claim and marks an accepted task done.  A
+            # blocking landing review reverses that acceptance until its repair
+            # has itself been accepted, so make the task claimable again and
+            # keep its dependants waiting.
+            _release(task)
+            _queue_continuation(task, continuation, reason)
             task.save(store, self.clock())
 
     def record_base_commit(self, principal: TaskPrincipal, task_id: str, claim_token: str, base_commit: str) -> None:

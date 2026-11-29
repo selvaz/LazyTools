@@ -15,7 +15,19 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-from lazytools.code_bridge import _cloud, _cloud_land, _dispatch_workspace, _jobs, _registry, _store, _task
+from lazytools.code_bridge import (
+    _cloud,
+    _cloud_land,
+    _dispatch_workspace,
+    _gh,
+    _installed,
+    _jobs,
+    _registry,
+    _review_choice,
+    _store,
+    _task,
+)
+from lazytools.code_bridge._independent_review import verdict as review_verdict
 from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
@@ -455,6 +467,69 @@ class BridgeLauncher:
         store = _store.build_store(Path(self.db) if self.db else None)
         return next((job for job in _jobs.list_jobs(store, all_jobs=True)
                      if job.get("task_id") == task_id and job.get("task_attempt") == attempt), None)
+
+    def independent_review(self, cwd: Path, writer_job: str, author: str, base: str, head: str,
+                           pr_url: str) -> dict[str, str]:
+        """Run the opposite engine over the PR change at ``base...head`` and comment on it."""
+        reviewer = _review_choice.opposite_engine(author)
+        if reviewer not in _installed.installed_engines():
+            return {"status": "unavailable", "reviewer": reviewer,
+                    "detail": f"opposite engine unavailable: {reviewer}"}
+        commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
+        prompt = (f"Read-only independent review of the full PR change from base {base} to head {head}. "
+                  f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
+                  "Report specific findings and include exactly one line `verdict: no-blocking` or "
+                  "`verdict: blocking`.")
+        command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
+                   "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
+                   "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
+                   "--intentional-review", "--engine", reviewer]
+        if self.db:
+            command.extend(("--db", self.db))
+        if self.registry_db:
+            command.extend(("--registry-db", self.registry_db))
+        try:
+            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+        except subprocess.TimeoutExpired:
+            return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+        records: list[dict[str, Any]] = []
+        for line in result.stdout.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+        terminal: dict[str, Any] = next((row for row in reversed(records) if row.get("event") == "result"), {})
+        if result.returncode or terminal.get("status") != "done":
+            detail = str(terminal.get("error") or result.stderr or result.stdout).strip()
+            code = str(terminal.get("error_code") or terminal.get("failure_class") or "").casefold()
+            unavailable = code in {
+                "auth", "authentication", "unauthorized", "quota", "rate_limit", "usage_limit", "budget",
+            }
+            if unavailable:
+                return {"status": "unavailable", "reviewer": reviewer, "detail": detail[:500]}
+            raise RuntimeError(detail or "independent review failed")
+        review_path = terminal.get("result_path")
+        text = Path(str(review_path)).read_text(encoding="utf-8") if review_path else str(terminal.get("result") or "")
+        outcome = review_verdict(text)
+        body = "\n".join(line for line in text.splitlines() if not re.match(r"(?i)^verdict:", line)).strip()
+        comment = _cloud_land.build_review_comment(author=author, reviewer=reviewer, verdict=outcome,
+                                                   head=head, body=body)
+        repo = _cloud.repo_slug(cwd)
+        try:
+            number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
+        except (ValueError, IndexError) as exc:
+            raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
+        _gh.pr_comment(repo, number, comment)
+        return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body}
+
+    def review_base(self, cwd: Path, head: str) -> str:
+        """Fetch the PR target tip and return its merge base with the reviewed head."""
+        repo = _cloud.repo_slug(cwd)
+        target = _gh.default_branch(repo)
+        self._git(cwd, "fetch", "--quiet", "origin", f"refs/heads/{target}")
+        return self._git(cwd, "merge-base", f"origin/{target}", head)
 
     # Cloud placement: the existing `run --where cloud` path submits, lands and opens the PR.
 

@@ -2412,6 +2412,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Print one JSON event per line with the keys wait-any events carry.")
     dispatch_p.add_argument("--land", action="store_true",
                             help="Push each published task branch to origin and open its PR (or update an open one).")
+    dispatch_p.add_argument("--auto-review", action="store_true",
+                            help="After --land, request an opposite-engine review and comment on the PR.")
     dispatch_p.set_defaults(func=_dispatch.dispatch)
 
     dispatch_status_p = sub.add_parser("dispatch-status", help="Show a project's dispatcher status.")
