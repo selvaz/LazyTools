@@ -183,7 +183,7 @@ def test_retry_submits_a_new_cloud_job_after_a_finished_job_fails_checks(
     with _store.build_store(db) as store:
         _cloud._write(store, _store.build_job_registry(store), first, {
             **launcher.jobs[first], "engine": "codex", "task_id": task_id, "task_attempt": 1,
-            "cloud_handle": "first-provider-task",
+            "cloud_handle": "first-provider-task", "created_at": time.time(),
         }, status="done")
     dispatcher(service, launcher, events).pass_once()
     failed = board_task(service)
@@ -260,7 +260,7 @@ def test_confirmed_interruption_cannot_be_adopted_after_a_poll_error(tmp_path: P
         registry = _store.build_job_registry(store)
         _cloud._write(store, registry, "existing", {
             "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
-            "last_poll_error": "HTTP 503 Service Unavailable",
+            "last_poll_error": "HTTP 503 Service Unavailable", "created_at": time.time(),
         }, status="running")
         assert _cloud.mark_interrupted(store, registry, "existing", "cloud stop requested by operator")
         job = _jobs.find_job(store, registry, "existing")
@@ -279,7 +279,7 @@ def test_resync_of_legacy_poll_failure_excludes_provider_terminal_failure(
     with _store.build_store(db) as store:
         _cloud._write(store, _store.build_job_registry(store), "existing", {
             "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
-            "last_poll_error": "HTTP 503 Service Unavailable",
+            "last_poll_error": "HTTP 503 Service Unavailable", "created_at": time.time(),
         }, status="failed")
     monkeypatch.setattr(_cloud.CodexCloud, "status", lambda _self, _handle: _cloud.CloudStatus(status, status, "", ""))
 
@@ -299,6 +299,7 @@ def test_error_only_legacy_poll_failure_is_resynchronized(
     with _store.build_store(db) as store:
         _cloud._write(store, _store.build_job_registry(store), "existing", {
             "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+            "created_at": time.time(),
         }, status="failed", error="cloud task Error: Error: get_task_details failed: HTTP 429 Too Many Requests")
     monkeypatch.setattr(_cloud.CodexCloud, "status",
                         lambda _self, _handle: _cloud.CloudStatus("running", "running", "", ""))
@@ -313,13 +314,14 @@ def test_resync_checks_older_handles_after_terminal_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str,
 ) -> None:
     db = tmp_path / "jobs.sqlite"
+    now = time.time()
     with _store.build_store(db) as store:
         registry = _store.build_job_registry(store)
         _cloud._write(store, registry, "older", {
-            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "older-task", "created_at": 1,
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "older-task", "created_at": now - 1,
         }, status="running")
         _cloud._write(store, registry, "newer", {
-            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "newer-task", "created_at": 2,
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "newer-task", "created_at": now,
             "last_poll_error": "HTTP 503 Service Unavailable",
         }, status="failed")
     monkeypatch.setattr(_cloud.CodexCloud, "status",
@@ -329,6 +331,41 @@ def test_resync_checks_older_handles_after_terminal_failure(
     job = launcher.latest_cloud_job(f"{PROJECT}/A")
     assert launcher.job("newer")["status"] == status
     assert job is not None and job["job_id"] == "older"
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_cloud_adoption_expires_from_the_last_successful_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: bool,
+) -> None:
+    db = tmp_path / "jobs.sqlite"
+    now = time.time()
+    last_success = now - (3 * 86400 if stale else 10)
+    clock = last_success
+    monkeypatch.setattr(_cloud, "time", SimpleNamespace(time=lambda: clock))
+
+    def status(_provider: Any, _handle: str) -> _cloud.CloudStatus:
+        if clock == last_success:
+            return _cloud.CloudStatus("running", "running", "", "")
+        raise _cloud.CloudError("HTTP 503 Service Unavailable")
+
+    monkeypatch.setattr(_cloud.CodexCloud, "status", status)
+    with _store.build_store(db) as store:
+        registry = _store.build_job_registry(store)
+        _cloud._write(store, registry, "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "task_attempt": 1,
+            "cloud_handle": "provider-task", "submitted_at": now - 4 * 86400,
+        }, status="running")
+        job = _cloud.refresh(store, registry, _jobs.find_job(store, registry, "existing"))
+        clock = now
+        job = _cloud.refresh(store, registry, job)
+        assert job["last_polled_at"] == now and job["last_poll_error"]
+
+    existing = BridgeLauncher(str(db), PRINCIPAL, PROJECT).latest_cloud_job(f"{PROJECT}/A", 2)
+    if stale:
+        assert existing is None
+    else:
+        assert existing is not None and existing["job_id"] == "existing"
+    assert job["last_successful_poll_at"] == last_success
 
 
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(
@@ -505,7 +542,7 @@ def test_dispatch_adopts_and_polls_the_job_occupying_the_only_cloud_slot(
     with _store.build_store(db) as store:
         _cloud._write(store, _store.build_job_registry(store), "existing", {
             "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
-            "repo": "org/repo", "env_id": "env-123", "land": True,
+            "repo": "org/repo", "env_id": "env-123", "land": True, "created_at": time.time(),
         }, status="running")
 
     def choose(tier: str, **kwargs: Any) -> Any:
