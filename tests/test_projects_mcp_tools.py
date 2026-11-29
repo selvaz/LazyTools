@@ -264,6 +264,32 @@ def _promoted(tmp_path) -> ProjectsTools:
     return pt
 
 
+def test_projects_get_task_returns_stored_revision_and_checks(tmp_path) -> None:
+    pt = _rw(tmp_path)
+    pt.projects_create("alpha", "Alpha", "x")
+    tasks = [
+        {"task_id": "build", "text": "build it", "checks": ["pytest"],
+         "acceptance_criteria": ["tests pass"]},
+        {"task_id": "review", "text": "review it", "acceptance_criteria": ["review passes"]},
+    ]
+    assert pt.projects_review_plan("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)["ok"]
+    pt.projects_promote("alpha", "obs", "2026-12-01T00:00:00+00:00", tasks)
+
+    stored = pt.projects_get_task("alpha", "build")
+    assert stored["revision"] == pt._store.read("blackboard:project:alpha")["tasks"][0]["revision"]
+    assert stored["checks"] == ["pytest"]
+
+
+def test_projects_get_task_errors_on_unknown_ids_and_is_read_only(tmp_path) -> None:
+    pt = ProjectsTools(store_db=str(tmp_path / "store.sqlite"), allow_write=False)
+    with pytest.raises(ValueError, match="unknown project"):
+        pt.projects_get_task("missing", "task")
+    writer = _promoted(tmp_path)
+    with pytest.raises(ValueError, match="unknown task"):
+        writer.projects_get_task("alpha", "missing")
+    assert "projects_get_task" in {tool.name for tool in pt.as_tools()}
+
+
 @pytest.mark.parametrize("value", ["2026-11-13T18:00", "2026-11-13"])
 def test_mcp_deadlines_require_offset_without_mutating_state(tmp_path, value):
     pt = _promoted(tmp_path)

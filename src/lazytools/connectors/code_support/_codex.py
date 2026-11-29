@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lazytools.connectors.code_support._common import CODEX_EFFORTS, check_effort, clean
@@ -29,6 +31,8 @@ if TYPE_CHECKING:
     from lazytools.connectors.mcp import MCPServer
 
 _log = logging.getLogger(__name__)
+
+_CODEX_VERSION = re.compile(r"\b(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?\b")
 
 #: ``codex exec`` only exposes the sandbox flag (-s / --sandbox); there is no
 #: `-a` approval flag, so read-only sandbox is the whole story here.
@@ -60,14 +64,63 @@ def resolve_codex_bin() -> str | None:
     the user to set ``CODEX_BIN``, so this fallback must actually honor it
     too, not only the full resolver.
     """
+    override = os.environ.get("CODEX_BIN")
+    if override:
+        return override
     try:
         from lazybridge.engines.codex import codex_executable
     except ImportError:
-        return os.environ.get("CODEX_BIN") or shutil.which("codex")
+        return shutil.which("codex")
     try:
-        return codex_executable()
+        selected = codex_executable()
     except FileNotFoundError:
         return None
+    selected_version = codex_cli_version(selected)
+    if not selected_version or "-" not in selected_version:
+        return selected
+    for candidate in _codex_candidates():
+        version = codex_cli_version(candidate)
+        if candidate != selected and version and "-" not in version:
+            return candidate
+    return selected
+
+
+def _codex_candidates() -> list[str]:
+    """Return PATH and desktop-app Codex executables in discovery order."""
+    names = ("codex.exe", "codex") if os.name == "nt" else ("codex", "codex.exe")
+    roots = [Path(part) for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    roots += [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin",
+        Path.home() / ".local" / "share" / "OpenAI" / "Codex" / "bin",
+    ]
+    result: list[str] = []
+    for root in roots:
+        for name in names:
+            direct = root / name
+            matches = [direct] if direct.is_file() else list(root.glob(f"*/{name}")) if root.is_dir() else []
+            for match in matches:
+                value = str(match)
+                if value not in result:
+                    result.append(value)
+    return result
+
+
+def codex_cli_version(executable: str) -> str | None:
+    """Return the SemVer reported by a Codex executable, if it can be probed."""
+    try:
+        probe = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = _CODEX_VERSION.search(f"{probe.stdout}\n{probe.stderr}")
+    return match.group(0) if match else None
+
+
+def codex_cli_prerelease(executable: str) -> bool:
+    """Whether the executable reports a SemVer prerelease build."""
+    version = codex_cli_version(executable)
+    return bool(version and "-" in version)
 
 
 def _run_codex(

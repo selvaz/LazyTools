@@ -66,6 +66,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
+    "turn was accepted but its outcome is unknown",
 )
 BUDGET_ERRORS = (
     "quota exceeded", "quota exhausted", "insufficient quota", "insufficient_quota", "quota limit",
@@ -1114,7 +1115,14 @@ class Dispatcher:
             return True
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
-        accepted = job.get("status") == "done" and not rejection
+        unknown_outcome = "turn was accepted but its outcome is unknown" in str(job.get("error") or "").casefold()
+        previous = AttemptContinuation.model_validate(continuation or {})
+        # The retry starts at the preserved tip. The task's original base still governs settlement.
+        recovery_base = previous.preserved_commit if previous.preserved_branch else "refs/tags/dispatch-base"
+        accepted = (job.get("status") == "done" or (
+            unknown_outcome and cwd is not None and recovery_base is not None
+            and _dispatch_workspace._has_new_commit(cwd, base=recovery_base, require_evidence=True)
+        )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
             workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(cwd, task.task_id)
@@ -1166,7 +1174,6 @@ class Dispatcher:
             failure_reason = job_error if STALE_HEARTBEAT in job_error else "claim lease expired"
         else:
             failure_reason = job_error
-        previous = AttemptContinuation.model_validate(continuation or {})
         # Publish only after the lease and evidence checks; a failed publish fails the task.
         published: str | None = None
         if accepted and cwd is not None:
@@ -1672,6 +1679,8 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
                           stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
+        dispatcher._event("started", args.project,
+                          f"launch_mode={getattr(args, 'launch_mode', None) or 'auto'}")
         if lock is not None:
             def stop_requested() -> bool:
                 try:

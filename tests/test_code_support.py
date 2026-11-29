@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lazytools.connectors.code_support import _codex as codex_support
 from lazytools.connectors.code_support import check_clis_available, claude_code, codex
 
 # ─── helpers ──────────────────────────────────────────────────────────────────
@@ -22,6 +23,25 @@ def _proc(returncode: int = 0, stdout: str = "", stderr: str = "") -> MagicMock:
     p.stdout = stdout
     p.stderr = stderr
     return p
+
+
+def test_resolver_prefers_stable_codex_over_selected_prerelease(monkeypatch) -> None:
+    monkeypatch.delenv("CODEX_BIN", raising=False)
+    monkeypatch.setattr("lazybridge.engines.codex.codex_executable", lambda: "/app/prerelease/codex.exe")
+    monkeypatch.setattr(codex_support, "_codex_candidates", lambda: [
+        "/app/prerelease/codex.exe", "/app/stable/codex.exe",
+    ])
+    versions = {"/app/prerelease/codex.exe": "0.167.0-alpha.4.1", "/app/stable/codex.exe": "0.166.0"}
+    monkeypatch.setattr(codex_support, "codex_cli_version", versions.get)
+
+    assert codex_support.resolve_codex_bin() == "/app/stable/codex.exe"
+
+
+def test_codex_bin_overrides_stable_discovery(monkeypatch) -> None:
+    monkeypatch.setenv("CODEX_BIN", "/operator/codex.exe")
+    monkeypatch.setattr("lazybridge.engines.codex.codex_executable", lambda: "/app/stable/codex.exe")
+
+    assert codex_support.resolve_codex_bin() == "/operator/codex.exe"
 
 
 # ─── claude_code ──────────────────────────────────────────────────────────────

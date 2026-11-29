@@ -54,6 +54,8 @@ from lazytools.projects import task_claims as _task_claims
 from lazytools.projects import timeline as _timeline
 from lazytools.projects import verification as _verification
 from lazytools.projects.keys import CEO_STORE_DB_ENV
+from lazytools.projects.plan_edit import _board_key
+from lazytools.projects.task_fields import task_id as _task_id
 from lazytools.projects.task_service import ProjectTaskService, TaskPrincipal
 from lazytools.projects.task_store import TaskServiceError
 
@@ -115,6 +117,7 @@ CORE_TOOLS = frozenset(
     {
         "projects_list",
         "projects_get",
+        "projects_get_task",
         "projects_schedule",
         "projects_timeline",
         "projects_gantt",
@@ -211,6 +214,23 @@ class ProjectsTools:
         """Read one project's full record, including its owner and brake setting."""
         record = _records.get_project(self._store, project_id)
         return _project_dict(record, self._store) if record is not None else None
+
+    def projects_get_task(self, project: str, task_id: str) -> dict[str, Any]:
+        """Read the stored fields of one task, including its edit revision."""
+        if _records.get_project(self._store, project) is None:
+            raise ValueError(f"unknown project: {project!r}")
+        board = self._store.read(_board_key(project))
+        for index, task in enumerate(board.get("tasks", []) if board else []):
+            if _task_id(task, index) == task_id:
+                fields = (
+                    "revision", "status", "checks", "dependency_ids", "touches", "repo",
+                    "requested_placement", "requested_profile", "requested_network", "tier",
+                    "title", "text", "acceptance_criteria",
+                )
+                stored = {field: task.get(field) for field in fields}
+                stored["revision"] = task.get("revision", "0")
+                return {"task_id": task_id, **stored}
+        raise ValueError(f"unknown task {task_id!r} in project {project!r}")
 
     def projects_schedule(self, project_id: str) -> dict[str, Any]:
         """Full schedule view for one project: status, tasks, plan reasoning,
@@ -831,6 +851,7 @@ class ProjectsTools:
         read_methods = [
             self.projects_list,
             self.projects_get,
+            self.projects_get_task,
             self.projects_schedule,
             self.projects_timeline,
             self.projects_gantt,

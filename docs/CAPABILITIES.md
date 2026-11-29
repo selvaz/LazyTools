@@ -34,6 +34,8 @@ Docs: [code-bridge.md](code-bridge.md), [code-bridge-cloud-setup.md](code-bridge
 
 | Capability | How to call | What it does | Status | Docs |
 | --- | --- | --- | --- | --- |
+| Dispatcher status | `lazytools-code-bridge dispatch-status --project ID [--db PATH] [--last N]` | Shows project tasks, running jobs, approval tickets and recent dispatcher events | tests-only | code-bridge.md#dispatching-a-project |
+| Stop dispatcher | `lazytools-code-bridge dispatch-stop --project ID` | Requests graceful shutdown of a supervised dispatcher | tests-only | code-bridge.md#dispatching-a-project |
 | Run a local coding job | `lazytools-code-bridge run --engine codex\|claude --cwd REPO --task @brief.md [--tier basic\|writing\|thinking\|critical] [--session ALIAS] [--detach]` | Runs Codex or Claude Code to completion; approvals go to a durable ticket queue; first stdout line is the job id | live-tested | code-bridge.md#job-lifecycle |
 | Detached job + follow | `lazytools-code-bridge run --detach --json` then `lazytools-code-bridge wait JOB` | Worker outlives the launching shell; `wait` blocks to terminal result (exit 3 on waiter timeout) | live-tested | code-bridge.md#job-lifecycle |
 | Run in the cloud | `run --where cloud --allow-cloud --engine codex\|claude --cwd REPO --task @brief.md [--branch B] [--routine NAME]` | Submits brief to Codex Cloud / Claude Code cloud session, returns at once, uses no local engine slot, cannot read local data | live-tested | code-bridge.md#cloud-jobs-run---where-cloud |
