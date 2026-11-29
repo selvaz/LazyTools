@@ -2145,9 +2145,12 @@ def _cmd_issue_merge_card(args: argparse.Namespace) -> int:
         if path is None:
             raise ValueError("A persistent approval registry is required")
         expires = datetime.fromisoformat(args.expires.replace("Z", "+00:00")) if args.expires else None
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
         card = _auto_merge.issue(path, repo=args.repo, base=args.base,
                                  max_changed_lines=args.max_changed_lines,
-                                 forbidden_paths=tuple(args.forbid_path), expires_at=expires)
+                                 forbidden_paths=tuple(args.forbid_path), expires_at=expires,
+                                 gate=tuple(args.gate or ()))
     except (OSError, ValueError) as exc:
         print(f"could not issue merge card: {exc}", file=sys.stderr)
         return 1
@@ -2921,6 +2924,8 @@ def build_parser() -> argparse.ArgumentParser:
     merge_card.add_argument("--max-changed-lines", type=int)
     merge_card.add_argument("--forbid-path", action="append", default=[], metavar="GLOB")
     merge_card.add_argument("--expires", metavar="ISO_DATETIME")
+    merge_card.add_argument("--gate", nargs="+", metavar="COMMAND",
+                            help="Owner-controlled executable and arguments required before merging.")
     _add_registry_option(merge_card)
     merge_card.set_defaults(func=_cmd_issue_merge_card)
 

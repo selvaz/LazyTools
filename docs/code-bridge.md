@@ -982,6 +982,7 @@ cannot create this authority:
 ```console
 lazytools-code-bridge approver-credential issue-merge-card OWNER/REPO \
   --base main --max-changed-lines 500 --forbid-path 'infra/**' \
+  --gate /opt/owner/bin/check-merge \
   --expires 2026-12-31T23:59:59Z
 ```
 
@@ -989,14 +990,20 @@ The repository slug is required. `--base` defaults to the repository default
 branch. `--max-changed-lines` limits additions plus deletions, and each
 repeatable `--forbid-path` is a glob which no changed file may match.
 `--expires` is optional; revocation and expiry are checked immediately before
-merging.
+merging. The scope and optional `--gate COMMAND [ARG ...]` are cryptographically
+bound to the sensitive card stored in owner-controlled state; editing its side
+record invalidates it. Merge cards are standing grants until they expire or are
+revoked.
 
 `dispatch --land --auto-review --auto-merge` requires a protocol no-blocking
 review naming the current head and at least one reported CI check, with every
-check green. It also runs the command in the repository's optional
-`lazytools.mergeGate` git config. Any refusal emits `merge-held` and leaves the
-PR for the lead. Success uses `gh pr merge --merge --match-head-commit` and
-emits `merged` with the PR, reviewed SHA, and card ID.
+check green. The dispatcher enumerates every changed file through GitHub's
+paginated API, including both names of renames, and holds if GitHub's counts do
+not agree. It then runs the owner-configured card gate, if any, outside the task
+checkout. Any refusal or execution error emits `merge-held` and leaves the PR
+for the lead. Success uses `gh pr merge --merge --match-head-commit` and emits
+`merged` with the PR, reviewed SHA, and card ID. The merge attempt occurs on
+that landing pass; a held PR is not retried automatically.
 
 ### Approval profiles
 

@@ -1505,6 +1505,7 @@ class Dispatcher:
                             merged, detail, merge_head = _auto_merge.attempt(
                                 cwd, int(match.group(1)),
                                 Path(registry) if (registry := getattr(self.launcher, "registry_db", None)) else None,
+                                reviewed_head=head, review_verdict=review.get("verdict"),
                             )
                             if merged:
                                 self._event("merged", task.task_id,
