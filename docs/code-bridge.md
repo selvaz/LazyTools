@@ -2184,7 +2184,8 @@ change. It records one board task, works in a fresh full clone, runs every
 required check (with one repair opportunity), and requires a read-only review
 by the opposite engine before it pushes and opens a pull request. It never
 merges; the summary describes how to run your repository merge gate. Cloud execution
-is not supported by the quick path.
+is not supported by the quick path. Quick waits for a free local engine slot
+when the selected engine is at its concurrency limit.
 
 ```bash
 lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \
