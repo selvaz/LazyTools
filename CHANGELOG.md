@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Classified checkout-confined cleanup and Git index/worktree restoration as delegated `checkout_local` actions, including read-only compound commands.
+
 ## [0.17.0] - 2026-11-29
 
 Requires LazyBridge >= 1.11.0.

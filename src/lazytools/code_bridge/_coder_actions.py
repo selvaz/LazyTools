@@ -106,6 +106,7 @@ TICKET_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
     "gh_pr_merge": (("gh", "pr", "merge"),),
     "push_default_branch": (("git", "push"),),
     "delete_files": (("rm",), ("remove-item",), ("git", "rm")),
+    "checkout_local": (("rm",), ("remove-item",), ("git", "rm"), ("git", "restore"), ("git", "checkout")),
     "package_install": (
         ("pip", "install"), ("python", "-m", "pip", "install"), ("python", "-I", "-m", "pip", "install"),
         ("npm", "install"),
@@ -231,10 +232,19 @@ def _args(
     if allow_redirects and (tail := _REDIRECTS.search(command)):
         redirects.extend((m[1], m[2]) for m in _REDIRECT.finditer(tail[0]) if m[1])
         command = command[:tail.start()]
-    words = _tokenize(command)
-    if not words or any(_SHELL_META.search(word.text) for word in words):
+    source_caret = "__LAZYTOOLS_SOURCE_CARET__"
+    protected = re.sub(
+        r"(?<=--source=)([A-Za-z0-9_./~+-]*)\^([A-Za-z0-9_./~^+-]*)",
+        lambda match: match[1] + source_caret + match[2], command,
+    )
+    words = _tokenize(protected)
+    if not words or any(
+        _SHELL_META.search(word.text)
+        and not (word.text.startswith("--source=") and re.fullmatch(r"--source=[A-Za-z0-9_./~^+-]+", word.text))
+        for word in words
+    ):
         return None
-    argv = [word.text for word in words]
+    argv = [word.text.replace(source_caret, "^") for word in words]
     if shell and argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe") in _SHELL_BINARIES:
         return None
     return argv, redirects, shell
@@ -585,6 +595,8 @@ class Workspace:
             ):
                 return None
             return tuple(path for path in paths if path is not None)
+        if subcommand in {"rm", "restore", "checkout"}:
+            return self._git_checkout_local(subcommand, args, cwd)
         if subcommand == "commit":
             if (len(args) == 2 and args[0] == "-m") or (len(args) == 1 and args[0].startswith("--message=")):
                 return (cwd,)
@@ -603,6 +615,44 @@ class Workspace:
         if subcommand == "rev-parse" and args[:1] == ["--git-path"]:
             return (cwd,) if len(args) == 2 and _readonly.operand_ok(args[1], git=False) else None
         return self._read(argv, cwd)
+
+    def _git_checkout_local(self, subcommand: str, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
+        """Return paths for index/worktree-only Git operations."""
+        if subcommand == "rm":
+            index = 0
+            cached = False
+            while index < len(args) and args[index].startswith("-") and args[index] != "--":
+                option = args[index]
+                if option == "--cached":
+                    cached = True
+                elif option not in {"-r", "--recursive", "-f", "--force", "--ignore-unmatch", "-q", "--quiet"}:
+                    return None
+                index += 1
+            if not cached:
+                return None
+        elif subcommand == "restore":
+            index = 0
+            while index < len(args) and args[index] != "--":
+                option = args[index]
+                if option in {"--staged", "--worktree", "-S", "-W", "--ignore-unmerged", "--overlay", "--no-overlay"}:
+                    index += 1
+                elif option == "--source" and index + 1 < len(args):
+                    index += 2
+                elif option.startswith("--source="):
+                    index += 1
+                else:
+                    break
+        else:
+            if args[:1] != ["--"]:
+                return None
+            index = 0
+        if args[index:index + 1] == ["--"]:
+            index += 1
+        operands = args[index:]
+        if not operands or any(path.startswith("-") for path in operands):
+            return None
+        paths = tuple(cwd if path == "." else self._write(path, cwd) for path in operands)
+        return None if any(path is None for path in paths) else paths  # type: ignore[return-value]
 
     def _git_merge(self, args: list[str], cwd: Path) -> tuple[Path, ...] | None:
         # Accept one unambiguous local origin tracking ref and no merge options.
@@ -729,6 +779,10 @@ class Workspace:
             return "edit_in_checkout" if self.action(request, ticket_kind="edit_in_checkout") else "unknown"
         command = request.arguments.get("command")
         if isinstance(command, str):
+            segments = compound_requests(request, self.cwd)
+            if segments is not None:
+                kinds = tuple(self.classify(segment) for segment in segments)
+                return kinds[0] if len(set(kinds)) == 1 else "unknown"
             parsed = _args(
                 command, powershell=request.provider == "codex", normalize_windows_paths=True, allow_redirects=True,
             )
@@ -742,8 +796,38 @@ class Workspace:
             kind = _ticket_class(argv, redirects, self.branch, self.default_branch)
             if kind == "delete_files" and self._temp_cleanup(request, command):
                 return "checks_in_checkout"
+            local = kind in {"delete_files", "checkout_local", "unknown"} and self._checkout_local(request, command)
+            if local:
+                return "checkout_local"
+            if kind == "checkout_local":
+                return "unknown"
             return kind
         return "unknown"
+
+    def _checkout_local(self, request: ApprovalRequest, command: str) -> bool:
+        """Whether a destructive operation is confined to checkout data."""
+        parsed = _args(command, powershell=request.provider == "codex")
+        cwd = _scope(request.cwd or str(self.cwd), self.cwd, (self.cwd,))
+        if parsed is None or cwd is None:
+            return False
+        argv, _, _ = parsed
+        try:
+            paths = self._shell(argv.copy(), cwd, autonomy=True)
+        except (OSError, RecursionError):
+            return False
+        if not paths or any(path is None or not path.is_relative_to(self.cwd) for path in paths):
+            return False
+        binary = argv[0].casefold()
+        if binary == "git":
+            return argv[1:2] in (["restore"], ["checkout"]) or (
+                argv[1:2] == ["rm"] and "--cached" in argv[2:]
+            )
+        if binary not in {"rm", "remove-item"}:
+            return False
+        return all(not subprocess.run(
+            ["git", "ls-files", "--", str(path.relative_to(self.cwd))], cwd=self.cwd,
+            capture_output=True, timeout=5, check=False,
+        ).stdout for path in paths if path is not None)
 
     def _temp_cleanup(self, request: ApprovalRequest, command: str) -> bool:
         """Whether an rm or Remove-Item only removes paths inside the job temp dir."""
@@ -974,13 +1058,19 @@ class Workspace:
             if any(arg.startswith("-") or (os.name == "nt" and "," in arg) for arg in args):
                 return None
             return tuple(self._cleanup(arg, cwd, include_initial=autonomy) for arg in args)
-        if executable.casefold() == "remove-item" and os.name == "nt":
+        if executable.casefold() == "remove-item":
             argv[0] = "remove-item"
             args = argv[1:]
-            if len(args) >= 2 and args[0].casefold() == "-literalpath" and "," not in args[1] and all(
-                arg.casefold() in {"-force", "-recurse"} for arg in args[2:]
+            path = None
+            flags = []
+            if len(args) >= 2 and args[0].casefold() in {"-literalpath", "-path"}:
+                path, flags = args[1], args[2:]
+            elif args:
+                path, flags = args[0], args[1:]
+            if path is not None and "," not in path and all(
+                arg.casefold() in {"-force", "-recurse"} for arg in flags
             ):
-                return (self._cleanup(args[1], cwd, include_initial=autonomy),)
+                return (self._cleanup(path, cwd, include_initial=autonomy),)
             return None
         if executable == "mkdir" and len(argv) == 2 and not argv[1].startswith("-") and "," not in argv[1]:
             return (self._write(argv[1], cwd),)

@@ -76,7 +76,7 @@ def test_owner_can_select_autonomy_preset(tmp_path, provision_bridge_approver, c
 ])
 def test_packaged_autonomy_presets(preset, floor):
     assert _coder.delegated_classes("supervised", preset) == {
-        "git_local", "git_push_job_branch", "gh_pr_create", "checks_in_checkout",
+        "git_local", "git_push_job_branch", "gh_pr_create", "checks_in_checkout", "checkout_local",
     } | ({"edit_in_checkout"} if preset == "solo-dev" else set())
     assert _coder.delegated_classes("total", preset) == _coder_actions.TICKET_COMMANDS.keys() - floor
 
@@ -163,6 +163,9 @@ def channel_for(registry, cwd, job_id, *, network="on"):
 ])
 def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ticket_class):
     cwd, registry = autonomy_registry
+    (cwd / "build").write_text("tracked", encoding="utf-8")
+    git(cwd, "add", "build")
+    git(cwd, "commit", "-m", "Add tracked compound victim")
     assert configure(registry, "total", "--preset", preset) == 0
     channel = channel_for(registry, cwd, "compound")
     command = "python -m pip install x; rm -rf build"
@@ -583,6 +586,9 @@ def test_merge_card_checks_the_job_branch_and_changed_paths(checks_channel):
 
 def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
     cwd, temp, channel = checks_channel
+    git(cwd, "add", "src/mod.py")
+    git(cwd, "-c", "user.name=Bridge Trial", "-c", "user.email=bridge@example.invalid",
+        "commit", "-m", "Track deletion fixture")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "notes.txt").write_text("x", encoding="utf-8")
@@ -765,7 +771,7 @@ def test_solo_total_accepts_scoped_commands_outside_supervised_classes(autonomy_
     (cwd / "old.txt").touch()
     total = channel_for(registry, cwd, "solo-job")
     commands = {
-        "rm -- old.txt": "delete_files",
+            "rm -- old.txt": "checkout_local",
         "python -I -m pip install --isolated --no-cache-dir --only-binary=:all: --target deps example==1.0":
             "package_install",
         "git ls-remote origin": "network_other",
