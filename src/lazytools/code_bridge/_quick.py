@@ -177,7 +177,11 @@ def execute(args: Any) -> QuickSummary:
         summary.error = f"opposite engine unavailable: {reviewer} is required to review {writer_engine}"
         return summary
     head = _ready_head(clone, base)
-    review_prompt = (f"Read-only independent review of commit {head}. Report findings and include exactly one line "
+    commit_range = f"{base}..{head}"
+    commits = _run(["git", "log", "--format=%H %s", commit_range], cwd=clone).stdout.strip()
+    review_prompt = (f"Read-only independent review of the full change from base {base} to head {head}. "
+                     f"Review `git diff {commit_range}`.\nCommits in this range:\n{commits}\n\n"
+                     "Report findings and include exactly one line "
                      "'verdict: no-blocking' or 'verdict: blocking'.")
     review = _job(review_prompt, clone, args.tier, args.where, review_of=summary.repair_job or summary.writer_job)
     summary.review_job = str(review["job_id"])
@@ -195,7 +199,7 @@ def execute(args: Any) -> QuickSummary:
     pr = _run(["gh", "pr", "create", "--head", branch, "--title", title[:120], "--body", brief], cwd=clone)
     summary.pr_url = pr.stdout.strip().splitlines()[-1]
     findings = "\n".join(line for line in review_text.splitlines() if not re.match(r"(?i)^verdict:", line))
-    comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nhead: {head}\n"
+    comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nbase: {base}\nhead: {head}\n"
                f"verdict: {summary.verdict}\n\n{findings}")
     _run(["gh", "pr", "comment", summary.pr_url, "--body", comment], cwd=clone)
     summary.merge_gate = ("Run your repository merge gate (for example safe_merge.sh <Repo> <PR>, "

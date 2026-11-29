@@ -43,6 +43,8 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             return CompletedProcess(argv, 0, "\n".join(map(json.dumps, records)), "")
         if argv[:2] == ["git", "rev-parse"]:
             return CompletedProcess(argv, 0, next(heads) + "\n", "")
+        if argv[:2] == ["git", "log"]:
+            return CompletedProcess(argv, 0, f"{'a' * 40} repair\n{'c' * 40} writer\n", "")
         if argv[:3] == ["gh", "pr", "create"]:
             return CompletedProcess(argv, 0, "https://example.test/pr/1\n", "")
         return CompletedProcess(argv, 0, "", "")
@@ -68,6 +70,7 @@ def test_happy_path_opens_pr(monkeypatch, tmp_path, harness):
     comment = next(call for call in harness[2] if call[:3] == ["gh", "pr", "comment"])
     assert push[-1].startswith("a" * 40 + ":refs/heads/")
     assert "head: " + "a" * 40 in comment[-1]
+    assert "base: " + "b" * 40 in comment[-1]
     assert comment[-1].count("verdict:") == 1
     assert "safe_merge.sh" in result.merge_gate and "--ack" in result.merge_gate
     run_calls = [call for call in harness[2] if call[:4] == [sys.executable, "-m", "lazytools.code_bridge", "run"]]
@@ -83,6 +86,12 @@ def test_failing_check_is_repaired_once(monkeypatch, tmp_path, harness):
     monkeypatch.setattr(_quick, "_checks", lambda *a: next(outcomes))
     result = _quick.execute(args(tmp_path))
     assert result.repair_job == "repair" and result.pr_url
+    review_call = next(call for call in harness[2] if "--review-of" in call)
+    prompt = review_call[review_call.index("--task") + 1]
+    assert f"git diff {'b' * 40}..{'a' * 40}" in prompt
+    assert f"base {'b' * 40}" in prompt and f"head {'a' * 40}" in prompt
+    assert f"{'c' * 40} writer" in prompt and f"{'a' * 40} repair" in prompt
+    assert ["git", "log", "--format=%H %s", f"{'b' * 40}..{'a' * 40}"] in harness[2]
 
 
 def test_unrepaired_check_does_not_open_pr(monkeypatch, tmp_path, harness):
