@@ -422,6 +422,25 @@ def test_powershell_exit_check_between_routine_segments(checks_channel, tail, ki
         assert decision[0].request.payload["ticket_class"] == kind
 
 
+@pytest.mark.parametrize("separator", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize("wrapper", ["{}", "powershell.exe -Command '{}'"])
+def test_powershell_vertical_space_does_not_split_routine_commands(checks_channel, separator, wrapper):
+    cwd, _, channel = checks_channel
+    command = wrapper.format(f'git add -- src/mod.py{separator}git commit -m "Apply review fixes"')
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("guards", [0, 1, 2])
+def test_powershell_routine_commands_with_exit_guards(checks_channel, newline, guards):
+    cwd, _, channel = checks_channel
+    lines = ["git add -- src/mod.py", *["if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"] * guards,
+             'git commit -m "Apply review fixes"']
+    command = f"powershell.exe -Command '{newline.join(lines)}'"
+    assert isinstance(channel._submit(request(cwd, command, provider="codex"), command), CardApproval)
+
+
 @pytest.mark.parametrize("guard", [
     "if ($LASTEXITCODE -ne 0) { Write-Error failed; exit $LASTEXITCODE }",
     "if ($LASTEXITCODE -ne 0) { exit 1 }",
