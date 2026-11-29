@@ -1088,7 +1088,7 @@ def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[st
     meta.update({"updated_at": now, "completed_at": now})
     _store.write_meta(store, job_id, meta)
     registry.write(
-        job_id, str(job.get("task", "")), tool_name=str(job.get("tool_name") or job.get("engine", "")),
+        job_id, job["objective"], tool_name=str(job.get("tool_name") or job.get("engine", "")),
         status="failed", error=reason,
     )
     return {**meta, **registry.find(job_id)}

@@ -140,13 +140,17 @@ def test_wait_for_slot_queues_until_the_running_job_ends(env):
 
 def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
     _, (_, repo_b), db = env
-    _jobs.record_queued(db, "dead-waiter", "task", "codex", repo_b, pid=987654)
+    objective = "Review the queued launch and preserve its brief"
+    _jobs.record_queued(db, "dead-waiter", objective, "codex", repo_b, pid=987654)
     monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: False)
 
-    [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+    store = _store.build_store(db)
+    [job] = _jobs.list_jobs(store, all_jobs=True)
 
     assert job["status"] == "failed"
     assert "died while waiting for an engine slot" in job["error"]
+    assert job["objective"] == objective
+    assert _store.build_job_registry(store).find("dead-waiter")["objective"] == objective
 
 
 def test_waiting_slots_are_granted_in_submission_order(env):
