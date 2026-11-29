@@ -220,9 +220,11 @@ def test_standard_system_lfs_filters_allow_local_git_on_posix(tmp_path, monkeypa
 
 def test_writer_commits_and_cleans_up_with_audited_cards(writer, monkeypatch, capsys):
     repo, _, registry_db, flags = writer
-    # Use an actual linked worktree. Git add and commit need its shared metadata.
+    # Codex writers require a full clone with its own Git metadata.
     worktree = repo.parent / "task-worktree"
-    git(repo, "worktree", "add", "-b", "trial/cards", str(worktree))
+    git(repo, "clone", str(repo), str(worktree))
+    git(worktree, "config", "user.name", "Bridge Trial")
+    git(worktree, "config", "user.email", "bridge@example.invalid")
     writer = (worktree, *writer[1:])
     async def turn(engine, prompt, name):
         gate = engine.kwargs["config"].approval_gate
