@@ -662,6 +662,46 @@ def test_cli_detach_refuses_early_and_queues_with_wait_for_slot(env, monkeypatch
     assert "--wait-for-slot" in spawned[0]
 
 
+def test_cli_detach_pid_publication_preserves_a_concurrent_child_result(env, monkeypatch):
+    _, (_, repo_b), db = env
+    store = _store.build_store(db)
+    registry = _store.build_job_registry(store)
+    read = type(store).read
+    child_pid = 4321
+    job_id = None
+    child_finished = False
+
+    def spawn(argv, log):
+        nonlocal job_id
+        job_id = argv[argv.index("--job-id") + 1]
+        assert registry.find(job_id)["status"] == "queued"
+        return child_pid
+
+    def read_during_handoff(self, key, *args, **kwargs):
+        nonlocal child_finished
+        raw = read(self, key, *args, **kwargs)
+        if job_id is not None and key == _store.META_PREFIX + job_id and not child_finished:
+            # The parent has read the queued metadata. Let the child finish
+            # before the parent can use that snapshot to publish its PID.
+            child_finished = True
+            _store.write_meta(store, job_id, {**raw, "pid": child_pid, "completed_at": 123.0})
+            registry.write(job_id, "t", tool_name="codex", status="done", result="completed")
+        return raw
+
+    monkeypatch.setattr(cli, "_spawn_detached", spawn)
+    monkeypatch.setattr(type(store), "read", read_during_handoff)
+
+    assert cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot")) == 0
+
+    assert child_finished
+    job = registry.find(job_id)
+    assert job["status"] == "done"
+    assert job["result"] == "completed"
+    meta = _store.read_meta(store, job_id)
+    assert meta["pid"] == child_pid
+    assert meta["completed_at"] == 123.0
+
+
 def test_cli_bad_config_is_a_clean_error(env, monkeypatch, capsys):
     _, (_, repo_b), db = env
     configure(codex=-3)

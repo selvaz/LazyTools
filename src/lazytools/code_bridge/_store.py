@@ -97,6 +97,18 @@ def read_meta(store: Any, job_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int | None) -> None:
+    """Hand off the queued launch unless the worker already updated it."""
+    key = f"{META_PREFIX}{job_id}"
+    for _ in range(20):
+        meta = read_meta(store, job_id)
+        if meta is None or meta.get("pid") != owner_pid or meta.get("completed_at") is not None:
+            return
+        if store.compare_and_swap(key, meta, {**meta, "pid": pid}):
+            return
+    raise RuntimeError(f"could not publish detached PID for job {job_id}: concurrent updates did not settle")
+
+
 def mark_completion(meta: dict[str, Any], status: str, *, now: float | None = None) -> None:
     """Set the immutable terminal timestamp on the first terminal transition."""
     if status in TERMINAL_STATUSES:

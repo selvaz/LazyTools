@@ -397,9 +397,8 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
     if args.wait_for_slot:
         _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd)
     pid = _spawn_detached(_child_argv(args, job_id), log_path)
-    queued = _jobs.find_job(store, _store.build_job_registry(store), job_id) if args.wait_for_slot else None
-    if queued is not None and queued.get("status") == "queued":
-        _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd, pid=pid)
+    if args.wait_for_slot:
+        _store.publish_detached_pid(store, job_id, pid, owner_pid=None)
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
