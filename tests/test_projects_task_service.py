@@ -739,20 +739,22 @@ def test_mark_landed_unblocks_failed_dependency(queue):
     ])
     placement(service, "a")
     placement(service, "b")
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][1]["attempts"] = 2
+        board["tasks"][2].update(status="failed", error="own checks failed", attempts=1)
+        store.write(_board_key(PROJECT), board)
     receipt = claim(service, "a")
     job = submit(service, receipt)
     complete(service, receipt, evidence(service, receipt, job, state="blocked"), state="blocked")
-    assert service.block_failed_dependencies(OPERATOR, PROJECT) == [
-        ("b", "a"), ("own-failure", "a"),
-    ]
+    assert service.block_failed_dependencies(OPERATOR, PROJECT) == [("b", "a")]
     assert ready(service) == []
     with Store(db=str(service.path)) as store:
         board = store.read(_board_key(PROJECT))
-        assert board["tasks"][1].get("attempts", 0) == 0
+        assert board["tasks"][1]["attempts"] == 2
         assert board["tasks"][1]["error"] == "dependency a failed"
-        board["tasks"][2].update(
-            status="failed", error="own checks failed", failed_dependency_id=None, attempts=1,
-        )
+        assert board["tasks"][1]["failed_dependency_id"] == "a"
+        board["tasks"][1]["error"] = "dependency failure details changed"
         store.write(_board_key(PROJECT), board)
     calls = []
     service.landing_check = lambda repo, url, sha: calls.append((repo, url, sha)) or True
@@ -769,6 +771,7 @@ def test_mark_landed_unblocks_failed_dependency(queue):
         assert entry["status"] == "done" and entry["landing_evidence"] == result["landing"]
         assert entry["dispatches"][-1]["completion"]["result"]["state"] == "blocked"
         assert entries[1]["status"] == "todo"
+        assert entries[1]["attempts"] == 2 and "failed_dependency_id" not in entries[1]
         assert entries[2]["status"] == "failed" and entries[2]["error"] == "own checks failed"
 
 
