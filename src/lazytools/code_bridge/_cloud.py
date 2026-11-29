@@ -123,8 +123,6 @@ TERMINAL_STATUSES = ("done", "partial", "failed", "interrupted")
 #: so only lowercase hex (8-32 digits, what ``uuid4().hex`` produces) or a
 #: canonical UUID is accepted -- never anything that could be a path.
 JOB_ID_RE = re.compile(r"[0-9a-f]{8,32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-#: Stop retrying an identical/unrecoverable polling failure indefinitely.
-MAX_CONSECUTIVE_POLL_ERRORS = 5
 #: ``wait`` on a cloud job never runs unbounded: without ``--timeout`` it
 #: gives up after this many seconds (exit 3).
 DEFAULT_CLOUD_WAIT_TIMEOUT = 2 * 3600.0
@@ -1102,7 +1100,10 @@ def _write_unless_terminal(store: Any, registry: Any, job_id: str, updates: dict
     """
     with _concurrency._guard(_concurrency.load_config().slot_dir):
         current = registry.find(job_id) or {}
-        meta = {**(_store.read_meta(store, job_id) or {}), **updates}
+        meta = _store.read_meta(store, job_id) or {}
+        if updates.get("last_poll_error") and not meta.get("last_poll_error") and "last_polled_at" in meta:
+            meta.setdefault("last_successful_poll_at", meta["last_polled_at"])
+        meta.update(updates)
         if current.get("status") in TERMINAL_STATUSES:
             # Keep the terminal status/result/error; only the metadata moves.
             _write(store, registry, job_id, meta, status=str(current["status"]),
@@ -1183,15 +1184,17 @@ def refresh(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
     else:
         if not state.raw_status:
             poll_error = "cloud status printed no recognisable status: " + redact(state.raw.strip())[:500]
+    polled_at = time.time()
     if poll_error is not None:
         errors = int(job.get("poll_errors_in_a_row") or 0) + 1
-        updates = {"last_poll_error": poll_error, "last_polled_at": time.time(), "poll_errors_in_a_row": errors}
+        updates = {"last_poll_error": poll_error, "last_polled_at": polled_at, "poll_errors_in_a_row": errors}
         _write_unless_terminal(store, registry, job_id, updates, status=str(job.get("status") or "running"))
         return _merged(store, registry, job_id)
     updates = {
         "cloud_status": state.raw_status,
         "cloud_message": state.message,
-        "last_polled_at": time.time(),
+        "last_polled_at": polled_at,
+        "last_successful_poll_at": polled_at,
         "last_poll_error": None,
         "poll_errors_in_a_row": 0,
         **state.extra,
@@ -1220,20 +1223,25 @@ def resync(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
         job_status = getattr(prov, "job_status", None)
         state = (job_status(job, claimed=_claimed_result_branches(store, job_id, job.get("repo")))
                  if job_status is not None else prov.status(str(job["cloud_handle"])))
+        if not state.raw_status:
+            raise CloudError("cloud status printed no recognisable status: " + redact(state.raw.strip())[:500])
     except (CloudError, OSError, subprocess.TimeoutExpired) as exc:
         meta = {**(_store.read_meta(store, job_id) or {}), "last_poll_error": redact(str(exc)),
-                "last_polled_at": time.time()}
-        _write(store, registry, job_id, meta, status="failed", error=job.get("error"))
+                "last_polled_at": time.time(),
+                "poll_errors_in_a_row": int(job.get("poll_errors_in_a_row") or 0) + 1}
+        _write(store, registry, job_id, meta, status="running", error=None)
         return _merged(store, registry, job_id)
     new_status = state.status
     if new_status not in ("done", "failed", "interrupted"):
         new_status = "running"
     meta = _store.read_meta(store, job_id) or {}
     log = list(meta.get("job_log") or [])
-    log.append({"at": time.time(), "event": "resync", "from": "failed", "to": new_status,
+    polled_at = time.time()
+    log.append({"at": polled_at, "event": "resync", "from": "failed", "to": new_status,
                 "cloud_status": state.raw_status})
-    meta.update(cloud_status=state.raw_status, cloud_message=state.message, last_polled_at=time.time(),
-                last_poll_error=None, poll_errors_in_a_row=0, job_log=log, **state.extra)
+    meta.update(cloud_status=state.raw_status, cloud_message=state.message, last_polled_at=polled_at,
+                last_successful_poll_at=polled_at, last_poll_error=None, poll_errors_in_a_row=0,
+                job_log=log, **state.extra)
     if new_status == "done":
         _write(store, registry, job_id, meta, status="done", result=state.message or state.raw.strip())
     elif new_status == "running":
@@ -2016,7 +2024,6 @@ __all__ = [
     "ACTIVE_STATUSES",
     "DEFAULT_CLOUD_WAIT_TIMEOUT",
     "JOB_ID_RE",
-    "MAX_CONSECUTIVE_POLL_ERRORS",
     "CLOUD_PREAMBLE",
     "DEFAULT_CLOUD_CONCURRENCY",
     "PROVIDERS",
