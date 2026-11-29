@@ -1001,6 +1001,25 @@ class ProjectTaskService:
             dispatch["landing_result"] = {"pr_url": pr_url, "error": error}
             task.save(store, self.clock())
 
+    def reopen_after_dispatch_review(
+        self, principal: TaskPrincipal, task_id: str, attempt: int, owner: DispatcherOwner,
+        continuation: AttemptContinuation, reason: str,
+    ) -> None:
+        """Queue a repair after an independent review blocks an already-landed attempt."""
+        principal.require_role("orchestrator")
+        with transaction(self.path, write=True) as store:
+            task = _scoped_task(store, principal, task_id)
+            dispatch = task.data["dispatches"][-1]
+            receipt = dispatch["receipt"]
+            if (receipt["attempt"] != attempt or receipt["executor"] != principal.actor
+                    or receipt.get("dispatcher_owner") != owner or not dispatch.get("pending_landing")):
+                raise TaskServiceError("stale", "Review repair is no longer owned by this dispatcher")
+            dispatch.pop("pending_landing")
+            dispatch["landing_result"] = {"pr_url": continuation.cloud_pr_url, "error": None}
+            dispatch["review_blocked"] = reason
+            _queue_continuation(task, continuation, reason)
+            task.save(store, self.clock())
+
     def record_base_commit(self, principal: TaskPrincipal, task_id: str, claim_token: str, base_commit: str) -> None:
         """Add the commit the task's checkout started from to that claim's receipt."""
         principal.require_role("orchestrator")

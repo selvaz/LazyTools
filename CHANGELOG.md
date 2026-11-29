@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Added opt-in opposite-engine reviews for dispatcher-landed pull requests, including bounded repair attempts and review status events.
+
 ### Fixed
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 

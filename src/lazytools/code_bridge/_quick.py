@@ -16,11 +16,11 @@ from typing import Any
 from lazybridge import Store
 
 from lazytools.code_bridge import _cloud, _installed, _review_choice
+from lazytools.code_bridge._independent_review import REVIEW_MARKER
+from lazytools.code_bridge._independent_review import verdict as _verdict
 from lazytools.code_bridge._navigator import _split_command
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import adopt_existing_project, get_project
-
-REVIEW_MARKER = "<!-- independent-review v1 -->"
 
 
 @dataclass
@@ -138,13 +138,6 @@ def _checks(commands: list[str], clone: Path) -> tuple[bool, list[dict[str, Any]
         results.append({"command": command, "ok": ok,
                         "output": _cloud.redact(output)[-12000:]})
     return all(item["ok"] for item in results), results
-
-
-def _verdict(text: str) -> str:
-    lines = re.findall(r"(?im)^verdict:[^\r\n]*", text)
-    if len(lines) != 1 or not re.fullmatch(r"(?i)verdict:\s*(no-blocking|blocking)\s*", lines[0]):
-        raise RuntimeError("independent review must provide exactly one valid verdict line")
-    return lines[0].split(":", 1)[1].strip().lower()
 
 
 def _ready_head(clone: Path, base: str) -> str:
