@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -67,7 +68,7 @@ def _held_task_warnings(findings: list[Finding], held_task_ids: set[str]) -> lis
     ]
 
 
-def _claude_auth_finding(active: list[Any], readings: dict[str, Any]) -> Finding | None:
+def _claude_auth_finding(active: list[Any], readings: Mapping[str, Any]) -> Finding | None:
     reading = readings.get("claude_code")
     if reading is None or not str(reading.error or "").startswith("claude_auth_expired:"):
         return None
