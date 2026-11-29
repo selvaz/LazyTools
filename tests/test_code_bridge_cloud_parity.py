@@ -354,7 +354,7 @@ def test_landing_commit_message_prefers_explicit_title_and_skips_report_headings
 def test_apply_land_commits_pushes_and_opens_a_pr(cloud, gh, capsys):
     payload = _submit_json(cloud, capsys, "--open-pr", task="Add retry logic to the fetcher\n\nDetails follow.")
     job_id = payload["job_id"]
-    cloud.set_status("status: ready\nAdded retries and tests.\n")
+    cloud.set_status("status: ready\nAdded retries and tests.\nwriter: codex\n")
     assert _main(cloud, "apply", job_id, "--land", "--json") == 0
     outcome = json.loads(capsys.readouterr().out)
     branch = f"cloud/{job_id[:8]}"
@@ -374,6 +374,8 @@ def test_apply_land_commits_pushes_and_opens_a_pr(cloud, gh, capsys):
     assert argv[argv.index("--base") + 1] == "main" and argv[argv.index("--head") + 1] == branch
     assert argv[argv.index("--title") + 1] == "Add retry logic to the fetcher"
     assert str(cloud.repo.parent) not in create["stdin"] and "Cloud job" in create["stdin"]  # no machine paths
+    assert create["stdin"].endswith("writer: codex\n")
+    assert create["stdin"].splitlines().count("writer: codex") == 1
     job = _job(cloud, job_id)
     assert job["pushed_sha"] == sha and job["pr_url"].endswith("/pull/100") and job["landed_branch"] == branch
 

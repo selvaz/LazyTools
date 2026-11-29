@@ -1314,7 +1314,11 @@ class Dispatcher:
                 landings.append((task, Path(landing.cwd), landing.branch, dispatch["job_ref"], list(landing.checks)))
         for task, cwd, branch, job_ref, checks in landings:
             try:
-                pr_url, land_failure = _dispatch_workspace._land(cwd, branch, task.task_id, task.data, checks)
+                engine = str((task.dispatch or {}).get("receipt", {}).get("engine_family") or "codex")
+                writer = "claude" if engine == "claude_code" else engine
+                pr_url, land_failure = _dispatch_workspace._land(
+                    cwd, branch, task.task_id, task.data, checks, writer=writer,
+                )
             except Exception as exc:
                 pr_url, land_failure = None, " ".join(_cloud.redact(str(exc)).split())[:500] or "landing failed"
             dispatch = task.dispatch or {}
