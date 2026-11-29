@@ -197,9 +197,8 @@ def execute(args: Any) -> QuickSummary:
     comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nhead: {head}\n"
                f"verdict: {summary.verdict}\n\n{findings}")
     _run(["gh", "pr", "comment", summary.pr_url, "--body", comment], cwd=clone)
-    summary.merge_gate = ("Run your repository merge gate: preview with bash <ecosystem-ops>/ops-scripts/"
-                          "safe_merge.sh <Repo> <PR>, then separately run it with "
-                          "--ack <token> --merge --delete-branch.")
+    summary.merge_gate = ("Run your repository merge gate (for example safe_merge.sh <Repo> <PR>, "
+                          "then a separate --ack <token> --merge).")
     _finish_task(store, task_ref, summary.pr_url)
     return summary
 
