@@ -66,10 +66,14 @@ def _compile(
     if report.is_relative_to(policy.folder):
         raise PolicyError("The release report must be outside the assigned folder")
     if engine == "codex":
-        from lazybridge.engines.codex.app_server import codex_executable
         from lazybridge.engines.codex.policy_launch import runtime_revision
 
-        executable = Path(codex_executable()).resolve(strict=True)
+        from lazytools.connectors.code_support._codex import resolve_codex_bin
+
+        selected = resolve_codex_bin()
+        if selected is None:
+            raise FileNotFoundError("Codex CLI is unavailable")
+        executable = Path(selected).resolve(strict=True)
         revision = runtime_revision(str(executable))
     else:
         from claude_agent_sdk import ClaudeAgentOptions

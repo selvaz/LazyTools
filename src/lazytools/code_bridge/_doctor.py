@@ -25,6 +25,7 @@ from lazytools.code_bridge import (
     _store,
 )
 from lazytools.code_bridge._dispatch import TERMINAL, _cloud_environments, _tasks
+from lazytools.connectors.code_support._codex import codex_cli_prerelease, codex_cli_version, resolve_codex_bin
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
@@ -171,6 +172,21 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 tasks = []
 
     active = [task for task in tasks if task.status not in TERMINAL]
+    local_engines = [
+        task.data.get("engine_preference") or ("codex", "claude")
+        for task in active
+        if str(task.data.get("requested_placement") or task.data.get("effective_placement") or "local") == "local"
+    ]
+    needs_codex = any(
+        "codex" in ((engines,) if isinstance(engines, str) else engines) for engines in local_engines
+    )
+    codex_bin = resolve_codex_bin() if needs_codex else None
+    if codex_bin and codex_cli_prerelease(codex_bin):
+        version = codex_cli_version(codex_bin) or "unknown"
+        findings.append(_finding(
+            "warning", "codex-cli-prerelease", "codex", f"only a prerelease Codex CLI is available: {version}",
+            "Set CODEX_BIN to a stable Codex CLI build.",
+        ))
     task_names = {task.task_id.rsplit("/", 1)[-1] for task in tasks}
     config = _cloud.load_config()
     try:
