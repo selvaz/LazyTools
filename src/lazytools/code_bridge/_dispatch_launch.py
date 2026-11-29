@@ -497,7 +497,7 @@ class BridgeLauncher:
                 continue
             if isinstance(record, dict):
                 records.append(record)
-        terminal = next((row for row in reversed(records) if row.get("event") == "result"), {})
+        terminal: dict[str, Any] = next((row for row in reversed(records) if row.get("event") == "result"), {})
         if result.returncode or terminal.get("status") != "done":
             detail = str(terminal.get("error") or result.stderr or result.stdout).strip()
             folded = detail.casefold()
