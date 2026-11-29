@@ -11,7 +11,7 @@ import pytest
 from lazybridge import Store
 
 from lazytools.connectors.projects import ProjectsTools
-from lazytools.projects import contracts, verification
+from lazytools.projects import contracts, plan_edit, verification
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.task_service import (
     AttemptContinuation,
@@ -763,6 +763,7 @@ def test_mark_landed_unblocks_failed_dependency(queue):
     assert calls == [("org/repo", url, SHA)]
     assert result["landing"]["actor"] == OPERATOR.actor
     assert result["landing"]["reason"] == "Landed by lead"
+    assert result["landing"]["previous_status"] == "failed"
     assert result["reopened_task_ids"] == ["b"]
     assert ready(service)[0]["task_id"] == f"{PROJECT}/b"
     with Store(db=str(service.path)) as store:
@@ -797,18 +798,44 @@ def test_mark_landed_unblocks_cancelled_dependency(queue):
     assert ready(service)[0]["task_id"] == f"{PROJECT}/b"
 
 
-@pytest.mark.parametrize("status", ["done", "retired"])
-def test_mark_landed_refuses_closed_task(queue, status):
+def test_mark_landed_refuses_closed_task(queue):
     projects, service = queue
     admit(projects, [task("a", repo="org/repo"), task("b")])
     with Store(db=str(service.path)) as store:
         board = store.read(_board_key(PROJECT))
-        board["tasks"][0]["status"] = status
+        board["tasks"][0]["status"] = "done"
         store.write(_board_key(PROJECT), board)
     service.landing_check = lambda *_: pytest.fail("closed tasks must not be checked")
 
     with pytest.raises(TaskServiceError, match="failed, todo or cancelled"):
         service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
+
+
+@pytest.mark.parametrize("disposition", ["obsolete", "superseded", "wrong_plan", "plan_revised"])
+def test_mark_landed_refuses_retired_task(queue, disposition):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b", dependency_ids=["a"])])
+    with Store(db=str(service.path)) as store:
+        if disposition == "plan_revised":
+            message, retired, _ = plan_edit.revise_plan(store, PROJECT, "Plan changed", [], keep=(1,))
+            assert retired == [0], message
+        else:
+            replacement = 1 if disposition == "superseded" else None
+            message = plan_edit.retire_task(
+                store, PROJECT, 0, "Produce a", "Plan changed", disposition, replacement,
+            )
+            assert "retired task 0" in message
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][1].update(status="failed", error="dependency a failed", failed_dependency_id="a")
+        store.write(_board_key(PROJECT), board)
+        before = store.read(_board_key(PROJECT))
+        assert before["tasks"][0]["cancel_disposition"] == disposition
+    service.landing_check = lambda *_: pytest.fail("retired tasks must not be checked")
+
+    with pytest.raises(TaskServiceError, match=r"retired task.*cancel disposition"):
+        service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
+    with Store(db=str(service.path)) as store:
+        assert store.read(_board_key(PROJECT)) == before
 
 
 def test_mark_landed_refuses_unmerged_and_claimed(queue):
@@ -858,3 +885,4 @@ def test_mark_landed_requires_authority_and_handles_task_changes(queue):
     service.landing_check = lambda *_: True
     result = service.mark_landed(OPERATOR, PROJECT, "a", url, SHA, "reason")
     assert result["landing"]["merge_commit"] == SHA
+    assert result["landing"]["previous_status"] == "todo"
