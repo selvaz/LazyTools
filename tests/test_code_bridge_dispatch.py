@@ -17,7 +17,15 @@ from lazybridge.ext.approval import ApprovalQueue, ApprovalTarget, TypedApproval
 from lazybridge.ext.knowledge import DurableKnowledgeBase
 
 from lazytools.code_bridge import _concurrency, _routing, _store
-from lazytools.code_bridge._dispatch import STALE_HEARTBEAT, Dispatcher, Task, _dry_run, _routers, _tasks
+from lazytools.code_bridge._dispatch import (
+    STALE_HEARTBEAT,
+    Dispatcher,
+    Task,
+    _dry_run,
+    _routers,
+    _tasks,
+    dispatch_missing_fields,
+)
 from lazytools.code_bridge._dispatch_launch import BridgeLauncher
 from lazytools.code_bridge.cli import build_parser
 from lazytools.connectors.projects import ProjectsTools
@@ -41,6 +49,8 @@ class FakeService:
         self.reasons: list[str] = []
 
     def tasks(self, _service: Any, project: str) -> list[Task]:
+        for row in self.rows.values():
+            row.setdefault("repo", "owner/repo")
         return [Task(f"{project}/{name}", "rev", row["status"], row,
                      self.claims.get(name)) for name, row in self.rows.items()]
 
@@ -179,6 +189,23 @@ def test_graph_runs_in_topological_parallel_waves() -> None:
     launcher = FakeLauncher(service)
     dispatch = runner(service, launcher, events)
     dispatch.pass_once()
+    launcher.finish("A")
+    dispatch.pass_once()
+    assert launcher.launches == ["A", "B", "C"]
+    launcher.finish("B")
+    launcher.finish("C")
+    dispatch.pass_once()
+    assert launcher.launches == ["A", "B", "C", "D"]
+
+
+def test_corrected_invalid_task_is_dispatched_without_restart() -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["B"]["requested_profile"] = "unknown"
+    launcher = FakeLauncher(service)
+    dispatch = runner(service, launcher, events)
+    dispatch.pass_once()
+    assert "failed p/B not-dispatchable: requested_profile" in events
+    service.rows["B"]["requested_profile"] = "default"
     launcher.finish("A")
     dispatch.pass_once()
     assert launcher.launches == ["A", "B", "C"]
@@ -374,13 +401,69 @@ def test_restart_adopts_submitted_job_without_launching_again() -> None:
 
 def test_dry_run_prints_topological_waves_without_claiming() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
+    for row in service.rows.values():
+        row.update(checks=["ruff check src"], requested_profile="default")
     _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
     assert events == ["wave 1: A", "ready p/A", "wave 2: B C", "ready p/B", "ready p/C", "wave 3: D", "ready p/D"]
     assert not service.claims
 
 
+def test_dry_run_matches_default_dispatch_and_notes_missing_checks() -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert [line for line in events if line.startswith("wave ")] == [
+        "wave 1: A", "wave 2: B C", "wave 3: D"]
+    assert "note p/A task has no checks; any new commit would mark it done" in events
+    assert not any(line.startswith(("not-dispatchable", "blocked")) for line in events)
+    assert not service.claims
+    launcher = FakeLauncher(service)
+    runner(service, launcher, []).pass_once()
+    assert launcher.launches == ["A"]
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({}, []),
+    ({"requested_placement": "auto"}, []),
+    ({"requested_placement": "cloud"}, ["repo"]),
+    ({"requested_placement": "local"}, []),
+    ({"requested_profile": "read"}, []),
+    ({"requested_placement": "auto", "repo": "owner/repo"}, []),
+])
+def test_repo_requirement_follows_dispatch_placement(fields: dict[str, str], expected: list[str]) -> None:
+    assert dispatch_missing_fields(fields) == expected
+
+
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_dry_run_notes_auto_without_repo(placement: str | None) -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["A"].update(repo="", requested_placement=placement)
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert "note p/A runs locally only (no repo)" in events
+    assert "ready p/A" in events
+    assert not any(line.startswith("not-dispatchable p/A") for line in events)
+
+
+@pytest.mark.parametrize("fields,problem", [
+    ({"requested_placement": "cloud", "repo": ""}, "repo"),
+    ({"requested_placement": "elsewhere"}, "requested_placement"),
+    ({"requested_profile": "unknown"}, "requested_profile"),
+])
+def test_invalid_dispatch_fields_block_dry_run_and_launch(fields: dict[str, str], problem: str) -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    service.rows["A"].update(fields)
+    _dry_run(service, "p", events.append, service.tasks)  # type: ignore[arg-type]
+    assert f"not-dispatchable p/A {problem}" in events
+    assert "blocked p/B" in events
+    launcher = FakeLauncher(service)
+    runner(service, launcher, []).pass_once()
+    assert not launcher.launches
+    assert not service.claims
+
+
 def test_dry_run_holds_start_held_task_and_blocks_its_dependants() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
+    for row in service.rows.values():
+        row.update(checks=["ruff check src"], requested_profile="default", repo="owner/repo")
     service.rows["A"].update(start_hold=True, hold_reason="waiting on data release")
 
     def reader(_service: Any, project: str) -> list[Task]:
@@ -1282,8 +1365,8 @@ def test_land_can_outlast_the_claim_lease(tmp_path: Path, monkeypatch: pytest.Mo
     projects = ProjectsTools(store_db=path, allow_write=True)
     assert "AS A DRAFT" in projects.projects_create("landing", "Landing", "Test landing after completion")
     plan = [
-        {"task_id": "A", "text": "Publish A", "acceptance_criteria": ["A is published"]},
-        {"task_id": "B", "text": "Use A", "acceptance_criteria": ["B uses A"], "dependency_ids": ["A"]},
+        {"task_id": "A", "text": "Publish A", "repo": "o/r", "acceptance_criteria": ["A is published"]},
+        {"task_id": "B", "text": "Use A", "repo": "o/r", "acceptance_criteria": ["B uses A"], "dependency_ids": ["A"]},
     ]
     args = ("landing", "Publish and use A", "2027-01-01T00:00:00Z", plan)
     verdict = projects.projects_review_plan(*args)
@@ -1356,8 +1439,8 @@ def test_slow_landing_does_not_consume_another_tasks_lease(
     projects = ProjectsTools(store_db=path, allow_write=True)
     assert "AS A DRAFT" in projects.projects_create("landing", "Landing", "Test independent landings")
     plan = [
-        {"task_id": "A", "text": "Publish A", "acceptance_criteria": ["A is published"]},
-        {"task_id": "B", "text": "Publish B", "acceptance_criteria": ["B is published"]},
+        {"task_id": "A", "text": "Publish A", "repo": "o/r", "acceptance_criteria": ["A is published"]},
+        {"task_id": "B", "text": "Publish B", "repo": "o/r", "acceptance_criteria": ["B is published"]},
     ]
     args = ("landing", "Publish A and B", "2027-01-01T00:00:00Z", plan)
     verdict = projects.projects_review_plan(*args)
@@ -1725,6 +1808,22 @@ def _pace_router(
     return _routers(tmp_path / "bridge.sqlite", {})[0]
 
 
+@pytest.mark.parametrize("placement", [None, "auto"])
+def test_auto_without_repo_waits_for_local_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, placement: str | None,
+) -> None:
+    router = _pace_router(tmp_path, monkeypatch)
+    events: list[str] = []
+    cloud_calls: list[Any] = []
+    task = Task("p/A", "r1", "todo", {"tier": "thinking", "requested_placement": placement}, None)
+    dispatch = Dispatcher(FakeService(), TaskPrincipal(actor="d", role="orchestrator", projects=("p",)),
+                          None, "p", router=router, emit=events.append,  # type: ignore[arg-type]
+                          cloud_placer=lambda *args: cloud_calls.append(args))  # type: ignore[arg-type,return-value]
+    assert dispatch._place(task, dispatch._requested(task), {"codex": "busy"}, {}) is None
+    assert not cloud_calls
+    assert any(line.startswith("waiting p/A ") and "local slot" in line for line in events)
+
+
 def test_check_repair_waits_for_its_original_engine_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     router = _pace_router(tmp_path, monkeypatch, claude_projection=60)
     recorded: list[Any] = []
@@ -1762,8 +1861,8 @@ def test_dispatch_retries_a_waiting_writer_when_its_slot_frees(
     projects = ProjectsTools(store_db=str(path), allow_write=True)
     projects.projects_create("pace", "Pace", "Place a writer", engine_preference=["codex", "claude"])
     plan = [
-        {"task_id": "A", "text": "Write A", "tier": "writing", "acceptance_criteria": ["A exists"], **task_fallback},
-        {"task_id": "B", "text": "Write B", "dependency_ids": ["A"], "acceptance_criteria": ["B exists"]},
+        {"task_id": "A", "text": "Write A", "repo": "o/r", "tier": "writing", "acceptance_criteria": ["A exists"], **task_fallback},
+        {"task_id": "B", "text": "Write B", "repo": "o/r", "dependency_ids": ["A"], "acceptance_criteria": ["B exists"]},
     ]
     args = ("pace", "A and B exist", "2027-01-01T00:00:00Z", plan)
     assert projects.projects_review_plan(*args)["ok"]

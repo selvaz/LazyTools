@@ -27,6 +27,7 @@ from lazytools.code_bridge import (
     _dispatch_launch,
     _dispatch_workspace,
     _jobs,
+    _launch,
     _lockfile,
     _routing,
     _store,
@@ -38,7 +39,12 @@ from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
 from lazytools.projects.plan_edit import _board_key
 from lazytools.projects.records import _key as project_key
-from lazytools.projects.task_fields import RequestedPlacement, requested_placement, routing_fields, touches_overlap
+from lazytools.projects.task_fields import (
+    RequestedPlacement,
+    requested_placement,
+    routing_fields,
+    touches_overlap,
+)
 from lazytools.projects.task_fields import task_id as board_task_id
 from lazytools.projects.task_service import (
     AttemptContinuation,
@@ -237,6 +243,7 @@ class Dispatcher:
         # Accepted, published tasks awaiting landing; drained after every claimed task is settled.
         self.landings: list[tuple[Task, Path, str, str, list[str]]] = []
         self.unsupported: set[str] = set()
+        self.invalid_fields: set[str] = set()
         self.waiting: dict[str, str] = {}
         self.seen_tickets: set[str] = set()
         self.waiting_tickets: set[str] = set()
@@ -654,7 +661,7 @@ class Dispatcher:
                 required_engine and decision.provider != required_engine
             ):
                 slot_wait = decision.reason == "wait_for_slot" or decision.provider in busy
-                if requested == "auto" and slot_wait and self.cloud_placer is not None:
+                if requested == "auto" and data.get("repo") and slot_wait and self.cloud_placer is not None:
                     where = "cloud"
                 else:
                     cause = "local slot" if slot_wait else "quota/pace"
@@ -1386,6 +1393,10 @@ class Dispatcher:
         self._land_settled()
         tasks = self.task_reader(self.service, self.project_id)
         self._surface_approvals(tasks)
+        corrected = {task.task_id for task in tasks
+                     if task.task_id in self.invalid_fields and not dispatch_missing_fields(task.data)}
+        self.invalid_fields.difference_update(corrected)
+        self.unsupported.difference_update(corrected)
         self.waiting = {task.task_id: self.waiting[task.task_id] for task in tasks
                         if task.status == "todo" and not task.data.get("start_hold")
                         and task.task_id in self.waiting and task.task_id not in self.unsupported}
@@ -1411,6 +1422,11 @@ class Dispatcher:
             task_id, data = board_task.task_id, board_task.data
             if (board_task.status != "todo" or data.get("start_hold") or data.get("owner")
                     or data.get("claimed_at") is not None or task_id in self.unsupported):
+                continue
+            if invalid := dispatch_missing_fields(data):
+                self.unsupported.add(task_id)
+                self.invalid_fields.add(task_id)
+                self._event("failed", task_id, f"not-dispatchable: {', '.join(invalid)}")
                 continue
             if data.get("review_of") or data.get("contract_id") or data.get("acceptance_contract"):
                 self.unsupported.add(task_id)
@@ -1609,6 +1625,24 @@ class Dispatcher:
                 signal.signal(signal.SIGTERM, previous)
 
 
+def dispatch_missing_fields(data: dict[str, Any]) -> list[str]:
+    """Return fields that prevent the dispatcher from launching a task."""
+    invalid: list[str] = []
+    placement = data.get("requested_placement")
+    profile = data.get("requested_profile")
+    if placement and placement not in ("local", "cloud", "auto"):
+        invalid.append("requested_placement")
+    if profile and profile not in _launch.PROFILES:
+        invalid.append("requested_profile")
+    if placement == "cloud" and not data.get("repo"):
+        invalid.append("repo")
+    return invalid
+
+
+def local_only_without_repo(data: dict[str, Any]) -> bool:
+    return data.get("requested_placement") in (None, "", "auto") and not data.get("repo")
+
+
 def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str], None] = print,
              task_reader: Callable[[ProjectTaskService, str], list[Task]] = _tasks) -> int:
     tasks = task_reader(service, project_id)
@@ -1618,8 +1652,19 @@ def _dry_run(service: ProjectTaskService, project_id: str, emit: Callable[[str],
             if task.status == "todo" and task.data.get("start_hold")}
     for identifier, task in held.items():
         emit(f"held {project_id}/{identifier}" + (f" ({task.hold_reason})" if task.hold_reason else ""))
+    for task in tasks:
+        if task.status == "todo" and local_only_without_repo(task.data):
+            emit(f"note {task.task_id} runs locally only (no repo)")
+        if task.status == "todo" and not task.data.get("checks"):
+            emit(f"note {task.task_id} task has no checks; any new commit would mark it done")
+    incomplete = {task.task_id.rsplit("/", 1)[1]: dispatch_missing_fields(task.data) for task in tasks
+                  if task.status == "todo" and dispatch_missing_fields(task.data)}
+    for identifier, missing in incomplete.items():
+        emit(f"not-dispatchable {project_id}/{identifier} {', '.join(missing)}")
     remaining = {task.task_id.rsplit("/", 1)[1]: set(task.data.get("dependency_ids", []))
-                 for task in tasks if task.status == "todo" and task.task_id.rsplit("/", 1)[1] not in held}
+                 for task in tasks if task.status == "todo"
+                 and task.task_id.rsplit("/", 1)[1] not in held
+                 and task.task_id.rsplit("/", 1)[1] not in incomplete}
     done = {task.task_id.rsplit("/", 1)[1] for task in tasks if task.status == "done"}
     number = 0
     while remaining:
