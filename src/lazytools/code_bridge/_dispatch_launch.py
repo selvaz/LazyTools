@@ -492,6 +492,9 @@ class BridgeLauncher:
                     if not _recent_cloud_job(job):
                         continue
                     job = _cloud.resync(store, registry, job)
+                elif job.get("status") in ("queued", "running") and not _recent_cloud_job(job):
+                    # Verify an otherwise stale active handle before expiring it.
+                    job = _cloud.refresh(store, registry, job)
                 status = job.get("status")
                 if (status in ("queued", "running") or (
                     status in ("done", "partial") and attempt is not None and job.get("task_attempt") == attempt

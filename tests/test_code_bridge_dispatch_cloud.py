@@ -368,6 +368,51 @@ def test_cloud_adoption_expires_from_the_last_successful_poll(
     assert job["last_successful_poll_at"] == last_success
 
 
+@pytest.mark.parametrize("poll_fails", [False, True], ids=["provider-running", "provider-unreachable"])
+def test_dispatch_refreshes_stale_cloud_job_before_submitting(
+    service: ProjectTaskService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, poll_fails: bool,
+) -> None:
+    admit(service, None)
+    db = tmp_path / "jobs.sqlite"
+    now = time.time()
+    last_poll = now - 3 * 3600
+    monkeypatch.setattr(_cloud, "time", SimpleNamespace(time=lambda: now))
+    with _store.build_store(db) as store:
+        _cloud._write(store, _store.build_job_registry(store), "existing", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "provider-task",
+            "submitted_at": last_poll - 60, "last_polled_at": last_poll,
+        }, status="running")
+
+    def status(_provider: Any, handle: str) -> _cloud.CloudStatus:
+        assert handle == "provider-task"
+        if poll_fails:
+            raise _cloud.CloudError("HTTP 503 Service Unavailable")
+        return _cloud.CloudStatus("running", "running", "", "")
+
+    def submit(_task: dict[str, Any], _claim: dict[str, Any], job_id: str) -> str:
+        submissions.append(job_id)
+        return job_id
+
+    submissions: list[str] = []
+    launcher = BridgeLauncher(str(db), PRINCIPAL, PROJECT)
+    monkeypatch.setattr(_cloud.CodexCloud, "status", status)
+    monkeypatch.setattr(launcher, "cloud_free", lambda _engine: True)
+    monkeypatch.setattr(launcher, "launch_cloud", submit)
+    Dispatcher(service, PRINCIPAL, launcher, PROJECT, cloud_placer=codex_placement).pass_once()
+
+    attempt = board_task(service)["dispatches"][-1]
+    assert attempt["state"] == "submitted"
+    if poll_fails:
+        assert attempt["job_ref"] != "existing"
+        assert submissions == [attempt["job_ref"]]
+    else:
+        assert attempt["job_ref"] == "existing"
+        assert submissions == []
+    job = launcher.job("existing")
+    assert job is not None and job["last_polled_at"] == now
+    assert job["last_successful_poll_at"] == (last_poll if poll_fails else now)
+
+
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(
     service: ProjectTaskService, landed: tuple[Path, str],
 ) -> None:
