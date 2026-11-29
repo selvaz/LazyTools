@@ -52,16 +52,16 @@ def test_ticket_for_terminal_job_does_not_wake_wait(
 def test_landed_event_wakes_wait(wait_tools: _mcp_dispatch.DispatchTools, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
     log = wait_tools._log("p")
-    log.write_text('{"kind":"ready"}\n', encoding="utf-8")
+    log.write_bytes(b'{"kind":"ready"}\n')
     appended = False
 
     def append_on_first_sleep(_seconds: float) -> None:
         nonlocal appended
         if not appended:
             appended = True
-            with log.open("a", encoding="utf-8") as stream:
+            with log.open("ab") as stream:
                 stream.write(
-                    '{"kind":"unknown-future-kind"}\n{"kind":"landed","task_id":"p/todo"}\n'
+                    b'{"kind":"unknown-future-kind"}\n{"kind":"landed","task_id":"p/todo"}\n'
                 )
 
     monkeypatch.setattr(_mcp_dispatch.time, "sleep", append_on_first_sleep)
@@ -76,13 +76,13 @@ def test_timeout_advances_cursor_past_complete_log_lines(
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
 
     initial = wait_tools.dispatch_wait("p", timeout_s=0)
-    line = '{"kind":"ready"}\n'
-    wait_tools._log("p").write_text(line, encoding="utf-8")
+    line = b'{"kind":"ready"}\n'
+    wait_tools._log("p").write_bytes(line)
     result = wait_tools.dispatch_wait("p", timeout_s=0, cursor=initial["cursor"])
 
     assert result["events"] == []
     assert result["cursor"]
-    assert _mcp_dispatch._read_wait_cursor("p", result["cursor"])[0] == len(line.encode())
+    assert _mcp_dispatch._read_wait_cursor("p", result["cursor"])[0] == len(line)
 
 
 def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
@@ -96,7 +96,7 @@ def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
     assert repeated["events"] == []
     pending.clear()
     log = wait_tools._log("p")
-    log.write_text('{"kind":"landed","task_id":"p/todo"}\n', encoding="utf-8")
+    log.write_bytes(b'{"kind":"landed","task_id":"p/todo"}\n')
 
     second = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
     third = wait_tools.dispatch_wait("p", timeout_s=0, cursor=second["cursor"])
@@ -116,7 +116,7 @@ def test_snapshot_does_not_repeat_line_appended_during_read(
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
     first = wait_tools.dispatch_wait("p", timeout_s=0)
     log = wait_tools._log("p")
-    log.write_text('{"kind":"ready"}\n', encoding="utf-8")
+    log.write_bytes(b'{"kind":"ready"}\n')
     original_open = Path.open
     appended = False
 
@@ -124,8 +124,8 @@ def test_snapshot_does_not_repeat_line_appended_during_read(
         nonlocal appended
         if path == log and args and args[0] == "rb" and not appended:
             appended = True
-            with original_open(log, "a", encoding="utf-8") as stream:
-                stream.write('{"kind":"landed","task_id":"p/todo"}\n')
+            with original_open(log, "ab") as stream:
+                stream.write(b'{"kind":"landed","task_id":"p/todo"}\n')
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", appending_open)
@@ -144,12 +144,12 @@ def test_half_written_line_is_read_after_completion(
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
     first = wait_tools.dispatch_wait("p", timeout_s=0)
     log = wait_tools._log("p")
-    log.write_text('{"kind":"landed",', encoding="utf-8")
+    log.write_bytes(b'{"kind":"landed",')
 
     half = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
     assert _mcp_dispatch._read_wait_cursor("p", half["cursor"])[0] == 0
-    with log.open("a", encoding="utf-8") as stream:
-        stream.write('"task_id":"p/todo"}\n')
+    with log.open("ab") as stream:
+        stream.write(b'"task_id":"p/todo"}\n')
 
     complete = wait_tools.dispatch_wait("p", timeout_s=0, cursor=half["cursor"])
     assert complete["events"] == [{"kind": "landed", "task_id": "p/todo"}]
@@ -167,7 +167,7 @@ def test_store_busy_returns_dispatcher_events_without_losing_them(
 ) -> None:
     monkeypatch.setattr(_mcp_dispatch._dispatch_launch.BridgeLauncher, "pending", lambda self: [])
     initial = wait_tools.dispatch_wait("p", timeout_s=0)
-    wait_tools._log("p").write_text('{"kind":"landed","task_id":"p/todo"}\n', encoding="utf-8")
+    wait_tools._log("p").write_bytes(b'{"kind":"landed","task_id":"p/todo"}\n')
     monkeypatch.setattr(
         _dispatch, "_tasks", lambda service, project: (_ for _ in ()).throw(sqlite3.OperationalError("database locked")),
     )
