@@ -8,11 +8,55 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-29
+
+Requires LazyBridge >= 1.11.0.
+
 ### Added
 - Bundled agent skill `orchestrator`: operating manual for an agent that runs a project through the projects board, dispatcher, tickets and landing, with an MCP/CLI equivalence table and the list of operations available on one side only. `install_agent_skill` now copies a skill's whole folder, including `references/`.
+- Added an MCP `dispatch_doctor` tool for running project dispatch checks (#483).
+- Added a `projects_get_task` tool for reading a task's stored fields (#484).
+- Allowed unclaimed todo tasks to be edited with repository and routing fields (#488).
+- Added `dispatch-status` and `dispatch-stop` CLI commands (#491).
+- Added the writing engine to locally and cloud-landed pull request bodies (#492).
+- Added `bridge_cloud_sync` and `bridge_resync` MCP tools for cloud recovery (#497).
+- Added `pr-update` to merge the default branch into a pull request branch (#505).
+- Added a configurable task check timeout and one retry for timed-out checks (#509).
+
+### Changed
+- Verified compatibility with LazyBridge 1.11.1 without raising the minimum dependency (#481).
+- Made dry runs and doctor report incomplete open tasks without blocking ready tasks (#490).
+- Made doctor check release evidence for governed task launches before dispatch (#493).
+- Updated the orchestrator skill with operational lessons from 28 November (#495).
+- Made doctor give contextual task-editing guidance for local paths in cloud briefs (#500).
+- Preferred stable Codex executables unless `CODEX_BIN` overrides discovery, and warned when only a prerelease is available (#502).
+- Made queued local launches visible, recoverable when their waiter dies, and serviced in FIFO order (#507).
+- Made doctor report task-scoped findings for held tasks as warnings (#508).
+- Made operator-cancelled jobs fail without automatic retries and allowed stale or cancelled claims to be marked landed (#513).
+- Restricted `pr-update` in task contexts and configured GitHub CLI credentials for its Git operations (#514).
 
 ### Fixed
 - `doctor` fix hints for a missing coder hand or autonomy preset name the real command, `approver-credential autonomy`.
+- Made MCP `dispatch_start` use the requested working directory and recognize the dispatcher owner on Windows (#475).
+- Stopped documentation builds on different refs from cancelling one another or an active deployment (#478).
+- Recognized Windows shell wrappers whose paths contain doubled separators (#479).
+- Warned about delegated autonomy classes without live cards and stale hands, and reissued hands when cards are missing (#480).
+- Stopped doctor treating values of pytest options as missing test paths (#482).
+- Recovered committed work after an engine crash with an unknown outcome and verified it before publication (#485).
+- Retried transient cloud provider errors during status, diff, and apply calls within the provider timeout (#486).
+- Preserved Windows path backslashes and quoted arguments when splitting acceptance commands (#487).
+- Kept jobs running through repeated cloud polling failures and adopted reusable jobs before resubmitting (#489).
+- Retried failed native sessions with a fresh session while preserving the checkout and failure context (#494).
+- Kept Codex CLI error logs out of repositories by moving changed logs to the bridge directory (#496).
+- Isolated Git test fixtures from global ignore rules that hide `error.log` (#498).
+- Recognized PowerShell's exit-code guard in routine wrapped commands without accepting ambiguous separators (#499).
+- Added linked-worktree Git metadata directories to Codex writable roots (#501).
+- Reopened automatically dependency-blocked tasks when their prerequisite is marked landed (#503).
+- Avoided retrying timed-out cloud apply operations and narrowed transient error matching (#504).
+- Allowed unclaimed cancelled tasks to be marked landed (#506).
+- Hardened dead queued-worker recovery against PID reuse and races with completed jobs (#510).
+- Isolated the test suite's quota cache from the real home directory (#512).
+- Retried cloud landing once when the base moved, reporting conflicts without scheduling repair (#515).
 
 ## [0.16.0] - 2026-11-28
 
