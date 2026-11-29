@@ -402,6 +402,76 @@ def test_windows_shell_wrapper_separators(tmp_path, separator):
             assert all(segment.cwd == str(tmp_path) for segment in segments)
 
 
+@pytest.mark.parametrize(("tail", "kind"), [
+    ('git commit -m "Apply review fixes"', "git_local"),
+    ("git push origin main", "push_default_branch"),
+])
+def test_powershell_exit_check_between_routine_segments(checks_channel, tail, kind):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -- src/mod.py tests/test_mod.py\n"
+        "IF ( $lastexitcode -NE 0 ) { EXIT $LastExitCode }\n"
+        f"{tail}'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    if isinstance(decision, CardApproval):
+        assert decision.action_class == kind
+    else:
+        assert decision[0].request.payload["ticket_class"] == kind
+
+
+@pytest.mark.parametrize("separator", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize("wrapper", ["{}", "powershell.exe -Command '{}'"])
+def test_powershell_vertical_space_does_not_split_routine_commands(checks_channel, separator, wrapper):
+    cwd, _, channel = checks_channel
+    command = wrapper.format(f'git add -- src/mod.py{separator}git commit -m "Apply review fixes"')
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("guards", [0, 1, 2])
+def test_powershell_routine_commands_with_exit_guards(checks_channel, newline, guards):
+    cwd, _, channel = checks_channel
+    lines = ["git add -- src/mod.py", *["if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"] * guards,
+             'git commit -m "Apply review fixes"']
+    command = f"powershell.exe -Command '{newline.join(lines)}'"
+    assert isinstance(channel._submit(request(cwd, command, provider="codex"), command), CardApproval)
+
+
+@pytest.mark.parametrize("guard", [
+    "if ($LASTEXITCODE -ne 0) { Write-Error failed; exit $LASTEXITCODE }",
+    "if ($LASTEXITCODE -ne 0) { exit 1 }",
+])
+def test_powershell_exit_check_rejects_other_if_bodies(checks_channel, guard):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -- src/mod.py\n"
+        f"{guard}\n"
+        "git commit -m \"Apply review fixes\"'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    assert isinstance(decision, tuple)
+    assert decision[0].request.payload["ticket_class"] == "unknown"
+
+
+def test_powershell_exit_check_does_not_make_git_add_all_routine(checks_channel):
+    cwd, _, channel = checks_channel
+    command = (
+        "powershell.exe -Command 'git add -A\n"
+        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+        "git commit -m \"Apply review fixes\"'"
+    )
+
+    decision = channel._submit(request(cwd, command, provider="codex"), command)
+
+    assert isinstance(decision, tuple)
+
+
 def test_doubled_shell_paths_keep_unsafe_payloads_refused(tmp_path):
     ps = r'"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command'
     cmd = r'"C:\\Windows\\System32\\cmd.exe" /c'
@@ -857,3 +927,13 @@ def test_relaunch_ignores_old_or_different_jobs(tmp_path):
     _store.write_meta(store, "old", {"job_id": "old", "cwd": "/repo", "completed_at": now - 86401})
     assert _store.record_relaunch(store, "new", "same brief", "/repo", now=now) is None
     assert not _store.read_meta(store, "old").get("manual_interventions")
+
+
+@pytest.mark.parametrize("guard", [
+    "if ($LA\u017fTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "if ($LASTEXITCODE -ne 0) { ex\u0131t $LASTEXITCODE }",
+])
+def test_powershell_exit_check_rejects_unicode_case_folding_lookalikes(tmp_path, guard):
+    # PowerShell reads these as different tokens, so the line is not the guard and must not be dropped.
+    command = f"powershell.exe -Command 'git add -- src/a.py\n{guard}\ngit commit -m \"m\"'"
+    assert _coder_actions.compound_requests(request(tmp_path, command, provider="codex"), tmp_path) is None
