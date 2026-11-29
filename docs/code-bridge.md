@@ -2176,3 +2176,20 @@ same path as `run --where cloud`; the dispatcher adds no cloud logic of its own.
   did not land: ...`, or the failing check and its output. A restarted dispatcher
   settles running cloud jobs on its next pass. Cloud tasks are not retried.
 - Review and contract tasks are still not dispatched, locally or in the cloud.
+
+# Speed path
+
+Use `lazytools-code-bridge quick` for a **single-repository, small, low-risk**
+change. It records one board task, works in a fresh full clone, runs every
+required check (with one repair opportunity), and requires a read-only review
+by the opposite engine before it pushes and opens a pull request. It never
+merges; the summary prints the exact repository merge-gate command for the lead.
+
+```bash
+lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \
+  --check "pytest -q" --tier basic --where local
+```
+
+Do **not** use the speed path for production operations, releases,
+multi-repository work, or multi-task projects. Use the full board, dispatcher,
+independent-review, and merge-gate procedure for those cases.
