@@ -278,6 +278,30 @@ def test_error_only_legacy_poll_failure_is_resynchronized(
     assert job is not None and job["job_id"] == "existing" and job["status"] == "running"
 
 
+
+@pytest.mark.parametrize("status", ["failed", "interrupted"])
+def test_resync_checks_older_handles_after_terminal_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str,
+) -> None:
+    db = tmp_path / "jobs.sqlite"
+    with _store.build_store(db) as store:
+        registry = _store.build_job_registry(store)
+        _cloud._write(store, registry, "older", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "older-task", "created_at": 1,
+        }, status="running")
+        _cloud._write(store, registry, "newer", {
+            "engine": "codex", "task_id": f"{PROJECT}/A", "cloud_handle": "newer-task", "created_at": 2,
+            "last_poll_error": "HTTP 503 Service Unavailable",
+        }, status="failed")
+    monkeypatch.setattr(_cloud.CodexCloud, "status",
+                        lambda _self, _handle: _cloud.CloudStatus(status, status, "", ""))
+
+    launcher = BridgeLauncher(str(db), PRINCIPAL, PROJECT)
+    job = launcher.latest_cloud_job(f"{PROJECT}/A")
+    assert launcher.job("newer")["status"] == status
+    assert job is not None and job["job_id"] == "older"
+
+
 def test_restart_between_submit_and_its_acknowledgement_adopts_the_job(
     service: ProjectTaskService, landed: tuple[Path, str],
 ) -> None:

@@ -466,12 +466,12 @@ class BridgeLauncher:
                 and (job.get("status") != "failed" or job.get("last_poll_error")
                      or _cloud._is_transient_transport_error(str(job.get("error") or "")))
             ]
-            latest = max(jobs, key=lambda job: float(job.get("created_at") or 0), default=None)
-            if latest is not None and latest.get("status") == "failed":
-                latest = _cloud.resync(store, registry, latest)
-                if latest.get("status") in ("failed", "interrupted"):
-                    return None
-            return latest
+            for job in sorted(jobs, key=lambda job: float(job.get("created_at") or 0), reverse=True):
+                if job.get("status") == "failed":
+                    job = _cloud.resync(store, registry, job)
+                if job.get("status") not in ("failed", "interrupted"):
+                    return job
+            return None
 
     def reconcile_cloud_submission(self, job: dict[str, Any], task_id: str, attempt: int) -> dict[str, Any]:
         with _store.build_store(Path(self.db) if self.db else None) as store:
