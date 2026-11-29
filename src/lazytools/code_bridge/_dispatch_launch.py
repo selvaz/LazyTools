@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-from lazytools.code_bridge import _cloud, _cloud_land, _jobs, _registry, _store, _task
+from lazytools.code_bridge import _cloud, _cloud_land, _dispatch_workspace, _jobs, _registry, _store, _task
 from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
@@ -106,6 +106,7 @@ class BridgeLauncher:
         self.launch_mode = launch_mode
         self.conflicts: dict[str, str] = {}
         self.base_commits: dict[str, str] = {}  # task -> commit its checkout started from
+        self.replaced_checkouts: dict[str, str] = {}
         self.stale_bases: dict[str, str] = {}  # task -> why its source could not be brought up to date
         self._stale_sources: dict[Path, str] = {}  # reported once until the reason changes
         self.principal = principal
@@ -177,6 +178,10 @@ class BridgeLauncher:
         ):
             raise RuntimeError("The checkout prepared for cloud check repair is unavailable")
         preserved = task.get("preserved_commit") or task.get("preserved_branch")
+        if checkout.exists() and not (preserved or repair_checkout) and (reason := self._checkout_reuse_error(checkout)):
+            evidence = checkout.with_name(f".{checkout.name}~rejected-{time.time_ns()}")
+            checkout.rename(evidence)
+            self.replaced_checkouts[str(task["task_id"])] = f"moved {checkout} to {evidence}: {reason}"
         if not checkout.exists():
             if not preserved:
                 # Only a fresh clone starts from the source base; preserved work keeps its own.
@@ -190,13 +195,26 @@ class BridgeLauncher:
             self._restore_preserved(task, checkout, self._git(checkout, "config", "--get", "dispatch.branch"))
         elif not repair_checkout:
             # A new attempt in an existing checkout must add its own commits.
-            subprocess.run(["git", "-C", str(checkout), "tag", "-f", "dispatch-base", "HEAD"],
-                           text=True, capture_output=True, check=False)
+            self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
         base_tag = subprocess.run(["git", "-C", str(checkout), "rev-parse", "-q", "--verify",
                                    "dispatch-base^{commit}"], text=True, capture_output=True, check=False)
         if base_tag.returncode == 0:
             self.base_commits[str(task["task_id"])] = base_tag.stdout.strip()
         return checkout
+
+    def _checkout_reuse_error(self, checkout: Path) -> str | None:
+        if not (checkout / ".git").is_dir():
+            return "missing checkout Git directory"
+        try:
+            branch = self._git(checkout, "config", "--local", "--get", "dispatch.branch")
+            if not branch or self._git(checkout, "branch", "--show-current") != branch:
+                return "HEAD is not on the configured dispatch branch"
+            self._git(checkout, "rev-parse", "--verify", "HEAD^{commit}")
+        except RuntimeError:
+            return "missing dispatch branch configuration or unreadable HEAD"
+        if not _dispatch_workspace._checkout_is_clean(checkout):
+            return "checkout is dirty or its status could not be read"
+        return None
 
     def _restore_preserved(self, task: dict[str, Any], checkout: Path, branch: str) -> None:
         """Put the interrupted attempt's commit on the task branch with its original dispatch-base.
@@ -218,6 +236,25 @@ class BridgeLauncher:
     def _create_checkout(self, task: dict[str, Any], repo: Path, checkout: Path,
                          safe_project: str, safe_task: str) -> Path:
         checkout.parent.mkdir(parents=True, exist_ok=True)
+        # Only this task can claim this checkout. Never reuse the path of an interrupted clone.
+        prefix = f".{checkout.name}~tmp-"
+        for stale in checkout.parent.glob(f"{prefix}*"):
+            if os.name == "nt":  # Git objects are read-only on Windows.
+                for directory, _, files in os.walk(stale):
+                    for name in files:
+                        path = Path(directory) / name
+                        if not path.is_symlink():
+                            path.chmod(stat.S_IREAD | stat.S_IWRITE)
+            shutil.rmtree(stale)
+        staging = Path(tempfile.mkdtemp(prefix=prefix, dir=checkout.parent))
+        conflict = self._populate_checkout(task, repo, staging, safe_project, safe_task)
+        staging.rename(checkout)
+        if conflict:
+            self.conflicts[str(task["task_id"])] = conflict
+        return checkout
+
+    def _populate_checkout(self, task: dict[str, Any], repo: Path, checkout: Path,
+                           safe_project: str, safe_task: str) -> str | None:
         dependencies = task.get("dependencies", [])
         commits = [str(item["artifact_ref"]) for item in dependencies if item.get("artifact_ref")]
         assigned = task.get("assigned_branch")
@@ -235,7 +272,9 @@ class BridgeLauncher:
         # A local clone, not a linked worktree: its .git lives inside the checkout, so a
         # sandboxed agent can commit there (a linked worktree keeps its index and merge
         # state under the main repository, outside the sandbox).
-        self._git(repo, "clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+        # Clearing read-only attributes during Windows cleanup must affect only this clone.
+        copy_objects = ("--no-hardlinks",) if os.name == "nt" else ()
+        self._git(repo, "clone", "--quiet", "--local", "--no-checkout", *copy_objects, str(repo), str(checkout))
         origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"],
                                 text=True, capture_output=True, check=False).stdout.strip()
         if origin:
@@ -249,14 +288,15 @@ class BridgeLauncher:
             if value or not subprocess.run(["git", "-C", str(checkout), "config", "--get", key],
                                            text=True, capture_output=True, check=False).stdout.strip():
                 self._git(checkout, "config", key, value or fallback)
-        for sibling in sorted(path for path in checkout.parent.iterdir() if path != checkout and (path / ".git").is_dir()):
+        for sibling in sorted(path for path in checkout.parent.iterdir()
+                              if "~" not in path.name and (path / ".git").is_dir()):
             subprocess.run(["git", "-C", str(checkout), "fetch", "--quiet", str(sibling), "+HEAD:refs/dispatch/" + sibling.name],
                            text=True, capture_output=True, check=False)
         self._git(checkout, "config", "dispatch.branch", str(branch))  # publication checks it
         if task.get("preserved_commit") or task.get("preserved_branch"):
             # Never replay dependency merges or recompute the base for preserved work.
             self._restore_preserved(task, checkout, str(branch))
-            return checkout
+            return None
         self._git(checkout, "checkout", "--quiet", "-B", str(branch), str(base))
         for index, commit in enumerate(commits[1:], start=1):
             result = subprocess.run(
@@ -270,28 +310,33 @@ class BridgeLauncher:
                     # resolve and conclude with an ordinary commit (that resolution is the
                     # task's first piece of work, so the base is set before the merge).
                     self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
-                    self.conflicts[str(task["task_id"])] = commit
-                    return checkout
+                    return commit
                 subprocess.run(
                     ["git", "-C", str(checkout), "merge", "--abort"],
                     text=True, capture_output=True, check=False,
                 )
-                shutil.rmtree(checkout, ignore_errors=True)
                 detail = (result.stderr or result.stdout).strip().splitlines()
                 raise RuntimeError("dependency merge conflict" if unmerged else
                                    f"dependency merge failed: {detail[-1] if detail else 'git merge error'}")
         # Set after dependency merges: the task must add its own commits on top.
         self._git(checkout, "tag", "-f", "dispatch-base", "HEAD")
-        return checkout
+        return None
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         cwd = self._checkout({**task, "task_id": claim["task_id"]})
         text = str(task["text"])
+        launch_state = "clean" if _dispatch_workspace._checkout_is_clean(cwd) else "dirty"
         if conflict := self.conflicts.pop(str(claim["task_id"]), None):
+            # A fresh checkout was clean before applying this dependency. Its staged
+            # changes are safe to include while concluding this exact merge.
+            launch_state = "merge " + self._git(cwd, "rev-parse", "--verify", "MERGE_HEAD")
             text = (f"This checkout is in the middle of merging dependency commit {conflict} and has "
                     "conflicts (see `git status`). First resolve every conflict so the changes of both "
                     "sides are kept, run the tests, then `git add` the files and `git commit` to "
                     "conclude the merge. Then do the task below.\n\n" + text)
+        # Bind the durable record to this job so a restart can verify it at settlement.
+        self._git(cwd, "config", "--local", "dispatch.launch-state",
+                  f"{local_job_id(claim['claim_token'])} {launch_state}")
         command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
                    "--root", str(cwd),
                    "--task", text, "--tier", task.get("tier") or "thinking",
