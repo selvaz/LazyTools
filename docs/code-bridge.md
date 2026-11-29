@@ -1118,7 +1118,8 @@ lazytools-code-bridge approver-credential autonomy --show --registry-db REGISTRY
 ```
 
 `supervised` is the default mode. Both presets delegate `git_local`,
-`git_push_job_branch`, `gh_pr_create`, and `checks_in_checkout` once the owner
+`git_push_job_branch`, `gh_pr_create`, `checks_in_checkout`, and
+`checkout_local` once the owner
 has provisioned the cards. `solo-dev` also delegates `edit_in_checkout` in
 supervised mode. In `total` mode the CEO can use cards for classes outside
 the preset's owner-only floor, including `edit_in_checkout` in both presets.
@@ -1155,6 +1156,11 @@ commands may end with `2>&1`, `> /dev/null` (Bash), or a `>`/`>>` redirection
 into the job directory they run in. The class also covers `rm` and
 `Remove-Item` when every target is inside the job temp directory. Any other
 redirection, removal, network command, or unrecognized command stays pending.
+The `checkout_local` class covers untracked-path deletion confined to the job
+checkout, `git rm --cached`, and explicit-path `git restore` or
+`git checkout --`. Resolved paths must remain outside `.git` and cannot cross
+symlinks or reparse points; deleting tracked worktree files remains
+`delete_files`.
 `python -c` programs stay pending because a card's command cannot contain
 parentheses or quotes. The `git_local` class covers explicit-path `git add`,
 `git commit`, and `git merge origin/BRANCH` into the job branch when the

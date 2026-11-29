@@ -72,7 +72,7 @@ class _Word:
     quoted: bool
 
 
-def _tokenize(command: str) -> list[_Word] | None:
+def _tokenize(command: str, *, allow_percent: bool = False) -> list[_Word] | None:
     """Split a single simple command into words, or ``None`` if it is not one.
 
     Quote-aware for ``'...'`` and ``"..."`` (both literal here, because
@@ -106,7 +106,7 @@ def _tokenize(command: str) -> list[_Word] | None:
             quoted = in_word = True
             i = end + 1
             continue
-        if not _UNQUOTED.fullmatch(ch):
+        if not (_UNQUOTED.fullmatch(ch) or (allow_percent and ch == "%")):
             return None
         buf.append(ch)
         in_word = True

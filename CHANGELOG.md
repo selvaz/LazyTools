@@ -12,6 +12,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added `lazytools-code-bridge quick` and the `bridge_quick` MCP tool for a checked, opposite-engine-reviewed speed path for small low-risk changes.
 - Updated the verified LazyTools ecosystem ref to `v0.17.1`.
 
+### Changed
+- Classified checkout-confined cleanup and Git index/worktree restoration as delegated `checkout_local` actions, including read-only compound commands.
+- Fixed Windows approval test fixtures by using LF line endings and a directory junction.
+
 ### Fixed
 - Made expired Claude CLI authentication explicit in quota telemetry, routing, dispatch events, and doctor findings.
 
