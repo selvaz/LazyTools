@@ -2339,6 +2339,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_navigate_parser(sub)
 
+    from lazytools.code_bridge import _quick
+
+    quick_p = sub.add_parser("quick", help="Safely deliver one small, low-risk change through independent review.")
+    quick_p.add_argument("--repo-root", required=True, metavar="SLUG=PATH")
+    quick_p.add_argument("--task", required=True, help="Brief text or @brief.md.")
+    quick_p.add_argument("--check", action="append", required=True, metavar="CMD")
+    quick_p.add_argument("--tier", choices=("basic", "writing"), default="basic")
+    quick_p.add_argument("--where", choices=("local",), default="local")
+    quick_p.add_argument("--project")
+    quick_p.add_argument("--json", action="store_true")
+    quick_p.set_defaults(func=_quick.command)
+
     doctor_p = sub.add_parser("doctor", help="Check everything a project's tasks need before dispatching.")
     doctor_p.add_argument("--project", required=True, help="Projects board identifier.")
     doctor_p.add_argument("--repo-root", action="append", default=[], metavar="SLUG=PATH")

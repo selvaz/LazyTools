@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -36,6 +37,8 @@ from lazytools.code_bridge._dispatch import (
 )
 from lazytools.connectors.code_support._codex import codex_cli_prerelease, codex_cli_version, resolve_codex_bin
 from lazytools.connectors.projects.tools import _resolve_store_db
+from lazytools.projects.admission import Engine, TelemetryReading
+from lazytools.projects.quota_telemetry import CLAUDE_LOGIN_FIX
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
 
@@ -64,6 +67,18 @@ def _held_task_warnings(findings: list[Finding], held_task_ids: set[str]) -> lis
         if finding.subject in held_task_ids else finding
         for finding in findings
     ]
+
+
+def _claude_auth_finding(active: list[Any], readings: Mapping[Engine, TelemetryReading]) -> Finding | None:
+    reading = readings.get("claude_code")
+    if reading is None or not str(reading.error or "").startswith("claude_auth_expired:"):
+        return None
+    # Preferences rank engines; they do not restrict routing or independent reviews.
+    claude_needed = bool(active)
+    return _finding(
+        "error" if claude_needed else "warning", "claude-auth-expired", "claude",
+        str(reading.error), CLAUDE_LOGIN_FIX,
+    )
 
 
 def _engine_name(engine: str) -> str:
@@ -384,6 +399,9 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
             findings.append(_finding("error", "autonomy-unreadable", "autonomy", str(exc), "Repair the approval registry."))
     # This is the same bounded/cache-backed reader used by route and dispatch.
     readings = read_readings(timeout=5.0)
+    auth_finding = _claude_auth_finding(active, readings)
+    if auth_finding is not None:
+        findings.append(auth_finding)
     if not any(reading.error is None and reading.windows for reading in readings.values()):
         detail = "; ".join(f"{engine}: {reading.error or 'no quota windows'}"
                            for engine, reading in readings.items()) or "no telemetry returned"

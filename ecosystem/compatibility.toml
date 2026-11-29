@@ -28,7 +28,7 @@ lazybridge = "1.11.1"
 # ``extras`` are the extras exercised by the released-artifact CI.
 [verified.github.lazytoolkit]
 repo = "https://github.com/selvaz/LazyTools"
-ref = "v0.15.0"
+ref = "v0.17.1"
 
 [verified.github.lazyceo]
 repo = "https://github.com/selvaz/LazyCEO"

@@ -87,6 +87,21 @@ def test_route_json_is_one_complete_decision(bridge, capsys):
     assert set(payload["readings"]) == {"codex", "claude_code"}
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_route_reports_claude_auth_expiry(bridge, capsys, json_output):
+    reading = bridge[1]["claude_code"]
+    bridge[1]["claude_code"] = replace(
+        reading, windows=(), error="claude_auth_expired: run claude then /login in a terminal",
+    )
+    assert cli.main(args(bridge, "route", *(["--json"] if json_output else []))) == 0
+    output = capsys.readouterr().out
+    if json_output:
+        payload = json.loads(output)
+        assert payload["ineligible"]["claude_code"].startswith("claude_auth_expired:")
+    else:
+        assert "claude excluded: claude_auth_expired:" in output
+
+
 def test_run_launches_selected_model_and_records_decision(bridge, capsys):
     script, _, _, db = bridge
     assert cli.main(args(bridge, "run")) == 0

@@ -54,6 +54,7 @@ CODE_ACCESS = {
     "code_sessions_bind": "edit",
     "code_sessions_rename": "edit",
     "code_sessions_forget": "edit",
+    "bridge_quick": "edit",
     "code_bridge_submit": "read",  # The requested job profile is checked at submission.
     "code_bridge_status": "read",
     "code_bridge_result": "read",
