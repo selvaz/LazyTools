@@ -109,6 +109,7 @@ _STUDIO_READ_TOOLS = frozenset({"studio_run_status", "studio_status"})
 # guard. RegimeTools is the authoritative gate and only emits these in its
 # allow_write shape (the server module documents this limitation explicitly).
 _GATED_WRITE_TOOLS = {
+    "code_bridge": frozenset({"pr_update"}),
     "projects": frozenset(
         {
             "projects_add_note",

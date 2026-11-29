@@ -17,6 +17,7 @@ Quick map of "things we keep rebuilding" to what already exists:
 | You want | Use |
 | --- | --- |
 | PR watcher | `lazytools-code-bridge watch owner/repo#N` |
+| Update an open PR branch | `lazytools-code-bridge pr-update PR` | Merge the base branch into the open PR branch and push the update; never rebases | tests-only | code-bridge.md#pr-update |
 | PR navigator (review/fix until merge-ready) | `lazytools-code-bridge navigate` |
 | Trace viewer (live + replay) | `lazybridge.ext.viz.Visualizer` |
 | Task-graph service (deps, claims, fencing, leases) | `lazytools.projects.task_service.ProjectTaskService`, `lazytools-code-bridge dispatch`; LazyBridge `control_plane.ControlStore` |
