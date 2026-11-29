@@ -196,6 +196,32 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def check_codex_worktree(engine: str, cwd: Path, launch: _launch.Launch) -> None:
+    """Refuse external Git metadata for Codex jobs that need write access."""
+    if engine != "codex" or "edit" not in launch.policy.tool_classes:
+        return
+    has_git_pointer = (_git_repo_root(cwd) / ".git").is_file()
+    try:
+        result = _git(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+        result.check_returncode()
+        git_dir, common_dir = (Path(line).resolve(strict=True) for line in result.stdout.splitlines())
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if has_git_pointer:
+            raise ValueError("Cannot resolve the Git metadata pointer for --cwd. Use a full clone.") from exc
+        return
+
+    if git_dir == common_dir and not has_git_pointer:
+        return
+    if git_dir.parent != common_dir / "worktrees":
+        raise ValueError("The Git metadata for --cwd is outside <common>/worktrees/. Use a full clone.")
+
+    # Git needs the worktree's Git dir, <common>/objects, the job branch
+    # under <common>/refs/heads and its reflog under <common>/logs/refs/heads.
+    # Git creates a .lock file next to the branch ref, so granting the ref
+    # directory as a writable root would expose sibling refs.
+    raise ValueError("Codex write jobs cannot use --cwd in a linked Git worktree. Use a full clone.")
+
+
 def _git_head(path: Path) -> str | None:
     result = _git(path, "rev-parse", "--verify", "--quiet", "HEAD")
     if result.returncode == 1:  # unborn branch
@@ -442,7 +468,7 @@ def run_job(
     claim = _task.load(task_id, claim_token, state="intent")
     resolver = claim.launch if claim else _launch.resolve_launch
     launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode, review=intentional_review)
-    _engines.check_codex_worktree(engine_name, resolved_cwd, launch)
+    check_codex_worktree(engine_name, resolved_cwd, launch)
     legacy = launch.mode == "ungoverned-legacy"
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
     writer = legacy and can_write

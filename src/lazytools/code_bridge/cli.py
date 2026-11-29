@@ -346,6 +346,21 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             limit = slot_config.limits.get(args.engine) or len(holders)
             print(str(EngineBusy(args.engine, limit, holders)), file=sys.stderr)
             return 2
+    try:
+        claim = _task.load(args.task_id, args.claim_token, state="intent")
+        resolver = claim.launch if claim else _launch.resolve_launch
+        launch = resolver(
+            args.engine,
+            resolved_cwd,
+            args.profile,
+            args.network,
+            args.launch_mode,
+            review=bool(args.review_of or args.intentional_review),
+        )
+        _jobs.check_codex_worktree(args.engine, resolved_cwd, launch)
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     # Hand the child absolute paths, so nothing depends on its working directory.
     args.root = str(root)
     args.cwd = str(resolved_cwd)
@@ -363,21 +378,6 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             return 2
         args.task = "@" + str(snapshot.resolve())  # absolute: nothing depends on the child's cwd
     log_path = out_dir / f"{job_id}.log"
-    try:
-        claim = _task.load(args.task_id, args.claim_token, state="intent")
-        resolver = claim.launch if claim else _launch.resolve_launch
-        launch = resolver(
-            args.engine,
-            resolved_cwd,
-            args.profile,
-            args.network,
-            args.launch_mode,
-            review=bool(args.review_of or args.intentional_review),
-        )
-        _engines.check_codex_worktree(args.engine, resolved_cwd, launch)
-    except (OSError, ValueError, ImportError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
     store = _store.build_store(_db_path(args))
     args.registry_db = registry_db
     if args.db:

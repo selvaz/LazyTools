@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -45,25 +44,6 @@ CLAUDE_NO_ATTRIBUTION_SETTINGS: dict[str, Any] = {
     "includeCoAuthoredBy": False,
     "attribution": {"commit": "", "pr": ""},
 }
-
-
-def check_codex_worktree(engine: str, cwd: Path, launch: Launch) -> None:
-    """Refuse linked worktrees for Codex jobs that need write access."""
-    if engine != "codex" or "edit" not in launch.policy.tool_classes:
-        return
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-            check=True, capture_output=True, text=True, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return
-    paths = [Path(line).resolve() for line in result.stdout.splitlines() if line]
-    if len(paths) == 2 and paths[0] != paths[1]:
-        # A commit needs the worktree's Git dir, common objects, the branch
-        # ref and reflog, and a new .lock file next to the ref. Granting the
-        # ref directory as a writable root would expose sibling refs.
-        raise ValueError("Codex write jobs cannot use --cwd in a linked Git worktree. Use a full clone.")
 
 
 def _report_claude_activity(on_activity: Callable[..., None], message: Any) -> None:
@@ -340,7 +320,6 @@ __all__ = [
     "CLAUDE_NO_ATTRIBUTION_SETTINGS",
     "build_claude_engine",
     "build_codex_engine",
-    "check_codex_worktree",
     "claude_writer_instructions",
     "resolve_cwd",
 ]
