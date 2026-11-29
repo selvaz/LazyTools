@@ -160,18 +160,20 @@ def _codex_status(payload: Any) -> str | None:
 
 def codex_tasks(*, env_id: str | None = None, require_complete: bool = False) -> Iterator[dict[str, Any]]:
     """Read Codex task pages, including tasks that have already ended."""
+    provider = _cloud.CodexCloud()
     cursor: str | None = None
     for _page in range(_CODEX_LIST_PAGE_CAP):
-        argv = [*_cloud._codex_argv(), "cloud", "list", "--json"]
+        args = ["list", "--json"]
         if env_id:
-            argv.extend(("--env", env_id))
+            args.extend(("--env", env_id))
         if cursor:
-            argv.extend(("--cursor", cursor))
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-        if proc.returncode:
-            raise StopError(proc.stderr or "codex cloud list failed")
+            args.extend(("--cursor", cursor))
         try:
-            payload = json.loads(proc.stdout)
+            _, stdout, _ = provider._run(*args, timeout=30)
+        except _cloud.CloudError as exc:
+            raise StopError(str(exc)) from None
+        try:
+            payload = json.loads(stdout)
         except ValueError as exc:
             raise StopError(f"codex cloud list returned invalid JSON: {exc}") from None
         if isinstance(payload, list):
