@@ -97,7 +97,7 @@ def read_meta(store: Any, job_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int | None) -> None:
+def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int) -> None:
     """Hand off the queued launch unless the worker already updated it."""
     key = f"{META_PREFIX}{job_id}"
     for _ in range(20):

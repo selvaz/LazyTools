@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -124,31 +124,38 @@ def record_detached_refusal(db_path: Path | None, job_id: str | None, task: str,
         return
     store = _store.build_store(db_path)
     binding = store.read(_launch.DETACH_PREFIX + job_id)
+    if not isinstance(binding, dict):
+        return
     registry = _store.build_job_registry(store)
-    if not isinstance(binding, dict) or _store.read_meta(store, job_id) or registry.find(job_id):
+    job = registry.find(job_id)
+    meta = _store.read_meta(store, job_id) or {}
+    if (job is None and meta) or (job is not None and job.get("status") != "queued"):
         return
     now = time.time()
     _store.write_meta(store, job_id, {
-        **binding, "job_id": job_id, "created_at": now, "updated_at": now, "completed_at": now,
+        **binding, **meta, "job_id": job_id, "created_at": meta.get("created_at", now),
+        "updated_at": now, "completed_at": now,
     })
-    _write_result(db_path, job_id, f"[failed] {reason}")
-    registry.write(job_id, task, tool_name=binding["engine"], status="failed", error=reason)
+    with suppress(OSError):  # A log directory failure can also prevent writing the result file.
+        _write_result(db_path, job_id, f"[failed] {reason}")
+    registry.write(job_id, job["objective"] if job is not None else task,
+                   tool_name=binding["engine"], status="failed", error=reason)
 
 
 def record_queued(
-    db_path: Path | None, job_id: str, task: str, engine: str, cwd: Path, *, pid: int | None = None
+    db_path: Path | None, job_id: str, task: str, engine: str, cwd: Path, *, pid: int
 ) -> None:
     """Persist a launch before its process starts waiting for an engine slot."""
     store = _store.build_store(db_path)
     registry = _store.build_job_registry(store)
     now = time.time()
     existing = _store.read_meta(store, job_id) or {}
-    registry.write(job_id, task, tool_name=engine, status="queued")
     _store.write_meta(store, job_id, {
         **existing, "job_id": job_id, "engine": engine, "cwd": str(cwd),
-        "pid": pid if pid is not None else existing.get("pid"),
+        "pid": pid,
         "created_at": existing.get("created_at", now), "updated_at": now,
     })
+    registry.write(job_id, task, tool_name=engine, status="queued")
 
 
 @dataclass
