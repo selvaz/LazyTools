@@ -276,9 +276,10 @@ def test_split_command_strips_windows_quotes(monkeypatch):
     assert _navigator._split_command(command) == [r"C:\Program Files\py.exe", r"C:\x y\r.py", "--flag"]
 
 
-def test_split_command_keeps_windows_path_backslashes():
+def test_split_command_keeps_windows_path_backslashes(monkeypatch):
     from lazytools.code_bridge import _navigator
 
+    monkeypatch.setattr(_navigator.os, "name", "nt")
     command = (
         r'"C:\Program Files\nodejs\npm.cmd" '
         r'C:\new\npm.cmd C:\tools\tab.cmd C:\bin\build.cmd "argument with spaces"'
