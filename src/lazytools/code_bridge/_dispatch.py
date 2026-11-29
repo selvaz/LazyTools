@@ -365,7 +365,9 @@ class Dispatcher:
         return True
 
     def _record_base(self, task_id: str, claim: dict[str, Any]) -> None:
-        """Report a source that stayed stale and keep the checkout's base commit in the receipt."""
+        """Report checkout preparation and keep the base commit in the receipt."""
+        if replaced := getattr(self.launcher, "replaced_checkouts", {}).pop(task_id, None):
+            self._event("checkout-replaced", task_id, replaced)
         why = getattr(self.launcher, "stale_bases", {}).pop(task_id, None)
         if why:
             self._event("waiting", task_id, f"source base is stale: {why}")
@@ -1187,7 +1189,8 @@ class Dispatcher:
         )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
-            workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(cwd, task.task_id)
+            workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(
+                cwd, task.task_id, job_id=str(job_ref))
             if workspace_error:
                 accepted = False
                 job = {**job, "error": workspace_error}
@@ -1297,7 +1300,8 @@ class Dispatcher:
         if followup and cwd is not None and not resume_failed:
             # Keep the engine's work, without committing files the failed checks may have edited.
             preserved, preserve_error = _dispatch_workspace._preserve_attempt(
-                cwd, task.task_id, int(receipt["attempt"]), commit_uncommitted=not bool(check_failure))
+                cwd, task.task_id, int(receipt["attempt"]), commit_uncommitted=not bool(check_failure),
+                job_id=str(job_ref))
             if preserve_error:
                 self._event("preserve-failed", task.task_id, preserve_error, job_id=str(job_ref))
             elif preserved:
