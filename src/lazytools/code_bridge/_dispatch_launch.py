@@ -480,12 +480,16 @@ class BridgeLauncher:
             raise _cloud.CloudError(f"cloud job {job_ref} disappeared before its landing retry")
         if job.get("dispatcher_rebase_attempted"):
             return job
+        # Providers with apply_job land an already-pushed branch, not a diff
+        # applied to the current base (see land_job's provider selection).
+        if hasattr(_cloud.provider(str(job["engine"])), "apply_job"):
+            return {**job, "land_failure": job.get("land_error")}
         _cloud_land._update_meta(store, job_ref, {"dispatcher_rebase_attempted": True})
         try:
             _cloud_land.land_job(store, registry, job, db_path=db_path, rebase_ok=True)
         except _cloud.CloudError as exc:
             detail = _cloud.redact(str(exc))
-            if any(marker in detail.casefold() for marker in ("does not apply", "patch failed", "conflict")):
+            if any(marker in detail.casefold() for marker in ("does not apply", "patch failed")):
                 detail = "base moved: diff does not apply"
                 _cloud_land._update_meta(store, job_ref, {"land_error": detail})
             return {**(_jobs.find_job(store, registry, job_ref) or job), "land_failure": detail}
