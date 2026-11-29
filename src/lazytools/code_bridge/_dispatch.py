@@ -77,6 +77,7 @@ BUDGET_ERRORS = (
 )
 ORPHAN_EVIDENCE = ("dispatcher:cloud-submission-absent", "dispatcher:no-job-after-grace",
                    "dispatcher:abandoned-claim")
+OPERATOR_CANCELLED = "cancelled by operator:"
 
 
 def _error_class(reason: str, default: FailureClass = "infra") -> FailureClass:
@@ -97,6 +98,12 @@ def _check_class(reason: str) -> FailureClass:
     if re.search(r"(?m)^(?:FAILED .* - |\s*E\s+|\s*)(?:AssertionError\b|assert\s)", output):
         return "check"
     return _error_class(output, "check")
+
+
+def _operator_cancel_reason(job: dict[str, Any]) -> str | None:
+    """Return the explicit operator cancellation, excluding workspace diagnostics."""
+    first_line = str(job.get("error") or "").partition("\n")[0].strip()
+    return first_line if first_line.casefold().startswith(OPERATOR_CANCELLED) else None
 
 
 def _budget_ready_at(job: dict[str, Any], reason: str, now: float) -> float:
@@ -1175,7 +1182,8 @@ class Dispatcher:
             or (task.data.get("contract_id") and not verification_id)
         )
         expired = self._expired(receipt)
-        job_error = str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
+        operator_cancel = _operator_cancel_reason(job) if str(job_ref) not in self.cancelled else None
+        job_error = operator_cancel or str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
         check_failure: str | None = None
         cls: FailureClass | None = None
         flaky: tuple[str, ...] = ()
@@ -1234,7 +1242,7 @@ class Dispatcher:
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
             retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
-                                                     or expired or workspace_error)
+                                                     or expired or workspace_error or operator_cancel)
             unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
             resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
