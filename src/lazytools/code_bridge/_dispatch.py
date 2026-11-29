@@ -1844,9 +1844,6 @@ def _cloud_environments(slug: str, config: _cloud.CloudConfig) -> tuple[dict[Eng
     for family in ENGINES:
         engine = _routing.bridge_engine(family)
         routine = config.default_routine if engine == "claude" else None
-        if engine == "claude" and routine is None:
-            errors.append("Claude cloud has no default routine")
-            continue
         try:
             environments[family] = _cloud.provider(engine).env_for(slug, config, routine)
         except CloudError as exc:

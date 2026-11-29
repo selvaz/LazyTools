@@ -664,6 +664,41 @@ def test_cloud_task_is_routed_while_local_slots_are_full(
     assert board_task(service)["placement_evidence"]["cloud"]["evidence"]["environment_id"] == "env-123"
 
 
+@pytest.mark.parametrize(("routine", "expected_env"), [(None, "claude.ai-default"), ("work", "routine:work")])
+def test_claude_cloud_placement_uses_default_environment_or_configured_routine(
+    service: ProjectTaskService, landed: tuple[Path, str], monkeypatch: pytest.MonkeyPatch,
+    routine: str | None, expected_env: str,
+) -> None:
+    calls: list[str | None] = []
+
+    def env_for(_slug: str, _config: _cloud.CloudConfig, selected: str | None = None) -> str:
+        calls.append(selected)
+        return "claude.ai-default" if selected is None else f"routine:{selected}"
+
+    monkeypatch.setattr(_dispatch._routing, "choose", lambda *_args, **_kwargs: SimpleNamespace(
+        decision=RoutingDecision("basic", "claude_code", None, None, "only_eligible_provider", True), readings={}))
+    monkeypatch.setattr(_dispatch._cloud, "load_config", lambda: _cloud.CloudConfig(default_routine=routine))
+    monkeypatch.setattr(_dispatch._cloud, "repo_root", lambda repo: repo)
+    monkeypatch.setattr(_dispatch._cloud, "repo_slug", lambda _root: "org/repo")
+    def provider(engine: str) -> SimpleNamespace:
+        if engine == "claude":
+            return SimpleNamespace(env_for=env_for)
+        return SimpleNamespace(env_for=lambda *_args: "codex-env")
+
+    monkeypatch.setattr(_dispatch._cloud, "provider", provider)
+    _router, cloud_placer = _dispatch._routers(None, {"org/repo": landed[0]})
+    admit(service, None)
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    Dispatcher(service, PRINCIPAL, launcher, PROJECT, emit=events.append,  # type: ignore[arg-type]
+               cloud_placer=cloud_placer).pass_once()
+    assert calls == [routine]
+    assert [(task_id, engine) for task_id, engine, _job in launcher.launches] == [
+        (f"{PROJECT}/A", "claude_code")
+    ], events
+    evidence = board_task(service)["placement_evidence"]["cloud"]["evidence"]
+    assert evidence["environment_id"] == expected_env
+
+
 def test_full_cloud_slots_leave_the_task_unclaimed(service: ProjectTaskService, landed: tuple[Path, str]) -> None:
     admit(service, None)
     launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]

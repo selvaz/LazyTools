@@ -75,11 +75,11 @@ def _fake_project(monkeypatch: object, tmp_path: Path, task: Task) -> None:
     monkeypatch.setattr(_doctor, "read_readings", lambda **_kwargs: {"codex": reading})
 
 
-def test_missing_cloud_environment_map(monkeypatch, tmp_path: Path) -> None:
+def test_claude_default_environment_satisfies_cloud_environment(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "cloud"}, None)
     _fake_project(monkeypatch, tmp_path, task)
     monkeypatch.setattr(_doctor._cloud, "load_config", lambda: _cloud.CloudConfig())
-    assert "cloud-env-missing" in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
+    assert "cloud-env-missing" not in {item.code for item in _doctor.check_project("p", _args(tmp_path))}
 
 
 def test_missing_projects_store(monkeypatch, tmp_path: Path) -> None:
@@ -248,7 +248,8 @@ def test_claude_routine_satisfies_cloud_environment(monkeypatch, tmp_path: Path)
 def test_auto_cloud_problems_are_warnings(monkeypatch, tmp_path: Path) -> None:
     task = Task("p/t", "1", "todo", {"repo": "owner/repo", "requested_placement": "auto"}, None)
     _fake_project(monkeypatch, tmp_path, task)
-    monkeypatch.setattr(_doctor._cloud, "load_config", lambda: _cloud.CloudConfig())
+    monkeypatch.setattr(_doctor._cloud, "load_config",
+                        lambda: _cloud.CloudConfig(default_routine="missing"))
     findings = _doctor.check_project("p", _args(tmp_path))
     assert any(f.code == "cloud-env-missing" and f.severity == "warning" for f in findings)
     monkeypatch.setattr(_doctor._cloud, "load_config",

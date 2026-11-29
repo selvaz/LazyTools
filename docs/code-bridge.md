@@ -1508,8 +1508,7 @@ Setup (GitHub App, routine API trigger, and token environment variable) is in
 
 **Submit, routine mode (`--routine NAME` or configured default).** The bridge is
 non-interactive, while `claude --cloud` requires an interactive terminal.
-Therefore unattended Claude jobs must use a routine API trigger; the bridge
-fails before invoking Claude when none is configured. Set an optional default:
+When a routine is configured, unattended Claude jobs use its API trigger:
 
 ```toml
 [cloud.claude]
@@ -1526,6 +1525,13 @@ Alternatively pass `--routine nightly`. The bridge posts the brief to the
 routine fire endpoint and records its session id and URL. The token is read
 from the named environment variable, never stored, and masked in errors. The
 bridge verifies that `--cwd` and `--branch` match the routine settings.
+
+**Submit, account-default mode (no routine).** With no configured default
+routine, dispatch uses the Claude CLI's account-default environment, the same
+`claude.ai-default` environment shown by `cloud-envs` and used by a manual
+`run --where cloud --engine claude` without `--routine`. This path is eligible
+only when the source branch has already been pushed at its current commit;
+the normal cloud launch precheck enforces that requirement.
 
 **No status API (impossible by design).** Anthropic documents no endpoint
 to poll a cloud session's state or read its transcript, so the bridge cannot
@@ -2154,7 +2160,8 @@ same path as `run --where cloud`; the dispatcher adds no cloud logic of its own.
 - **Placement.** The quota router picks the engine for the task's tier, and the
   cloud placement decision (`--where cloud` for the task's repository, see
   `--repo-root`) supplies the environment: the mapped Codex environment, or the
-  Claude routine (`[cloud.claude] default_routine`). Cloud placement evidence
+  configured Claude routine (`[cloud.claude] default_routine`), or Claude's
+  account-default environment when no routine is configured. Cloud placement evidence
   needs an environment id; without one the task waits (`waiting TASK cloud
   placement failed: ...`) and does not fall back to local.
 - **Limits.** Before claiming, the dispatcher checks the `[cloud] concurrency`

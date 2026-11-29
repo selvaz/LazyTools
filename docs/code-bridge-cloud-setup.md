@@ -290,10 +290,11 @@ still `apply`, local commit, push, and PR creation.
 
 ## Part 2: Claude Code cloud sessions
 
-Unattended bridge processes cannot invoke `claude --cloud`: Claude Code
-requires an interactive terminal for that flag. Configure a routine API
-trigger instead. Without `--routine NAME` or a configured default, the bridge
-fails early and points to this setup step.
+When no routine is selected, the bridge uses the Claude CLI's account-default
+cloud environment (`claude.ai-default`). This is the same environment used by
+`run --where cloud --engine claude` without `--routine`; the repository branch
+must be pushed at its current commit. To use a specific saved environment for
+unattended jobs instead, configure a routine API trigger as described below.
 
 ### 1. Install the Claude GitHub App
 
