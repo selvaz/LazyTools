@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import builtins
+import io
 import os
 import shutil
 import sys
@@ -19,15 +21,40 @@ def _no_ambient_web_cache_switch(monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolated_quota_cache(tmp_path, monkeypatch):
     """Keep quota reads and writes out of the operator's home directory."""
+    from lazytools.routing import live
+
     real_cache = Path.home() / ".lazytools" / "quota-cache.json"
-    original = real_cache.read_bytes() if real_cache.is_file() else None
+    real_name = os.path.normcase(os.path.abspath(real_cache))
+
+    def is_real_cache(path):
+        return (isinstance(path, (str, bytes, os.PathLike))
+                and os.path.normcase(os.path.abspath(os.fsdecode(path))) == real_name)
+
+    def guard_open(original):
+        def guarded(file, mode="r", *args, **kwargs):
+            if is_real_cache(file) and any(flag in mode for flag in "wax+"):
+                raise AssertionError("attempted to write the real quota cache")
+            return original(file, mode, *args, **kwargs)
+
+        return guarded
+
+    replace = os.replace
+
+    def guarded_replace(src, dst, *args, **kwargs):
+        if is_real_cache(dst):
+            raise AssertionError("attempted to write the real quota cache")
+        return replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guard_open(builtins.open))
+    monkeypatch.setattr(io, "open", guard_open(io.open))
+    monkeypatch.setattr(os, "replace", guarded_replace)
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     cache = tmp_path / "quota-cache.json"
     monkeypatch.setenv("LAZYTOOLS_QUOTA_CACHE", str(cache))
-    yield cache, real_cache
-    assert (real_cache.read_bytes() if real_cache.is_file() else None) == original
+    monkeypatch.setattr(live, "_global_cache_path", lambda: tmp_path / "global-quota-cache.json")
+    return cache, real_cache
 
 
 @pytest.fixture(autouse=True)
