@@ -502,13 +502,18 @@ class ProjectTaskService:
         """Edit an unclaimed task atomically and retain its identity and audit trail."""
         principal.require_role("orchestrator", "owner")
         principal.require_project(project)
-        allowed = {"text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches", "engine_preference"}
+        allowed = {
+            "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
+            "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
+        }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")
         try:
             fields = plan_fields({k: v for k, v in changes.items() if k not in ("text", "touches")})
             if set(fields) != set(changes) - {"text", "touches"}:
                 raise ValueError("Edited fields cannot be null")
+            if "repo" in fields and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", fields["repo"]):
+                raise ValueError("repo must use owner/name format")
             if "text" in changes:
                 if not isinstance(changes["text"], str) or not changes["text"].strip():
                     raise ValueError("text must be a nonempty string")
@@ -529,6 +534,8 @@ class ProjectTaskService:
             if (task.data.get("status") != "todo" or task.data.get("owner")
                     or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
                 raise TaskServiceError("conflict", "Task must be unclaimed and todo")
+            if "repo" in fields and fields["repo"] != task.data.get("repo") and task.data.get("dispatches"):
+                raise TaskServiceError("conflict", "Repository cannot change after a dispatch")
             previous = {key: task.data.get(key) for key in fields}
             task.data.update(fields)
             try:
