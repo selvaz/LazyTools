@@ -21,6 +21,7 @@ from lazybridge import Store
 from lazybridge.ext.knowledge import DEFAULT_PREFIX, DurableKnowledgeBase, slugify
 
 from lazytools.code_bridge import (
+    _auto_merge,
     _cloud,
     _cloud_land,
     _concurrency,
@@ -245,7 +246,7 @@ class Dispatcher:
                  capacity: Callable[[str], int | None] | None = None,
                  cloud_placer: CloudPlacer | None = None,
                  local_holders: Callable[[str], set[str]] | None = None,
-                 land: bool = False, auto_review: bool = False):
+                 land: bool = False, auto_review: bool = False, auto_merge: bool = False):
         if parallel is not None and parallel < 1:
             raise ValueError("--parallel must be at least 1")
         if stale_minutes < 1:
@@ -269,6 +270,7 @@ class Dispatcher:
         self.local_holders = local_holders
         self.land = land  # push each published branch to origin and open its PR
         self.auto_review = auto_review
+        self.auto_merge = auto_merge
         # Accepted, published tasks awaiting landing; drained after every claimed task is settled.
         self.landings: list[tuple[Task, Path, str, str, list[str]]] = []
         self.unsupported: set[str] = set()
@@ -1495,6 +1497,24 @@ class Dispatcher:
                 elif review.get("verdict") == "no-blocking":
                     self._event("reviewed", task.task_id,
                                 f"verdict=no-blocking pr={pr_url} head={head}", job_id=job_ref)
+                    if self.auto_merge:
+                        match = re.search(r"/(?:pull)/(\d+)(?:$|[/?#])", pr_url)
+                        try:
+                            if match is None:
+                                raise RuntimeError("could not determine pull request number")
+                            merged, detail, merge_head = _auto_merge.attempt(
+                                cwd, int(match.group(1)),
+                                Path(registry) if (registry := getattr(self.launcher, "registry_db", None)) else None,
+                            )
+                            if merged:
+                                self._event("merged", task.task_id,
+                                            f"pr={pr_url} sha={merge_head} card={detail}", job_id=job_ref)
+                            else:
+                                self._event("merge-held", task.task_id,
+                                            f"pr={pr_url} reason={detail}", job_id=job_ref)
+                        except Exception as exc:
+                            self._event("merge-held", task.task_id,
+                                        f"pr={pr_url} reason={' '.join(str(exc).split())[:500]}", job_id=job_ref)
                 else:
                     detail = review.get("body") or "independent review found blocking issues"
                     failures = (*previous.check_failures, detail)
@@ -1954,6 +1974,7 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
                           auto_review=bool(getattr(args, "auto_review", False)),
+                          auto_merge=bool(getattr(args, "auto_merge", False)),
                           stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
         dispatcher._event("started", args.project,
                           f"launch_mode={getattr(args, 'launch_mode', None) or 'auto'}")

@@ -42,6 +42,7 @@ detached launch JSON gives the id, pid and log path at once.
 | `approver-credential init` | Provision the local owner credential for a typed approval registry |
 | `approver-credential provision-automatic PROJECT_ID` | Provision the project's automatic approval cards |
 | `approver-credential autonomy --mode MODE [--preset NAME]` or `--show` | Configure or inspect the owner-delegated [autonomy modes](#autonomy-modes) |
+| `approver-credential issue-merge-card OWNER/REPO [OPTIONS]` | Owner-authorize constrained automatic merges |
 | `approve` / `reject` | Decide a pending ticket. Rejection requires `--reason` |
 | `status` / `result` | Status or full job record/text; `--json` preserves metadata |
 | `wait` | Terminal result; exit 3 on waiter timeout, 1 when process disappears before final record |
@@ -972,6 +973,30 @@ workspaces. The bridge keeps the credential out of job environments and
 excludes credential paths from automatic read approvals. Typed decisions are
 recorded as `owner`. `--actor` applies to historical prompt-only tickets.
 Only a person should run credential initialization and operator decisions.
+
+#### Automatic merge cards
+
+Only the owner credential can issue the optional `merge` scope; dispatcher jobs
+cannot create this authority:
+
+```console
+lazytools-code-bridge approver-credential issue-merge-card OWNER/REPO \
+  --base main --max-changed-lines 500 --forbid-path 'infra/**' \
+  --expires 2026-12-31T23:59:59Z
+```
+
+The repository slug is required. `--base` defaults to the repository default
+branch. `--max-changed-lines` limits additions plus deletions, and each
+repeatable `--forbid-path` is a glob which no changed file may match.
+`--expires` is optional; revocation and expiry are checked immediately before
+merging.
+
+`dispatch --land --auto-review --auto-merge` requires a protocol no-blocking
+review naming the current head and at least one reported CI check, with every
+check green. It also runs the command in the repository's optional
+`lazytools.mergeGate` git config. Any refusal emits `merge-held` and leaves the
+PR for the lead. Success uses `gh pr merge --merge --match-head-commit` and
+emits `merged` with the PR, reviewed SHA, and card ID.
 
 ### Approval profiles
 
