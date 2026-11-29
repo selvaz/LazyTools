@@ -60,6 +60,28 @@ def test_provider_retries_respect_total_timeout(monkeypatch, tmp_path, operation
         assert call() == "ok"
         assert timeouts == [300.0, 289.0]
 
+
+def test_provider_retry_stops_after_backoff_overshoots_deadline(monkeypatch):
+    now = [0.0]
+    timeouts = []
+    last_error = _cloud.CloudError("HTTP 503")
+    monkeypatch.setattr(_cloud.time, "monotonic", lambda: now[0])
+
+    def sleep(delay):
+        now[0] += delay + (2.0 if delay == 2.0 else 0.0)
+
+    def call(timeout):
+        timeouts.append(timeout)
+        now[0] += 148.0
+        raise last_error
+
+    monkeypatch.setattr(_cloud.time, "sleep", sleep)
+    with pytest.raises(_cloud.CloudError) as caught:
+        _cloud._retry_transient_provider_call(call)
+    assert caught.value is last_error
+    assert timeouts == [300.0, 151.0]
+
+
 FAKE_CODEX = textwrap.dedent(
     """
     import json, os, re, sys
