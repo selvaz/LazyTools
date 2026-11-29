@@ -104,6 +104,7 @@ class AttemptContinuation(BaseModel):
     session: Nonempty | None = None  # the failed attempt's session alias
     native_id: Nonempty | None = None  # its engine conversation; None starts a fresh one
     engine: Nonempty | None = None
+    original_author: Nonempty | None = None  # PR author's engine; retained across review repairs
     fresh: bool = False
     previous_failure: str = ""  # infra context included in a fresh retry's brief
     check_failures: tuple[str, ...] = ()  # one diagnostic per verification retry already prepared

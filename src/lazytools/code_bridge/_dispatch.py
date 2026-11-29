@@ -618,8 +618,10 @@ class Dispatcher:
         continuation = task.data.get("attempt_continuation") or {}
         if engine := continuation.get("engine"):
             family = _routing.provider(engine)
-            if (_dispatch_launch._resumes(continuation, family)
-                    and _dispatch_launch.resumable(continuation, getattr(self.launcher, "launch_mode", None))):
+            if (continuation.get("repair_checkout") or continuation.get("original_author")
+                    or (_dispatch_launch._resumes(continuation, family)
+                        and _dispatch_launch.resumable(
+                            continuation, getattr(self.launcher, "launch_mode", None)))):
                 return family
         return None
 
@@ -1045,6 +1047,7 @@ class Dispatcher:
                             followup = repair.model_copy(update={
                                 "repair_checkout": str(review_cwd), "cloud_branch": job["landed_branch"],
                                 "cloud_pr_url": job["pr_url"], "engine": author, "fresh": True,
+                                "original_author": author,
                                 "preserved_base": base, "preserved_commit": head,
                                 "wait_for_budget": False, "not_before": None,
                             })
@@ -1332,7 +1335,9 @@ class Dispatcher:
         if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
                 and previous.cloud_pr_url):
             try:
-                author = _routing.bridge_engine(cast(Engine, receipt.get("engine_family") or "codex"))
+                author = previous.original_author or _routing.bridge_engine(
+                    cast(Engine, receipt.get("engine_family") or "codex")
+                )
                 base = previous.preserved_base or str(receipt.get("base_commit") or "")
                 head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
                 review = self.launcher.independent_review(  # type: ignore[attr-defined]
@@ -1471,6 +1476,7 @@ class Dispatcher:
                         continuation = previous.model_copy(update={
                             "preserved_branch": branch, "preserved_commit": head, "preserved_base": base,
                             "engine": author, "native_id": None, "fresh": True,
+                            "original_author": previous.original_author or author,
                             "check_failures": failures, "cloud_pr_url": pr_url,
                         })
                         self.service.reopen_after_dispatch_review(
