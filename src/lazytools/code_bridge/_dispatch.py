@@ -198,6 +198,14 @@ def _placement_detail(decision: RoutingDecision) -> str:
     return " | ".join(parts)
 
 
+def _review_author(original_author: str | None, attempt_engine: str) -> str | None:
+    """Return the sole PR author, or None when a repair mixed engine families."""
+    actual = _routing.bridge_engine(_routing.provider(attempt_engine))
+    if original_author and _routing.provider(original_author) != _routing.provider(actual):
+        return None
+    return original_author or actual
+
+
 LocalRouter = Callable[[str, dict[Engine, str], tuple[Engine, ...], Fallback, Engine | None], RoutingDecision]
 CloudPlacer = Callable[[dict[str, Any], str], tuple[RoutingDecision, str]]
 RouteCache = dict[tuple[str, tuple[Engine, ...], Fallback, tuple[tuple[Engine, str], ...], Engine | None],
@@ -642,12 +650,13 @@ class Dispatcher:
         continuation = data.get("attempt_continuation") or {}
         tier = continuation.get("escalation_tier") or data.get("tier") or "thinking"
         required_engine = self._required_engine(task)
+        review_repair = bool(continuation.get("original_author") or continuation.get("repair_checkout"))
         rerouted_pinned_engine: Engine | None = None
         where, environment = "local", None
         if requested in ("local", "auto") and self.router is not None:
             try:
                 preference, fallback = _routing_options(data)
-                if required_engine and required_engine not in busy:
+                if required_engine and required_engine not in busy and not review_repair:
                     eligibility_key = (tier, preference, fallback, tuple(busy.items()), None)
                     if eligibility_key not in picks:
                         picks[eligibility_key] = self.router(tier, busy, preference, fallback, None)
@@ -1339,14 +1348,16 @@ class Dispatcher:
         if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
                 and previous.cloud_pr_url):
             try:
-                author = previous.original_author or _routing.bridge_engine(
-                    cast(Engine, receipt.get("engine_family") or "codex")
-                )
+                attempt_engine = str(receipt.get("engine_family") or "codex")
+                author = _review_author(previous.original_author, attempt_engine)
                 base = previous.preserved_base or str(receipt.get("base_commit") or "")
                 head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
-                review = self.launcher.independent_review(  # type: ignore[attr-defined]
-                    cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
-                )
+                if author is None:
+                    review = {"status": "unavailable", "detail": "mixed authorship"}
+                else:
+                    review = self.launcher.independent_review(  # type: ignore[attr-defined]
+                        cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
+                    )
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
                 elif review.get("verdict") == "no-blocking":
@@ -1459,11 +1470,17 @@ class Dispatcher:
             if pr_url and self.auto_review:
                 receipt = dispatch.get("receipt", {})
                 family = str(receipt.get("engine_family") or "codex")
-                author = "claude" if family == "claude_code" else family
+                previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
+                author = _review_author(previous.original_author, family)
                 try:
                     base = self.launcher._git(cwd, "rev-parse", "dispatch-base")  # type: ignore[attr-defined]
                     head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
-                    review = self.launcher.independent_review(cwd, job_ref, author, base, head, pr_url)  # type: ignore[attr-defined]
+                    if author is None:
+                        review = {"status": "unavailable", "detail": "mixed authorship"}
+                    else:
+                        review = self.launcher.independent_review(  # type: ignore[attr-defined]
+                            cwd, job_ref, author, base, head, pr_url,
+                        )
                 except Exception as exc:
                     review = {"status": "unavailable", "detail": " ".join(str(exc).split())[:500]}
                 if review["status"] == "unavailable":
@@ -1473,7 +1490,6 @@ class Dispatcher:
                                 f"verdict=no-blocking pr={pr_url} head={head}", job_id=job_ref)
                 else:
                     detail = review.get("body") or "independent review found blocking issues"
-                    previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
                     failures = (*previous.check_failures, detail)
                     limit = task.data.get("max_check_retries", DEFAULT_MAX_CHECK_RETRIES)
                     if len(failures) <= limit:

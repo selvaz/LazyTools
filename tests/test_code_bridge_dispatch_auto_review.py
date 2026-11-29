@@ -20,6 +20,7 @@ from lazytools.projects.task_service import (
     TaskPrincipal,
 )
 from lazytools.projects.task_store import transaction
+from lazytools.routing.router import RoutingDecision
 
 
 class ReviewService:
@@ -244,6 +245,36 @@ def test_review_repair_is_pinned_to_original_author() -> None:
     run = dispatcher(ReviewService(), ReviewLauncher([]), task, [])
 
     assert run._required_engine(task) == "codex"
+
+
+def test_review_repair_pin_waits_instead_of_rerouting() -> None:
+    task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
+    task.data["attempt_continuation"] = {
+        "engine": "codex", "original_author": "codex", "repair_checkout": "/tmp/work", "fresh": True,
+    }
+    events: list[str] = []
+    run = dispatcher(ReviewService(), ReviewLauncher([]), task, events)
+    run.router = lambda tier, *_args: RoutingDecision(
+        tier, "claude_code", None, None, "only_eligible_provider", False,
+    )
+
+    assert run._place(task, run._requested(task), {}, {}) is None
+    assert any(event.startswith("waiting p/A ") for event in events)
+
+
+def test_mixed_authorship_does_not_post_independent_review(monkeypatch: Any) -> None:
+    monkeypatch.setattr(_dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None))
+    service, events = ReviewService(), []
+    launcher = ReviewLauncher([])
+    task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
+    task.dispatch["receipt"]["engine_family"] = "claude_code"  # type: ignore[index]
+    task.data["attempt_continuation"] = {"original_author": "codex", "check_failures": ["blocking"]}
+
+    dispatcher(service, launcher, task, events)._land_settled()
+
+    assert launcher.calls == []
+    assert "review-unavailable p/A mixed authorship" in events
+    assert service.finished == 1
 
 
 def test_mcp_dispatch_start_forwards_auto_review(tmp_path: Path, monkeypatch: Any) -> None:
