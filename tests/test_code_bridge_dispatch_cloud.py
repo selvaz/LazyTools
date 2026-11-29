@@ -632,7 +632,13 @@ def test_dispatch_adopts_and_polls_the_job_occupying_the_only_cloud_slot(
         ["dispatch", "--project", PROJECT, "--once", "--db", str(db), "--repo-root", f"org/repo={repo}"],
     )
     assert not launcher.cloud_free("codex")
-    assert _dispatch._dispatch_main(args) == 0
+
+    def unexpected_capacity_check(_launcher: BridgeLauncher, _engine: str) -> bool:
+        pytest.fail("Adopting a reusable cloud job should skip submission capacity checks")
+
+    with monkeypatch.context() as adoption:
+        adoption.setattr(BridgeLauncher, "cloud_free", unexpected_capacity_check)
+        assert _dispatch._dispatch_main(args) == 0
     assert board_task(service)["status"] == "claimed"
     assert board_task(service)["dispatches"][-1]["job_ref"] == "existing"
 

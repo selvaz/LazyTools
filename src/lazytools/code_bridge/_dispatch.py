@@ -716,9 +716,9 @@ class Dispatcher:
             self.unsupported.add(task_id)
             self._event("failed", task_id, "cloud placement not supported by this launcher")
             return False
+        if self._latest_cloud_job(task_id) is not None:
+            return True
         if not self.launcher.cloud_free(engine):  # type: ignore[attr-defined]
-            if self._latest_cloud_job(task_id) is not None:
-                return True
             self._wait(task_id, "cloud concurrency limit reached")
             return False
         return True
@@ -1798,11 +1798,12 @@ def _routers(
         environments, errors = _cloud_environments(slug, config)
         if not environments:
             raise NoCloudEnvironment(f"{slug}: {' | '.join(errors)}")
-        busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
-                for family in environments if cloud_free is not None and not cloud_free(family)}
         # Adopting a provider handle uses the job's existing slot.
-        if busy and latest_cloud_job is not None and latest_cloud_job(task["task_id"]) is not None:
-            busy = {}
+        existing = latest_cloud_job(task["task_id"]) if latest_cloud_job is not None else None
+        busy = {}
+        if existing is None and cloud_free is not None:
+            busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
+                    for family in environments if not cloud_free(family)}
         preference, fallback = _routing_options(task)
         decision = _routing.choose(
             tier, cwd=os.getcwd(), db_path=db_path, respect_slots=False, available_engines=frozenset(environments),

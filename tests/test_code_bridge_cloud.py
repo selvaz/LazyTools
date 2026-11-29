@@ -1447,6 +1447,27 @@ def test_identical_transport_errors_never_replace_the_running_job(cloud, monkeyp
     assert job["poll_errors_in_a_row"] == 8
 
 
+def test_identical_transport_errors_never_make_running_task_failed(cloud, monkeypatch, capsys):
+    job_id = _submit(cloud, capsys)
+    message = "Error: get_task_details failed: HTTP 503 Service Unavailable"
+    replies = iter([(1, message, "")] * 8 + [(0, "status: ready\nCompleted\n", "")])
+    monkeypatch.setattr(_cloud.CodexCloud, "_run", lambda _self, *_args, **_kwargs: next(replies))
+    now = time.time()
+    monkeypatch.setattr(_cloud, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    args = ["wait-any", job_id, "--db", str(cloud.db), "--timeout", "0"]
+
+    for _ in range(8):
+        now += _cloud.MAX_POLL_BACKOFF + 1
+        assert cli.main(args) == 3
+        assert not capsys.readouterr().out
+
+    now += _cloud.MAX_POLL_BACKOFF + 1
+    assert cli.main(args) == 0
+    event = json.loads(capsys.readouterr().out)
+    assert event["job_id"] == job_id
+    assert event["event"] == "done"
+
+
 def test_cloud_wait_has_a_default_timeout(cloud, monkeypatch, capsys):
     job_id = _submit(cloud, capsys)
     monkeypatch.setattr(_cloud, "DEFAULT_CLOUD_WAIT_TIMEOUT", 0.1)
