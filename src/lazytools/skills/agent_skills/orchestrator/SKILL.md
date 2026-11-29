@@ -36,7 +36,6 @@ Every name below exists in LazyTools `main` (verified 2026-11-28). Exact signatu
 - Map the work you are about to do to an official task, or add one (step 3) **before** launching any job.
 - **Development goes through the system.** Code changes are board tasks run by the dispatcher (cloud for repo-only work); you plan, review and land. Hand edits only for trivial fixes. One board: the official one; trial results are written back the same day (lessons 44-45).
 - **Read stored fields, not titles.** Many Gantt items are titles only (no repo, checks, placement): the dry run still lists them `ready`. Before dispatching a project, read every open task's stored fields (section 2 step 5); complete the runnable ones and `hold=True` the rest (lesson 46).
-- Before dispatch, inspect each task's stored fields with `projects_get_task(P, task_id)`. It returns the checks, repository, placement, network, and task revision, including when you have no filesystem access to the projects database.
 
 ## 2. Plan a new project
 
@@ -130,3 +129,14 @@ A release is a lead/owner action, never a worker's: version bump + CHANGELOG PR 
 - Fix the root, no monkeypatching; real defects first, residual theoretical risk in one line.
 - Sub-agents you delegate to get a self-contained brief (goal, where things are, deliverable, rules, this skill); never two agents on the same files; you verify before merging.
 
+
+> ## Setup on a new host (once)
+  
+  1. Python 3.11+, a dedicated environment: `pip install "lazytoolkit[mcp,engines] @ git+https://github.com/selvaz/LazyTools.git@<release tag>"`; the `codex` and/or `claude` CLIs logged in; `gh auth login` for landing.
+  2. Choose absolute paths for the projects store and the bridge job store; set `LAZYTOOLS_PROJECTS_STORE_DB` and `LAZYTOOLS_CODE_BRIDGE_DB` identically for the MCP server and every shell. Set `LAZYTOOLS_CODE_ROOT` to the folder that holds your checkouts and `LAZYTOOLS_PROJECTS_TOOLS=full` for verification tools.
+  3. Register the MCP server in your client as a stdio server: `lazytools-orchestration-mcp --allow-unsafe` (same environment as the CLI). Check with `lazytools-orchestration-mcp --allow-unsafe --list-tools`.
+  4. The owner (never the agent) initializes the approval registry the dispatcher will use and sets the autonomy: `lazytools-code-bridge approver-credential init` then `lazytools-code-bridge approver-credential autonomy --mode supervised --preset with-production` (add the same `--registry-db` the dispatcher will use, or none for an MCP-started dispatcher).
+  5. Optional: `code-bridge.toml` (`LAZYTOOLS_CODE_BRIDGE_CONFIG`): `[concurrency] codex = N` to match `--parallel`; cloud environments per repository (`lazytools-code-bridge setup-skill` installs the cloud setup guide).
+  6. Check: `lazytools-code-bridge doctor --project <a test project> --repo-root OWNER/REPO=PATH --json` returns no errors. Run trials on a separate projects store, never on the official one.
+  
+  Related bundled skill: `agent-operations` (briefs, routing, merge and release checklists). Install this one with `from lazytools.skills.agent_skills import install_agent_skill; install_agent_skill("orchestrator")` (copies `SKILL.md` and `references/`).
