@@ -565,7 +565,8 @@ def test_merge_card_rejects_a_configured_default_strategy(checks_channel, key):
 def test_merge_card_checks_the_job_branch_and_changed_paths(checks_channel):
     cwd, _, channel = checks_channel
     git(cwd, "checkout", "-b", "incoming")
-    (cwd / "src" / "incoming.py").write_text("VALUE = 2\n", encoding="utf-8")
+    # Use LF so the later text attribute leaves the tracked file clean on Windows.
+    (cwd / "src" / "incoming.py").write_text("VALUE = 2\n", encoding="utf-8", newline="\n")
     git(cwd, "add", "--", "src/incoming.py")
     git(cwd, "-c", "user.name=Bridge Trial", "-c", "user.email=bridge@example.invalid", "commit", "-m", "Incoming change")
     git(cwd, "update-ref", "refs/remotes/origin/main", "HEAD")

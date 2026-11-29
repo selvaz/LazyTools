@@ -9,6 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - Classified checkout-confined cleanup and Git index/worktree restoration as delegated `checkout_local` actions, including read-only compound commands.
+- Fixed Windows approval test fixtures by using LF line endings and a directory junction.
 
 ## [0.17.0] - 2026-11-29
 

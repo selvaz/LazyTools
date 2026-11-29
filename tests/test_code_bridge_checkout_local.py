@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,11 @@ def test_checkout_local_rejects_link_escape_and_tracked_delete(checkout, tmp_pat
     repo, workspace = checkout
     outside = tmp_path / "outside"
     outside.mkdir()
-    (repo / "junction").symlink_to(outside, target_is_directory=True)
+    link = repo / "junction"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(outside, target_is_directory=True)
     assert workspace.classify(request(repo, "Remove-Item junction -Recurse", provider="codex")) != "checkout_local"
     assert workspace.classify(request(repo, "rm -- tracked.txt")) == "delete_files"
