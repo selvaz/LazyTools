@@ -1169,6 +1169,96 @@ def _repo(path: Path) -> Any:
     return git
 
 
+def test_interrupted_clone_is_never_visible_at_the_final_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    _repo(repo)
+    root = tmp_path / "trees"
+    checkout = root / "p" / "A"
+    principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
+    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=root)
+    git = launcher._git
+
+    def interrupt(path: Path, *args: str) -> str:
+        if args[0] == "checkout":
+            assert (path / ".git").is_dir()
+            assert not checkout.exists()
+            raise RuntimeError("interrupted before checkout")
+        return git(path, *args)
+
+    task = {"task_id": "p/A", "repo": "r"}
+    with monkeypatch.context() as patch:
+        patch.setattr(launcher, "_git", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted before checkout"):
+            launcher._checkout(task)
+    assert not checkout.exists()
+    assert launcher._checkout(task) == checkout
+    assert (checkout / "f.txt").read_text() == "base\n"
+    assert list(checkout.parent.iterdir()) == [checkout]
+
+
+def test_launch_recreates_a_clone_interrupted_before_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    (repo / "second.txt").write_text("second\n")
+    git("add", "second.txt")
+    git("commit", "-qm", "second file")
+    checkout = tmp_path / "trees" / "p" / "A"
+    checkout.parent.mkdir(parents=True)
+    git("clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+    assert git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=checkout).splitlines() == [
+        "f.txt", "second.txt",
+    ]
+
+    run = subprocess.run
+
+    def start_job(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == sys.executable:
+            cwd = Path(command[command.index("--cwd") + 1])
+            assert cwd == checkout
+            assert git("branch", "--show-current", cwd=cwd) == "dispatch/p/A"
+            assert git("status", "--porcelain", cwd=cwd) == ""
+            assert [(cwd / path).read_text() for path in git("ls-files", cwd=cwd).splitlines()] == [
+                "base\n", "second\n",
+            ]
+            return subprocess.CompletedProcess(command, 0, "a" * 32, "")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", start_job)
+    principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
+    launcher = BridgeLauncher(None, principal, "p", repo_roots={"r": repo}, worktree_root=checkout.parents[1])
+    claim = {"task_id": "p/A", "claim_token": "t", "effective_placement": "local"}
+    assert launcher.launch({"repo": "r", "text": "Read the checkout"}, claim) == "a" * 32
+
+
+def test_settlement_refuses_preexisting_staged_deletions(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    checkout = tmp_path / "checkout"
+    git("clone", "--quiet", "--local", "--no-checkout", str(repo), str(checkout))
+    git("config", "user.name", "Test", cwd=checkout)
+    git("config", "user.email", "test@example.com", cwd=checkout)
+    git("tag", "dispatch-base", cwd=checkout)
+    head = git("rev-parse", "HEAD", cwd=checkout)
+    service = FakeService()
+    launcher = FakeLauncher(service)
+    events: list[str] = []
+    dispatch = runner(service, launcher, events)
+    dispatch.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(checkout)
+    dispatch.pass_once()
+
+    assert git("rev-parse", "HEAD", cwd=checkout) == head
+    assert git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=checkout) == "f.txt"
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[0].failure_class == "infra"
+    assert any(event.startswith("failed p/A ") and "deletion" in event and "[infra]" in event for event in events)
+
+
 def test_staged_litter_is_never_committed(tmp_path: Path) -> None:
     from lazytools.code_bridge._dispatch_workspace import _conclude_workspace
     git = _repo(tmp_path / "r")
