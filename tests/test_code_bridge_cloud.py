@@ -27,6 +27,62 @@ from lazytools.code_bridge._concurrency import EngineSlot
 
 TASK_URL = "https://chatgpt.com/codex/tasks/task_e_abc123"
 
+
+@pytest.mark.parametrize("operation", ["diff", "apply"])
+@pytest.mark.parametrize("first_duration", [10.0, 299.0])
+def test_provider_retries_respect_total_timeout(monkeypatch, tmp_path, operation, first_duration):
+    now = [0.0]
+    timeouts = []
+    monkeypatch.setattr(_cloud.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_cloud.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(_cloud, "_codex_argv", lambda: ["codex"])
+
+    def run(_argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        if len(timeouts) == 1:
+            now[0] += first_duration
+            return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 503")
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(_cloud.subprocess, "run", run)
+    prov = _cloud.CodexCloud()
+    def call():
+        if operation == "diff":
+            return _cloud._completed_task_diff(prov, {"cloud_handle": "task", "status": "done"})
+        return _cloud._retry_transient_provider_call(
+            lambda timeout: prov.apply("task", worktree=tmp_path, timeout=timeout)
+        )
+
+    if first_duration == 299.0:
+        with pytest.raises(_cloud.CloudError, match="503"):
+            call()
+        assert timeouts == [300.0]
+    else:
+        assert call() == "ok"
+        assert timeouts == [300.0, 289.0]
+
+
+def test_provider_retry_stops_after_backoff_overshoots_deadline(monkeypatch):
+    now = [0.0]
+    timeouts = []
+    last_error = _cloud.CloudError("HTTP 503")
+    monkeypatch.setattr(_cloud.time, "monotonic", lambda: now[0])
+
+    def sleep(delay):
+        now[0] += delay + (2.0 if delay == 2.0 else 0.0)
+
+    def call(timeout):
+        timeouts.append(timeout)
+        now[0] += 148.0
+        raise last_error
+
+    monkeypatch.setattr(_cloud.time, "sleep", sleep)
+    with pytest.raises(_cloud.CloudError) as caught:
+        _cloud._retry_transient_provider_call(call)
+    assert caught.value is last_error
+    assert timeouts == [300.0, 151.0]
+
+
 FAKE_CODEX = textwrap.dedent(
     """
     import argparse, json, os, re, sys
@@ -1350,18 +1406,17 @@ def test_bracketed_ready_title_with_http_error_wording_completes_wait_any(cloud,
     assert payload["event"] == "done"
 
 
-def test_identical_transport_errors_stop_after_retry_cap(cloud, monkeypatch, capsys):
+def test_identical_transport_errors_never_make_running_task_failed(cloud, monkeypatch, capsys):
     job_id = _submit(cloud, capsys)
     message = "Error: get_task_details failed: HTTP 503 Service Unavailable"
     monkeypatch.setattr(_cloud.CodexCloud, "_run",
                         lambda _self, *_args, **_kwargs: (1, message, ""))
 
-    for attempt in range(1, _cloud.MAX_CONSECUTIVE_POLL_ERRORS + 1):
+    for _attempt in range(1, _cloud.MAX_CONSECUTIVE_POLL_ERRORS + 2):
         assert cli.main(["status", job_id, "--db", str(cloud.db), "--json"]) == 0
         job = json.loads(capsys.readouterr().out)
-        assert job["status"] == ("failed" if attempt == _cloud.MAX_CONSECUTIVE_POLL_ERRORS else "running")
-    assert job["status"] == "failed"
-    assert job["poll_errors_in_a_row"] == _cloud.MAX_CONSECUTIVE_POLL_ERRORS
+        assert job["status"] == "running"
+    assert job["poll_errors_in_a_row"] == _cloud.MAX_CONSECUTIVE_POLL_ERRORS + 1
 
 
 def test_cloud_wait_has_a_default_timeout(cloud, monkeypatch, capsys):

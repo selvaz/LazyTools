@@ -50,6 +50,7 @@ ENGINES: tuple[str, ...] = ("codex", "claude")
 DEFAULT_MAX_CONTINUATIONS = 3
 MAX_CONTINUATIONS = 10
 CLAIM_POLL_SECONDS = 2.0
+UNKNOWN_OUTCOME_MARKER = "turn was accepted but its outcome is unknown"
 CONTINUATION_PROMPT = "continue from the last commit; re-read the brief's Done-when; do not redo committed steps"
 COMMIT_CONTINUATION_PROMPT = (
     "The checkout still has uncommitted changes. Commit the completed work now. "
