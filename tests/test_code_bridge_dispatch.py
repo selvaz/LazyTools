@@ -1803,6 +1803,16 @@ def test_checks_that_change_the_checkout_reject_the_task(
     assert not source_git("branch", "--list", "dispatch/p/A")
 
 
+def test_check_failure_respects_posix_single_quotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from lazytools.code_bridge import _dispatch_workspace, _navigator
+
+    monkeypatch.setattr(_navigator, "os", SimpleNamespace(name="posix"))
+    command = f'"{sys.executable}" -c \'import sys; sys.exit(1)\''
+    assert _dispatch_workspace._check_failure(command, tmp_path) == f"check failed: {command} (exit 1)"
+
+
 def test_check_commands_keep_windows_backslashes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from lazytools.code_bridge import _dispatch_workspace, _navigator
     monkeypatch.setattr(_navigator.os, "name", "nt")
@@ -1813,8 +1823,13 @@ def test_check_commands_keep_windows_backslashes(tmp_path: Path, monkeypatch: py
         return subprocess.CompletedProcess(argv, 0, b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    command = r'"C:\Program Files\Python\python.exe" -m pytest "C:\test files\test_api.py"'
+    assert _dispatch_workspace._check_failure(command, tmp_path) is None
     assert _dispatch_workspace._check_failure(r".venv\Scripts\python.exe -m pytest tests\test_api.py", tmp_path) is None
-    assert seen == [[r".venv\Scripts\python.exe", "-m", "pytest", r"tests\test_api.py"]]
+    assert seen == [
+        [r"C:\Program Files\Python\python.exe", "-m", "pytest", r"C:\test files\test_api.py"],
+        [r".venv\Scripts\python.exe", "-m", "pytest", r"tests\test_api.py"],
+    ]
 
 
 def _retrying_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
