@@ -454,24 +454,36 @@ class Dispatcher:
         failed_classes: list[FailureClass] = []
         flaky: list[str] = []
         recovered_infra = False
+        timeout_s = task.data.get("check_timeout_s", 900)
         for command in task.data.get("checks") or ():
-            failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+            failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
             if failure is None:
                 continue
+            if "(timed out after " in failure.splitlines()[0]:
+                self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
+                self._backoff(0)
+                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
+                if failure is None:
+                    continue
+                if "(timed out after " in failure.splitlines()[0]:
+                    self._event("check-timeout", task.task_id, failure.splitlines()[0], job_id=job_ref)
+                    failures.append("check timed out")
+                    failed_classes.append("check-timeout")
+                    continue
             unchanged = cwd is not None and not _dispatch_workspace._checks_changed_checkout(cwd, expected_head)
             retries = 0
             while failure and _check_class(failure) == "infra" and unchanged and retries < self.max_retries:
                 self._event("retry", task.task_id, f"{failure.splitlines()[0]} [infra]", job_id=job_ref)
                 self._backoff(retries)
                 retries += 1
-                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                failure = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
                 unchanged = not _dispatch_workspace._checks_changed_checkout(cwd, expected_head) if cwd else False
             if failure is None:
                 recovered_infra = True
                 continue
             kind = _check_class(failure)
             if unchanged and kind == "check":
-                repeated = _dispatch_workspace._check_failure(command, cwd, tail_lines=60)
+                repeated = _dispatch_workspace._check_failure(command, cwd, tail_lines=60, timeout_s=timeout_s)
                 if repeated is None and cwd is not None and not _dispatch_workspace._checks_changed_checkout(
                     cwd, expected_head
                 ):
@@ -486,7 +498,7 @@ class Dispatcher:
             failures.append(changed)
             failed_classes.append("check")
         if failures:
-            priority: tuple[FailureClass, ...] = ("policy", "check", "infra", "budget")
+            priority: tuple[FailureClass, ...] = ("policy", "check-timeout", "check", "infra", "budget")
             kind = next(kind for kind in priority if kind in failed_classes)
             return "\n".join(failures), kind, tuple(dict.fromkeys(flaky))
         return None, "flaky" if flaky else "infra" if recovered_infra else None, tuple(dict.fromkeys(flaky))

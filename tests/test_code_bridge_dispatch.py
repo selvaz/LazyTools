@@ -460,7 +460,7 @@ def test_accepted_artifact_uses_recorded_commit_not_checkout_head() -> None:
 
 
 @pytest.mark.parametrize("failure, detail", [
-    (None, ""), ("exit", "exit 7"), ("timeout", "timed out after 15 minutes"), ("missing", "could not run"),
+    (None, ""), ("exit", "exit 7"), ("timeout", "timed out after 1 minute"), ("missing", "could not run"),
 ])
 def test_dispatch_runs_plan_checks_before_publishing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None, detail: str,
@@ -479,6 +479,8 @@ def test_dispatch_runs_plan_checks_before_publishing(
     service.rows["A"]["checks"] = commands
     service.rows["A"]["max_check_retries"] = 0
     service.rows["A"]["tier"] = "critical"
+    if failure == "timeout":
+        service.rows["A"]["check_timeout_s"] = 60
     captured: list[Any] = []
     service.record_completion_evidence = lambda *args: captured.append(args[-1])  # type: ignore[method-assign]
     launcher = FakeLauncher(service)
@@ -496,7 +498,7 @@ def test_dispatch_runs_plan_checks_before_publishing(
             return real_run(argv, **kwargs)
         assert kwargs["cwd"] == clone
         assert kwargs["env"]["PYTHONPATH"] == "src"
-        assert kwargs["shell"] is False and kwargs["timeout"] == 900
+        assert kwargs["shell"] is False and kwargs["timeout"] == (60 if failure == "timeout" else 900)
         assert kwargs["stdout"] == subprocess.PIPE and kwargs["stderr"] == subprocess.STDOUT
         assert not source_git("branch", "--list", "dispatch/p/A")
         calls.append(argv)
@@ -504,7 +506,7 @@ def test_dispatch_runs_plan_checks_before_publishing(
             if failure == "exit":
                 return subprocess.CompletedProcess(argv, 7, output)
             if failure == "timeout":
-                raise subprocess.TimeoutExpired(argv, 900, output=output)
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=output)
             if failure == "missing":
                 raise FileNotFoundError("no test runner")
         return subprocess.CompletedProcess(argv, 0, b"")
@@ -523,10 +525,17 @@ def test_dispatch_runs_plan_checks_before_publishing(
     assert not source_git("branch", "--list", "dispatch/p/A")
     assert launcher.launches == ["A"]
     message = f"check failed: {commands[1]} ({detail})"
-    assert f"failed p/A {message} [check]" in events
+    if failure == "timeout":
+        assert sum(event.startswith("check-timeout p/A ") for event in events) == 2
+        assert "failed p/A check timed out [check-timeout]" in events
+    else:
+        assert f"failed p/A {message} [check]" in events
     evidence, = captured
     assert evidence.state == "blocked" and evidence.outcome == "task_failure"
-    assert evidence.failure_class == "check"
+    assert evidence.failure_class == ("check-timeout" if failure == "timeout" else "check")
+    if failure == "timeout":
+        assert evidence.failure_reason == "check timed out"
+        return
     assert evidence.failure_reason.startswith(f"{message}\n")
     assert "output head" not in evidence.failure_reason
     assert evidence.failure_reason.endswith("no test runner" if failure == "missing" else "App Server exited is test output")
