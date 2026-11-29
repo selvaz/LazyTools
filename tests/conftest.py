@@ -17,8 +17,9 @@ def _no_ambient_web_cache_switch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_git_config(request, tmp_path, monkeypatch):
+def _isolated_git_config(request, tmp_path_factory, monkeypatch):
     """Keep Git subprocesses independent of the operator's configuration."""
+    tmp_path = tmp_path_factory.mktemp("git-config")
     if ignored_name := getattr(request, "param", None):
         ambient_xdg = tmp_path / "ambient-xdg" / "git"
         ambient_xdg.mkdir(parents=True)
