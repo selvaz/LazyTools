@@ -1595,7 +1595,7 @@ def dispatch_missing_fields(data: dict[str, Any]) -> list[str]:
         invalid.append("requested_placement")
     if profile and profile not in _launch.PROFILES:
         invalid.append("requested_profile")
-    if placement == "cloud" and not data.get("repo"):
+    if requested_placement(data) in ("cloud", "auto") and not data.get("repo"):
         invalid.append("repo")
     return invalid
 

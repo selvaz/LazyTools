@@ -17,7 +17,15 @@ from lazybridge.ext.approval import ApprovalQueue, ApprovalTarget, TypedApproval
 from lazybridge.ext.knowledge import DurableKnowledgeBase
 
 from lazytools.code_bridge import _concurrency, _routing, _store
-from lazytools.code_bridge._dispatch import STALE_HEARTBEAT, Dispatcher, Task, _dry_run, _routers, _tasks
+from lazytools.code_bridge._dispatch import (
+    STALE_HEARTBEAT,
+    Dispatcher,
+    Task,
+    _dry_run,
+    _routers,
+    _tasks,
+    dispatch_missing_fields,
+)
 from lazytools.code_bridge._dispatch_launch import BridgeLauncher
 from lazytools.code_bridge.cli import build_parser
 from lazytools.connectors.projects import ProjectsTools
@@ -41,6 +49,8 @@ class FakeService:
         self.reasons: list[str] = []
 
     def tasks(self, _service: Any, project: str) -> list[Task]:
+        for row in self.rows.values():
+            row.setdefault("repo", "owner/repo")
         return [Task(f"{project}/{name}", "rev", row["status"], row,
                      self.claims.get(name)) for name, row in self.rows.items()]
 
@@ -411,8 +421,22 @@ def test_dry_run_matches_default_dispatch_and_notes_missing_checks() -> None:
     assert launcher.launches == ["A"]
 
 
+@pytest.mark.parametrize("fields,expected", [
+    ({}, ["repo"]),
+    ({"requested_placement": "auto"}, ["repo"]),
+    ({"requested_placement": "cloud"}, ["repo"]),
+    ({"requested_placement": "local"}, []),
+    ({"requested_profile": "read"}, []),
+    ({"requested_placement": "auto", "repo": "owner/repo"}, []),
+])
+def test_repo_requirement_follows_dispatch_placement(fields: dict[str, str], expected: list[str]) -> None:
+    assert dispatch_missing_fields(fields) == expected
+
+
 @pytest.mark.parametrize("fields,problem", [
-    ({"requested_placement": "cloud"}, "repo"),
+    ({"requested_placement": "cloud", "repo": ""}, "repo"),
+    ({"requested_placement": "auto", "repo": ""}, "repo"),
+    ({"repo": ""}, "repo"),
     ({"requested_placement": "elsewhere"}, "requested_placement"),
     ({"requested_profile": "unknown"}, "requested_profile"),
 ])
@@ -431,7 +455,7 @@ def test_invalid_dispatch_fields_block_dry_run_and_launch(fields: dict[str, str]
 def test_dry_run_holds_start_held_task_and_blocks_its_dependants() -> None:
     service, events = FakeService(), []  # type: FakeService, list[str]
     for row in service.rows.values():
-        row.update(checks=["ruff check src"], requested_profile="default")
+        row.update(checks=["ruff check src"], requested_profile="default", repo="owner/repo")
     service.rows["A"].update(start_hold=True, hold_reason="waiting on data release")
 
     def reader(_service: Any, project: str) -> list[Task]:
@@ -1324,8 +1348,8 @@ def test_land_can_outlast_the_claim_lease(tmp_path: Path, monkeypatch: pytest.Mo
     projects = ProjectsTools(store_db=path, allow_write=True)
     assert "AS A DRAFT" in projects.projects_create("landing", "Landing", "Test landing after completion")
     plan = [
-        {"task_id": "A", "text": "Publish A", "acceptance_criteria": ["A is published"]},
-        {"task_id": "B", "text": "Use A", "acceptance_criteria": ["B uses A"], "dependency_ids": ["A"]},
+        {"task_id": "A", "text": "Publish A", "repo": "o/r", "acceptance_criteria": ["A is published"]},
+        {"task_id": "B", "text": "Use A", "repo": "o/r", "acceptance_criteria": ["B uses A"], "dependency_ids": ["A"]},
     ]
     args = ("landing", "Publish and use A", "2027-01-01T00:00:00Z", plan)
     verdict = projects.projects_review_plan(*args)
@@ -1398,8 +1422,8 @@ def test_slow_landing_does_not_consume_another_tasks_lease(
     projects = ProjectsTools(store_db=path, allow_write=True)
     assert "AS A DRAFT" in projects.projects_create("landing", "Landing", "Test independent landings")
     plan = [
-        {"task_id": "A", "text": "Publish A", "acceptance_criteria": ["A is published"]},
-        {"task_id": "B", "text": "Publish B", "acceptance_criteria": ["B is published"]},
+        {"task_id": "A", "text": "Publish A", "repo": "o/r", "acceptance_criteria": ["A is published"]},
+        {"task_id": "B", "text": "Publish B", "repo": "o/r", "acceptance_criteria": ["B is published"]},
     ]
     args = ("landing", "Publish A and B", "2027-01-01T00:00:00Z", plan)
     verdict = projects.projects_review_plan(*args)
@@ -1785,8 +1809,8 @@ def test_dispatch_retries_a_waiting_writer_when_its_slot_frees(
     projects = ProjectsTools(store_db=str(path), allow_write=True)
     projects.projects_create("pace", "Pace", "Place a writer", engine_preference=["codex", "claude"])
     plan = [
-        {"task_id": "A", "text": "Write A", "tier": "writing", "acceptance_criteria": ["A exists"], **task_fallback},
-        {"task_id": "B", "text": "Write B", "dependency_ids": ["A"], "acceptance_criteria": ["B exists"]},
+        {"task_id": "A", "text": "Write A", "repo": "o/r", "tier": "writing", "acceptance_criteria": ["A exists"], **task_fallback},
+        {"task_id": "B", "text": "Write B", "repo": "o/r", "dependency_ids": ["A"], "acceptance_criteria": ["B exists"]},
     ]
     args = ("pace", "A and B exist", "2027-01-01T00:00:00Z", plan)
     assert projects.projects_review_plan(*args)["ok"]
