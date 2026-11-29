@@ -129,12 +129,50 @@ def test_wait_for_slot_queues_until_the_running_job_ends(env):
         assert waiting.wait(10)
         time.sleep(0.2)
         assert thread.is_alive()
-        assert _jobs.list_jobs(_store.build_store(db), all_jobs=True) == []  # queued, not started
+        queued = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+        assert len(queued) == 1 and queued[0]["status"] == "queued"
     finally:
         holder.release()
     thread.join(10)
     assert not thread.is_alive()
     assert box["result"].status == "done"
+
+
+def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
+    _, (_, repo_b), db = env
+    _jobs.record_queued(db, "dead-waiter", "task", "codex", repo_b, pid=987654)
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: False)
+
+    [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+
+    assert job["status"] == "failed"
+    assert "died while waiting for an engine slot" in job["error"]
+
+
+def test_waiting_slots_are_granted_in_submission_order(env):
+    holder = hold("codex", "job-ahead")
+    started: list[str] = []
+    threads = []
+
+    def wait(name: str) -> None:
+        slot = EngineSlot("codex", 1, slot_dir())
+        slot.acquire(name, wait=True, poll_seconds=0.01)
+        started.append(name)
+        time.sleep(0.03)
+        slot.release()
+
+    try:
+        for name in ("first", "second", "third"):
+            thread = threading.Thread(target=wait, args=(name,), daemon=True)
+            thread.start()
+            threads.append(thread)
+            time.sleep(0.03)
+    finally:
+        holder.release()
+    for thread in threads:
+        thread.join(5)
+
+    assert started == ["first", "second", "third"]
 
 
 @pytest.fixture

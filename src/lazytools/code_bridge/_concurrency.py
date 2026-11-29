@@ -219,6 +219,10 @@ def _slot_files(slot_dir: Path, engine: str) -> list[Path]:
     return sorted(slot_dir.glob(f"{engine}-*.slot"))
 
 
+def _queue_files(slot_dir: Path, engine: str) -> list[Path]:
+    return list(slot_dir.glob(f"{engine}-*.queue"))
+
+
 def _read(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -280,6 +284,36 @@ class EngineSlot:
     #: marked that job interrupted -- then :meth:`discard_stale` removes them.
     stale: list[tuple[Path, dict]] = field(default_factory=list)
     path: Path | None = None
+    queue_path: Path | None = None
+
+    def _join_queue(self, job_id: str) -> None:
+        with _guard(self.slot_dir):
+            path = self.slot_dir / f"{self.engine}-{job_id}.queue"
+            if not path.exists():
+                payload = {"pid": os.getpid(), "job_id": job_id, "submitted_at": time.time_ns()}
+                path.write_text(json.dumps(payload), encoding="utf-8")
+            self.queue_path = path
+
+    def _queue_head(self) -> bool:
+        """Return whether this waiter is the oldest live waiter."""
+        with _guard(self.slot_dir):
+            waiters: list[tuple[int, str, Path]] = []
+            for path in _queue_files(self.slot_dir, self.engine):
+                meta = _read(path) or {}
+                pid = meta.get("pid")
+                if not isinstance(pid, int) or not _lockfile._pid_alive(pid):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                    continue
+                waiters.append((int(meta.get("submitted_at", 0)), str(meta.get("job_id", "")), path))
+            waiters.sort()
+            return bool(waiters and waiters[0][2] == self.queue_path)
+
+    def _leave_queue(self) -> None:
+        if self.queue_path is not None:
+            with _guard(self.slot_dir), contextlib.suppress(OSError):
+                self.queue_path.unlink()
+            self.queue_path = None
 
     @property
     def reclaimed(self) -> list[dict]:
@@ -324,22 +358,33 @@ class EngineSlot:
     ) -> None:
         """:meth:`try_acquire`, or with ``wait`` keep retrying until a slot frees up."""
         announced = False
-        while True:
-            if deadline is not None and time.monotonic() >= deadline:
-                raise ValueError("--max-wall reached while waiting for an engine slot; no job started")
-            try:
-                self.try_acquire(job_id)
-                return
-            except EngineBusy as busy:
-                if not wait:
-                    raise
-                if on_wait is not None and not announced:
-                    on_wait(busy)
-                    announced = True
-                delay = poll_seconds if poll_seconds is not None else WAIT_POLL_SECONDS
-                if deadline is not None:
-                    delay = min(delay, max(0, deadline - time.monotonic()))
-                time.sleep(delay)
+        if wait:
+            self._join_queue(job_id)
+        try:
+            while True:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise ValueError("--max-wall reached while waiting for an engine slot; no job started")
+                if wait and not self._queue_head():
+                    delay = poll_seconds if poll_seconds is not None else WAIT_POLL_SECONDS
+                    if deadline is not None:
+                        delay = min(delay, max(0, deadline - time.monotonic()))
+                    time.sleep(delay)
+                    continue
+                try:
+                    self.try_acquire(job_id)
+                    return
+                except EngineBusy as busy:
+                    if not wait:
+                        raise
+                    if on_wait is not None and not announced:
+                        on_wait(busy)
+                        announced = True
+                    delay = poll_seconds if poll_seconds is not None else WAIT_POLL_SECONDS
+                    if deadline is not None:
+                        delay = min(delay, max(0, deadline - time.monotonic()))
+                    time.sleep(delay)
+        finally:
+            self._leave_queue()
 
     def discard_stale(self, paths: list[Path]) -> None:
         """Delete stale slot files whose job's bookkeeping is DONE.
