@@ -1258,7 +1258,7 @@ def test_consecutive_poll_errors_grow_exponential_backoff(cloud, monkeypatch, ca
 def test_unparseable_status_output_never_fails_job(cloud, capsys):
     job_id = _submit(cloud, capsys)
     cloud.set_status("something we do not understand\n")  # exit 0, but names no status
-    for _ in range(_cloud.MAX_CONSECUTIVE_POLL_ERRORS - 1):
+    for _ in range(8):
         assert cli.main(["status", job_id, "--db", str(cloud.db), "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "running"
     assert cli.main(["result", job_id, "--db", str(cloud.db)]) == 0
@@ -1434,17 +1434,38 @@ def test_bracketed_ready_title_with_http_error_wording_completes_wait_any(cloud,
     assert payload["event"] == "done"
 
 
-def test_identical_transport_errors_never_make_running_task_failed(cloud, monkeypatch, capsys):
+def test_identical_transport_errors_never_replace_the_running_job(cloud, monkeypatch, capsys):
     job_id = _submit(cloud, capsys)
     message = "Error: get_task_details failed: HTTP 503 Service Unavailable"
     monkeypatch.setattr(_cloud.CodexCloud, "_run",
                         lambda _self, *_args, **_kwargs: (1, message, ""))
 
-    for _attempt in range(1, _cloud.MAX_CONSECUTIVE_POLL_ERRORS + 2):
+    for _attempt in range(1, 9):
         assert cli.main(["status", job_id, "--db", str(cloud.db), "--json"]) == 0
         job = json.loads(capsys.readouterr().out)
         assert job["status"] == "running"
-    assert job["poll_errors_in_a_row"] == _cloud.MAX_CONSECUTIVE_POLL_ERRORS + 1
+    assert job["poll_errors_in_a_row"] == 8
+
+
+def test_identical_transport_errors_never_make_running_task_failed(cloud, monkeypatch, capsys):
+    job_id = _submit(cloud, capsys)
+    message = "Error: get_task_details failed: HTTP 503 Service Unavailable"
+    replies = iter([(1, message, "")] * 8 + [(0, "status: ready\nCompleted\n", "")])
+    monkeypatch.setattr(_cloud.CodexCloud, "_run", lambda _self, *_args, **_kwargs: next(replies))
+    now = time.time()
+    monkeypatch.setattr(_cloud, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    args = ["wait-any", job_id, "--db", str(cloud.db), "--timeout", "0"]
+
+    for _ in range(8):
+        now += _cloud.MAX_POLL_BACKOFF + 1
+        assert cli.main(args) == 3
+        assert not capsys.readouterr().out
+
+    now += _cloud.MAX_POLL_BACKOFF + 1
+    assert cli.main(args) == 0
+    event = json.loads(capsys.readouterr().out)
+    assert event["job_id"] == job_id
+    assert event["event"] == "done"
 
 
 def test_cloud_wait_has_a_default_timeout(cloud, monkeypatch, capsys):

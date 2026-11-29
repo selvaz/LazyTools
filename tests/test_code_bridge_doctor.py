@@ -142,6 +142,30 @@ def test_dispatch_starts_when_doctor_has_warnings_only(monkeypatch) -> None:
     assert _dispatch.dispatch(args) == 0
 
 
+def test_held_task_missing_check_path_warns_until_released(monkeypatch, tmp_path: Path) -> None:
+    data = {
+        "repo": "owner/repo",
+        "requested_placement": "local",
+        "checks": ["python -m pytest tests/arrives_with_pr.py"],
+        "start_hold": True,
+    }
+    task = Task("p/t", "1", "todo", data, None)
+    _fake_project(monkeypatch, tmp_path, task)
+
+    held = next(finding for finding in _doctor.check_project("p", _args(tmp_path))
+                if finding.code == "check-path-missing")
+    assert held.severity == "warning"
+    assert "task is held" in held.message
+    assert not any(finding.severity == "error" and finding.subject == task.task_id
+                   for finding in _doctor.check_project("p", _args(tmp_path)))
+
+    data["start_hold"] = False
+    released = next(finding for finding in _doctor.check_project("p", _args(tmp_path))
+                    if finding.code == "check-path-missing")
+    assert released.severity == "error"
+    assert "task is held" not in released.message
+
+
 def test_unreadable_quota_telemetry_is_only_a_warning(monkeypatch, tmp_path: Path) -> None:
     """The dispatcher waits when no usable quota reading exists, so it must still be allowed to start."""
     monkeypatch.setattr(_doctor, "_resolve_store_db", lambda _value: None)

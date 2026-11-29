@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -19,6 +20,8 @@ from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
 CLOUD_POLL_SECONDS = 30.0  # minimum spacing of provider status polls for one cloud job
+# Stop adopting unreachable handles after two hours without a successful status poll.
+CLOUD_ADOPTION_MAX_AGE = 2 * 3600.0
 CLOUD_CLAIM_ENV = "LAZYTOOLS_CODE_BRIDGE_CLOUD_CLAIM"
 # A retry that could not load the failed attempt's conversation: start a fresh one instead.
 RESUME_FAILURES = ("use a new session alias", "Local launch binding changed", "Governed Claude resume requires",
@@ -58,6 +61,14 @@ class RepositoryMismatch(ValueError):
 
 class CloudSlotUnavailable(RuntimeError):
     """Another submit took the slot before the cloud provider was called."""
+
+
+def _recent_cloud_job(job: dict[str, Any]) -> bool:
+    last_success = job.get("last_successful_poll_at")
+    if last_success is None and not job.get("last_poll_error") and job.get("status") != "failed":
+        last_success = job.get("last_polled_at")  # successful poll recorded before the separate timestamp existed
+    last_contact = last_success or job.get("submitted_at") or job.get("created_at") or 0
+    return time.time() - float(last_contact) <= CLOUD_ADOPTION_MAX_AGE
 
 
 def cloud_repo(repo_roots: dict[str, Path], task: dict[str, Any]) -> Path:
@@ -458,6 +469,38 @@ class BridgeLauncher:
         if row["action"] in ("land-failed", "skipped"):
             job = {**job, "land_failure": row["detail"]}
         return job
+
+    def latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
+        """Return the newest reusable provider job for a board task.
+
+        Active handles can be reused across attempts. A finished result can
+        only settle the attempt recorded on the job.
+        """
+        with _store.build_store(Path(self.db) if self.db else None) as store:
+            registry = _store.build_job_registry(store)
+            jobs = [
+                job for job in _jobs.list_jobs(store, all_jobs=True)
+                if job.get("where") == _cloud.WHERE_CLOUD
+                and job.get("task_id") == task_id
+                and job.get("cloud_handle")
+                and job.get("status") != "interrupted"
+                and (job.get("status") != "failed" or job.get("last_poll_error")
+                     or _cloud._is_transient_transport_error(str(job.get("error") or "")))
+            ]
+            for job in sorted(jobs, key=lambda job: float(job.get("created_at") or 0), reverse=True):
+                if job.get("status") == "failed":
+                    if not _recent_cloud_job(job):
+                        continue
+                    job = _cloud.resync(store, registry, job)
+                elif job.get("status") in ("queued", "running") and not _recent_cloud_job(job):
+                    # Verify an otherwise stale active handle before expiring it.
+                    job = _cloud.refresh(store, registry, job)
+                status = job.get("status")
+                if (status in ("queued", "running") or (
+                    status in ("done", "partial") and attempt is not None and job.get("task_attempt") == attempt
+                )) and _recent_cloud_job(job):
+                    return job
+            return None
 
     def reconcile_cloud_submission(self, job: dict[str, Any], task_id: str, attempt: int) -> dict[str, Any]:
         with _store.build_store(Path(self.db) if self.db else None) as store:

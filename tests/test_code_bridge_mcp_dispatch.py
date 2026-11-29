@@ -350,7 +350,7 @@ def test_supervise_restarts_once(monkeypatch: pytest.MonkeyPatch) -> None:
         def _event(self, *args: object) -> None:
             calls.append(args)
     monkeypatch.setattr(_dispatch, "Dispatcher", FakeDispatcher)
-    monkeypatch.setattr(_dispatch, "_routers", lambda *a: (None, None))
+    monkeypatch.setattr(_dispatch, "_routers", lambda *a, latest_cloud_job: (None, None))
     monkeypatch.setattr(_dispatch._concurrency, "load_config", lambda: SimpleNamespace(limits={}))
     args = argparse.Namespace(project="p", dry_run=False, repo_root=[], worktree_root=None, db=None,
                               parallel=None, once=False, supervise=True)
@@ -378,7 +378,7 @@ def test_dispatch_knowledge_store_env_default(tmp_path: Path, monkeypatch: pytes
         def run(self, **kwargs: object) -> int:
             return 0
     monkeypatch.setattr(_dispatch, "Dispatcher", FakeDispatcher)
-    monkeypatch.setattr(_dispatch, "_routers", lambda *a: (None, None))
+    monkeypatch.setattr(_dispatch, "_routers", lambda *a, latest_cloud_job: (None, None))
     monkeypatch.setattr(_dispatch._concurrency, "load_config", lambda: SimpleNamespace(limits={}))
     args = argparse.Namespace(project="p", dry_run=False, repo_root=[], worktree_root=None, db=None,
                               parallel=None, once=False, supervise=False,

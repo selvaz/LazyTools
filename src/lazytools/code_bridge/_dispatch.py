@@ -663,7 +663,7 @@ class Dispatcher:
         if where == "cloud":
             assert self.cloud_placer is not None
             try:
-                decision, environment = self.cloud_placer(data, tier)
+                decision, environment = self.cloud_placer({**data, "task_id": task.task_id}, tier)
             except _dispatch_launch.RepositoryMismatch as exc:
                 if requested == "auto":
                     self._wait(task.task_id, f"no cloud environment: {exc}")
@@ -728,10 +728,18 @@ class Dispatcher:
             self.unsupported.add(task_id)
             self._event("failed", task_id, "cloud placement not supported by this launcher")
             return False
+        if self._latest_cloud_job(task_id) is not None:
+            return True
         if not self.launcher.cloud_free(engine):  # type: ignore[attr-defined]
             self._wait(task_id, "cloud concurrency limit reached")
             return False
         return True
+
+    def _latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
+        latest: Callable[[str, int | None], dict[str, Any] | None] | None = getattr(
+            self.launcher, "latest_cloud_job", None,
+        )
+        return latest(task_id, attempt) if latest is not None else None
 
     def _ready_tasks(self) -> dict[str, dict[str, Any]]:
         page = self.service.next_ready(self.principal, self.project_id, limit=100)
@@ -1023,6 +1031,12 @@ class Dispatcher:
                 self._event("deferred", task_id, str(release_exc))
                 return True
             return False
+        existing = self._latest_cloud_job(task_id, claim["attempt"])
+        if existing is not None:
+            job_ref = str(existing["job_id"])
+            self.service.record_submit(self.principal, task_id, token, job_ref)
+            self._event("reconciled", task_id, "adopted existing cloud task", job_id=job_ref)
+            return True
         try:
             job_ref = self.launcher.launch_cloud(  # type: ignore[attr-defined]
                 self._with_lessons({**summary, **task.data}), claim, job_id)
@@ -1687,7 +1701,10 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
         worktree_root=Path(args.worktree_root).resolve() if args.worktree_root else None,
         registry_db=registry_db, launch_mode=getattr(args, "launch_mode", None),
     )
-    router, cloud_placer = _routers(Path(args.db) if args.db else None, repo_roots, launcher.cloud_free)
+    router, cloud_placer = _routers(
+        Path(args.db) if args.db else None, repo_roots, launcher.cloud_free,
+        latest_cloud_job=getattr(launcher, "latest_cloud_job", None),
+    )
     config = _concurrency.load_config()
 
     def capacity(engine_family: str) -> int | None:
@@ -1763,6 +1780,7 @@ def _cloud_environments(slug: str, config: _cloud.CloudConfig) -> tuple[dict[Eng
 
 def _routers(
     db_path: Path | None, repo_roots: dict[str, Path], cloud_free: Callable[[str], bool] | None = None,
+    *, latest_cloud_job: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> tuple[LocalRouter, CloudPlacer]:
     """The local quota router and the cloud placer used by `dispatch`."""
 
@@ -1792,8 +1810,12 @@ def _routers(
         environments, errors = _cloud_environments(slug, config)
         if not environments:
             raise NoCloudEnvironment(f"{slug}: {' | '.join(errors)}")
-        busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
-                for family in environments if cloud_free is not None and not cloud_free(family)}
+        # Adopting a provider handle uses the job's existing slot.
+        existing = latest_cloud_job(task["task_id"]) if latest_cloud_job is not None else None
+        busy = {}
+        if existing is None and cloud_free is not None:
+            busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
+                    for family in environments if not cloud_free(family)}
         preference, fallback = _routing_options(task)
         decision = _routing.choose(
             tier, cwd=os.getcwd(), db_path=db_path, respect_slots=False, available_engines=frozenset(environments),
