@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Made expired Claude CLI authentication explicit in quota telemetry, routing, dispatch events, and doctor findings.
+
 ## [0.17.0] - 2026-11-29
 
 Requires LazyBridge >= 1.11.0.

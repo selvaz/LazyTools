@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import re
 import threading
 from datetime import UTC, datetime
 
@@ -54,6 +55,29 @@ async def _read_codex(now: datetime) -> TelemetryReading:
 #: Claude's rolling session limit window.
 CLAUDE_SESSION_MINUTES = 5 * 60
 
+CLAUDE_LOGIN_FIX = "run claude then /login in a terminal"
+_CLAUDE_AUTH_RE = re.compile(r"authenticate|oauth|login|expired", re.IGNORECASE)
+_CLAUDE_SECRET_RE = re.compile(
+    r"(?i)\b(token|api[_-]?key|secret|password|authorization)(\s*[:=]\s*)(\S+)"
+)
+
+
+def _redact_report(text: str) -> str:
+    return _CLAUDE_SECRET_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}[redacted]", text)
+
+
+def _zero_usage_report(text: str) -> bool:
+    """Recognise the SDK's auth-failure fallback: usage/cost rows, all zero."""
+    lines = [line for line in text.splitlines() if re.search(r"usage|cost", line, re.IGNORECASE)]
+    numbers = [re.findall(r"(?<![A-Za-z])\d+(?:\.\d+)?", line) for line in lines]
+    return bool(lines) and all(values and all(float(value) == 0 for value in values) for values in numbers)
+
+
+def _claude_auth_error(detail: str) -> str:
+    safe = _redact_report(detail).replace("\n", " ").strip()[:200]
+    suffix = f" ({safe})" if safe else ""
+    return f"claude_auth_expired: {CLAUDE_LOGIN_FIX}{suffix}"
+
 
 async def _read_claude(now: datetime) -> TelemetryReading:
     try:
@@ -61,7 +85,9 @@ async def _read_claude(now: datetime) -> TelemetryReading:
 
         snapshot = await fetch_claude_usage()
     except Exception as exc:
-        return TelemetryReading(engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, error=f"{type(exc).__name__}: {exc}")
+        detail = f"{type(exc).__name__}: {exc}"
+        error = _claude_auth_error(detail) if _CLAUDE_AUTH_RE.search(detail) else detail
+        return TelemetryReading(engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, error=error)
 
     windows: list[WindowReading] = []
     # The short session window is read too, as Codex's 5-hour window already
@@ -91,8 +117,16 @@ async def _read_claude(now: datetime) -> TelemetryReading:
             )
         )
     if not windows:
+        raw = str(getattr(snapshot, "raw_text", "") or "")
+        if _CLAUDE_AUTH_RE.search(raw) or ("%" not in raw and _zero_usage_report(raw)):
+            error = _claude_auth_error(raw)
+        elif raw.strip():
+            excerpt = _redact_report(raw).replace("\n", " ").strip()[:200]
+            error = f"claude_usage_unparsed: {excerpt}"
+        else:
+            error = "no session or weekly percentage could be parsed out of the usage report"
         return TelemetryReading(
-            engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, error="no session or weekly percentage could be parsed out of the usage report"
+            engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, error=error
         )
     return TelemetryReading(engine="claude_code", source=CLAUDE_SOURCE, observed_at=now, windows=tuple(windows))
 

@@ -417,6 +417,8 @@ def choose(
                 exclusions[key] = f"session {session!r} is pinned to {bridge_engine(continuity.engine)}"
             elif requested is not None and key_engine != requested:
                 exclusions[key] = f"requested engine/model restricts routing to {bridge_engine(requested)}"
+        elif key_engine == "claude_code" and "claude_auth_expired:" in why:
+            exclusions[key] = why[why.index("claude_auth_expired:"):]
     exclusions.update(refused)
     decision = replace(decision, scores=scores, ineligible=exclusions)
     if model is not None and decision.provider is not None:
@@ -507,7 +509,7 @@ def print_selection(selection: Selection) -> None:
         for engine, warning in selection.decision.warnings.items():
             print(f"warning: {bridge_engine(engine)} {warning}")
         for provider_name, why in selection.decision.ineligible.items():
-            print(f"excluded {provider_name}: {why}")
+            print(f"{bridge_engine(provider(provider_name.rsplit(':', 1)[-1]))} excluded: {why}")
     for engine, why in selection.decision.busy.items():
         print(f"busy {bridge_engine(engine)}: {why}")
     if selection.notice and selection.decision.provider is not None:
