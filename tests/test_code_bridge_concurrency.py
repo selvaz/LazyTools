@@ -812,7 +812,12 @@ def test_cli_detach_recovers_when_launcher_dies_before_pid_publication(env, monk
         cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot"))
 
     launcher_pid = os.getpid()
-    monkeypatch.setattr(_lockfile, "_pid_alive", lambda pid: pid != launcher_pid)
+    def process_start_time(pid):
+        if pid == launcher_pid:
+            raise ProcessLookupError(pid)
+        return None
+
+    monkeypatch.setattr(_lockfile, "process_start_time", process_start_time)
     [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
     assert job["status"] == "failed"
     assert f"queued launch process {launcher_pid} died" in job["error"]
