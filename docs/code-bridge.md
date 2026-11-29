@@ -570,7 +570,12 @@ Stop an active job by full id or unique prefix:
 lazytools-code-bridge cancel JOB_ID --reason "operator stopped the task"
 ```
 
-`--reason` is optional (default `requested cancellation`). The CLI reports
+`--reason` is optional (default `requested cancellation`).
+For dispatcher jobs, a plain cancel retries the task with its preserved commit.
+Use `cancel JOB_ID --final --reason "..."` to fail the task without retrying;
+the MCP `bridge_cancel` tool also accepts `final=true`.
+
+The CLI reports
 the phase it is waiting on and returns exit code **3** if the cancellation
 reaches `--timeout SECONDS` (default 60). Cancellation
 kills the process tree (`taskkill /PID ... /T /F` on Windows; the CLI's

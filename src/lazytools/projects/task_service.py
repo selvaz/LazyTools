@@ -418,7 +418,7 @@ def _claim_can_be_released_for_landing(task: BoardTask, store: TransactionStore,
         if str(job.get("job_id")) != str(job_ref):
             continue
         error = str(job.get("error") or "").casefold()
-        return job.get("status") == "cancelled" or error.startswith("cancelled by operator:")
+        return job.get("status") == "cancelled" or error.startswith("cancelled by operator")
     return False
 
 

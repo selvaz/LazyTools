@@ -1204,7 +1204,7 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
         pid = _detached_pid(db_path, job_id) or job.get("pid")
     if _cloud.is_cloud(job):
         print(f"job {job_id}: waiting for the cloud provider to stop the job", flush=True)
-        result = _cancel_cloud(store, registry, job, args.reason)
+        result = _cancel_cloud(store, registry, job, args.reason, final=args.final)
         if result == 0:
             _record_intervention(store, job_id, "cancel", args.reason)
         return result
@@ -1251,6 +1251,10 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
         meta = _store.read_meta(store, job_id) or {}
         meta.setdefault("job_id", job_id)
         meta.setdefault("pid", pid)
+        _store.write_meta(store, job_id, meta)
+    if args.final:
+        meta = _store.read_meta(store, job_id) or {}
+        meta.update(cancel_final=True, cancel_reason=args.reason)
         _store.write_meta(store, job_id, meta)
     message = "cancelled by operator during startup" if startup else "cancelled by operator"
     print(f"job {job_id}: collecting workspace evidence and closing approvals", flush=True)
@@ -1363,7 +1367,8 @@ def _cmd_cloud_stop(args: argparse.Namespace) -> int:
 
 
 def _stop_cloud_target(
-    store: Any, registry: Any, provider: str, handle: str, owner_job: dict[str, Any] | None
+    store: Any, registry: Any, provider: str, handle: str, owner_job: dict[str, Any] | None,
+    *, cancel_reason: str | None = None, final: bool = False,
 ) -> dict[str, Any]:
     """Use the common provider-stop path and update local tracking when confirmed."""
     from lazytools.code_bridge import _cloud_stop
@@ -1371,14 +1376,20 @@ def _stop_cloud_target(
     try:
         result = _cloud_stop.stop(provider, handle)
         if owner_job is not None and result.get("status") in ("stopped", "already finished"):
-            _cloud.mark_interrupted(store, registry, str(owner_job["job_id"]), "cloud stop requested by operator")
+            job_id = str(owner_job["job_id"])
+            if final:
+                meta = _store.read_meta(store, job_id) or {}
+                meta.update(cancel_final=True, cancel_reason=cancel_reason)
+                _store.write_meta(store, job_id, meta)
+            message = f"cancelled by operator: {cancel_reason}" if cancel_reason is not None else "cloud stop requested by operator"
+            _cloud.mark_interrupted(store, registry, job_id, message)
             result["job_id"] = owner_job["job_id"]
         return result
     except Exception as exc:
         return {"provider": provider, "handle": handle, "status": "failed", "reason": _cloud.redact(str(exc))}
 
 
-def _cancel_cloud(store: Any, registry: Any, job: dict[str, Any], reason: str) -> int:
+def _cancel_cloud(store: Any, registry: Any, job: dict[str, Any], reason: str, *, final: bool = False) -> int:
     """Stop a cloud job at its provider, then report the local tracking result."""
     from lazytools.code_bridge import _cloud_stop
 
@@ -1391,7 +1402,7 @@ def _cancel_cloud(store: Any, registry: Any, job: dict[str, Any], reason: str) -
         _cloud_print(f"job {job_id} remains {job.get('status')} locally", err=True)
         return 1
 
-    result = _cloud.redact_obj(_stop_cloud_target(store, registry, provider, ident, job))
+    result = _cloud.redact_obj(_stop_cloud_target(store, registry, provider, ident, job, cancel_reason=reason, final=final))
     suffix = f": {result['reason']}" if result.get("reason") else ""
     _cloud_print(f"{provider} {ident}: {result['status']}{suffix}")
     if result.get("status") == "failed":
@@ -2645,6 +2656,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cancel_p.add_argument("job_id", help="Full job id or unique prefix.")
     cancel_p.add_argument("--reason", default="requested cancellation", help="Reason recorded with the interruption.")
+    cancel_p.add_argument("--final", action="store_true", help="Fail the dispatcher task without retrying it.")
     cancel_p.add_argument("--timeout", type=float, default=60,
                           help="Maximum seconds to wait for cancellation (default: 60, timeout exits 3).")
     cancel_p.add_argument("--stale-before", type=float, help=argparse.SUPPRESS)

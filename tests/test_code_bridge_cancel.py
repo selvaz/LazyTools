@@ -25,6 +25,16 @@ def job_record(tmp_path, status="running", pid=4242):
     return db, repo, store, registry
 
 
+def test_final_cancel_persists_flag_and_reason(tmp_path, monkeypatch):
+    db, _, store, registry = job_record(tmp_path)
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda _pid: False)
+    assert cli.main(["cancel", "cancel-this", "--final", "--reason", "already merged", "--db", str(db)]) == 0
+    job = _jobs.find_job(store, registry, "cancel-this-job")
+    assert job["status"] == "interrupted"
+    assert job["cancel_final"] is True
+    assert job["cancel_reason"] == "already merged"
+
+
 @pytest.mark.parametrize("status", ["done", "failed", "interrupted"])
 def test_cancel_terminal_is_noop(tmp_path, monkeypatch, capsys, status):
     db, _, store, registry = job_record(tmp_path, status)

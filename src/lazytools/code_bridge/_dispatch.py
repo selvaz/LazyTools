@@ -77,7 +77,6 @@ BUDGET_ERRORS = (
 )
 ORPHAN_EVIDENCE = ("dispatcher:cloud-submission-absent", "dispatcher:no-job-after-grace",
                    "dispatcher:abandoned-claim")
-OPERATOR_CANCELLED = "cancelled by operator:"
 
 
 def _error_class(reason: str, default: FailureClass = "infra") -> FailureClass:
@@ -98,12 +97,6 @@ def _check_class(reason: str) -> FailureClass:
     if re.search(r"(?m)^(?:FAILED .* - |\s*E\s+|\s*)(?:AssertionError\b|assert\s)", output):
         return "check"
     return _error_class(output, "check")
-
-
-def _operator_cancel_reason(job: dict[str, Any]) -> str | None:
-    """Return the explicit operator cancellation, excluding workspace diagnostics."""
-    first_line = str(job.get("error") or "").partition("\n")[0].strip()
-    return first_line if first_line.casefold().startswith(OPERATOR_CANCELLED) else None
 
 
 def _budget_ready_at(job: dict[str, Any], reason: str, now: float) -> float:
@@ -1182,7 +1175,10 @@ class Dispatcher:
             or (task.data.get("contract_id") and not verification_id)
         )
         expired = self._expired(receipt)
-        operator_cancel = _operator_cancel_reason(job) if str(job_ref) not in self.cancelled else None
+        operator_cancel = (
+            f"cancelled by operator (final): {job.get('cancel_reason') or 'requested cancellation'}"
+            if job.get("cancel_final") and job.get("status") == "interrupted" else None
+        )
         job_error = operator_cancel or str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
         check_failure: str | None = None
         cls: FailureClass | None = None
@@ -1193,7 +1189,10 @@ class Dispatcher:
             if check_failure and cls == "budget" and not expired:
                 self._defer_check(task, job, check_failure)
                 return False
-        if rejection:
+        if operator_cancel:
+            accepted = False
+            failure_reason, cls = operator_cancel, "infra"
+        elif rejection:
             failure_reason, cls = rejection, "policy"
         elif check_failure:
             accepted = False
