@@ -37,6 +37,7 @@ from lazytools.code_bridge._dispatch import (
 )
 from lazytools.connectors.code_support._codex import codex_cli_prerelease, codex_cli_version, resolve_codex_bin
 from lazytools.connectors.projects.tools import _resolve_store_db
+from lazytools.projects.admission import Engine, TelemetryReading
 from lazytools.projects.quota_telemetry import CLAUDE_LOGIN_FIX
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.routing.live import read_readings
@@ -68,7 +69,7 @@ def _held_task_warnings(findings: list[Finding], held_task_ids: set[str]) -> lis
     ]
 
 
-def _claude_auth_finding(active: list[Any], readings: Mapping[str, Any]) -> Finding | None:
+def _claude_auth_finding(active: list[Any], readings: Mapping[Engine, TelemetryReading]) -> Finding | None:
     reading = readings.get("claude_code")
     if reading is None or not str(reading.error or "").startswith("claude_auth_expired:"):
         return None
