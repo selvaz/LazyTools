@@ -162,13 +162,15 @@ def build_codex_engine(
     whatever that file says.
 
     ``temp_dir`` -- the job's own temp directory (``_tempdir``), already
-    vetted -- is the ONE extra writable root; ``None`` adds none. Sandbox
-    NETWORK access is deliberately left off: with no network inside the
-    sandbox, every ``git push`` and ``gh`` write has to escalate, and the
+    vetted -- is an extra writable root. Sandbox NETWORK access is deliberately
+    left off: with no network inside the sandbox, every ``git push`` and ``gh``
+    write has to escalate, and the
     escalation is what the approval gate sees. (Live web search is Codex's
     own tool, not shell network access.)"""
     from lazybridge.engines.codex.app_server import CodexAppServerClient
     from lazybridge.engines.coding import CodingAgentConfig
+
+    from lazytools.connectors.code_support._codex import resolve_codex_bin
 
     class JobClient(CodexAppServerClient):
         def _spawn_command(self, config_overrides: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -220,7 +222,9 @@ def build_codex_engine(
             policy_credential_id=UUID(credential_id) if credential_id else None,
         )
     else:
-        client = JobClient()
+        executable = resolve_codex_bin()
+        command = (executable, "app-server") if executable else None
+        client = JobClient(command)
     return _make_codex_engine(
         model=model,
         cwd=cwd,

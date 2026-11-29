@@ -11,9 +11,15 @@ import pytest
 from lazybridge import Store
 
 from lazytools.connectors.projects import ProjectsTools
-from lazytools.projects import contracts, verification
+from lazytools.projects import contracts, plan_edit, verification
 from lazytools.projects.plan_edit import _board_key
-from lazytools.projects.task_service import CompletionEvidence, PlacementEvidence, ProjectTaskService, TaskPrincipal
+from lazytools.projects.task_service import (
+    AttemptContinuation,
+    CompletionEvidence,
+    PlacementEvidence,
+    ProjectTaskService,
+    TaskPrincipal,
+)
 from lazytools.projects.task_store import TaskServiceError
 
 PROJECT = "queue-test"
@@ -128,6 +134,28 @@ def test_edit_todo_preserves_dependents_and_records_history(queue):
     assert projects.projects_edit_task(PROJECT, "a", old_revision, {"text": "stale"}, "retry")["error"]["code"] == "stale"
 
 
+def test_edit_title_only_task_adds_dispatch_fields_and_makes_it_ready(queue):
+    from lazytools.code_bridge._dispatch import _dry_run
+
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0] = {"task_id": "a", "title": "Planned title", "text": "Planned title",
+                             "status": "todo", "revision": "0"}
+        store.write(_board_key(PROJECT), board)
+
+    result = projects.projects_edit_task(PROJECT, "a", "0", {
+        "repo": "org/repo", "requested_placement": "local", "checks": ["pytest"],
+        "touches": ["src/file.py"],
+    }, "Complete dispatch details")
+
+    assert result["ok"]
+    events = []
+    assert _dry_run(service, PROJECT, events.append) == 0
+    assert f"ready {PROJECT}/a" in events
+
+
 def test_edit_claimed_task_is_refused(queue):
     projects, service = queue
     admit(projects, [task("a"), task("b")])
@@ -137,6 +165,58 @@ def test_edit_claimed_task_is_refused(queue):
     assert result["error"]["code"] == "conflict"
 
 
+@pytest.mark.parametrize("retry", ["prepare", "reconcile"])
+def test_edit_repository_after_dispatch_is_refused(queue, retry):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    receipt = claim(service, "a")
+    if retry == "prepare":
+        job = submit(service, receipt)
+        complete(service, receipt, evidence(service, receipt, job, state="blocked"), state="blocked")
+        service.prepare_attempt(OPERATOR, receipt["task_id"], revision(service, "a"), "Retry")
+    else:
+        service.clock.now += 61
+        service.reconcile_dispatch(OPERATOR, receipt["task_id"], receipt["attempt"], "absent")
+
+    old_revision = revision(service, "a")
+    result = projects.projects_edit_task(PROJECT, "a", old_revision, {
+        "repo": "org/other", "text": "Changed work",
+    }, "Change repository")
+    assert result["error"]["code"] == "conflict"
+    assert revision(service, "a") == old_revision
+    with Store(db=str(service.path)) as store:
+        entry = store.read(_board_key(PROJECT))["tasks"][0]
+    assert entry["repo"] == "org/repo" and entry["text"] == "Produce a"
+    assert projects.projects_edit_task(PROJECT, "a", old_revision, {
+        "repo": "org/repo", "text": "Changed work",
+    }, "Clarify work")["ok"]
+
+
+def test_edit_repository_after_reconciled_continuation_preserves_state(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    receipt = claim(service, "a")
+    job = submit(service, receipt)
+    service.clock.now += 61
+    continuation = AttemptContinuation(preserved_branch="work/a", session="previous-session")
+    service.reconcile_dispatch(
+        OPERATOR, receipt["task_id"], receipt["attempt"], "terminated", job_ref=job,
+        evidence_ref="provider-terminated", continuation=continuation,
+    )
+    old_revision = revision(service, "a")
+    with Store(db=str(service.path)) as store:
+        before = store.read(_board_key(PROJECT))["tasks"][0]
+    assert before["status"] == "todo" and before["attempt_continuation"] == continuation.model_dump(mode="json")
+
+    result = projects.projects_edit_task(PROJECT, "a", old_revision, {"repo": "org/other"}, "Move work")
+
+    assert result["error"]["code"] == "conflict"
+    with Store(db=str(service.path)) as store:
+        assert store.read(_board_key(PROJECT))["tasks"][0] == before
+
+
 def test_edit_rejects_invalid_dependencies_and_fields(queue):
     projects, service = queue
     admit(projects, [task("a"), task("b", dependency_ids=["a"])])
@@ -144,6 +224,19 @@ def test_edit_rejects_invalid_dependencies_and_fields(queue):
     for changes in ({"dependency_ids": ["b"]}, {"status": "done"}, {"tier": None}):
         assert projects.projects_edit_task(PROJECT, "a", old_revision, changes, "reason")["error"]["code"] == "invalid"
     assert revision(service, "a") == old_revision
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"repo": "not-a-slug"}, "repo must use owner/name format"),
+    ({"requested_placement": "remote"}, "invalid requested_placement: 'remote'"),
+    ({"requested_profile": "writer"}, "invalid requested_profile: 'writer'"),
+    ({"requested_network": "yes"}, "requested_network must be a boolean"),
+])
+def test_edit_dispatch_fields_use_plan_validation(queue, changes, message):
+    projects, service = queue
+    admit(projects, [task("a"), task("b")])
+    result = projects.projects_edit_task(PROJECT, "a", revision(service, "a"), changes, "route task")
+    assert result["error"] == {"code": "invalid", "message": message}
 
 
 def test_queue_metrics_groups_and_blocked_reasons(queue):
@@ -640,13 +733,29 @@ def test_missing_persistent_store_refuses(queue):
 
 def test_mark_landed_unblocks_failed_dependency(queue):
     projects, service = queue
-    admit(projects, [task("a", repo="org/repo"), task("b", dependency_ids=["a"])])
+    admit(projects, [
+        task("a", repo="org/repo"), task("b", dependency_ids=["a"]),
+        task("own-failure", dependency_ids=["a"]),
+    ])
     placement(service, "a")
     placement(service, "b")
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][1]["attempts"] = 2
+        board["tasks"][2].update(status="failed", error="own checks failed", attempts=1)
+        store.write(_board_key(PROJECT), board)
     receipt = claim(service, "a")
     job = submit(service, receipt)
     complete(service, receipt, evidence(service, receipt, job, state="blocked"), state="blocked")
+    assert service.block_failed_dependencies(OPERATOR, PROJECT) == [("b", "a")]
     assert ready(service) == []
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        assert board["tasks"][1]["attempts"] == 2
+        assert board["tasks"][1]["error"] == "dependency a failed"
+        assert board["tasks"][1]["failed_dependency_id"] == "a"
+        board["tasks"][1]["error"] = "dependency failure details changed"
+        store.write(_board_key(PROJECT), board)
     calls = []
     service.landing_check = lambda repo, url, sha: calls.append((repo, url, sha)) or True
     url = "https://github.com/org/repo/pull/1"
@@ -654,11 +763,79 @@ def test_mark_landed_unblocks_failed_dependency(queue):
     assert calls == [("org/repo", url, SHA)]
     assert result["landing"]["actor"] == OPERATOR.actor
     assert result["landing"]["reason"] == "Landed by lead"
+    assert result["landing"]["previous_status"] == "failed"
+    assert result["reopened_task_ids"] == ["b"]
     assert ready(service)[0]["task_id"] == f"{PROJECT}/b"
     with Store(db=str(service.path)) as store:
-        entry = store.read(_board_key(PROJECT))["tasks"][0]
+        entries = store.read(_board_key(PROJECT))["tasks"]
+        entry = entries[0]
         assert entry["status"] == "done" and entry["landing_evidence"] == result["landing"]
         assert entry["dispatches"][-1]["completion"]["result"]["state"] == "blocked"
+        assert entries[1]["status"] == "todo"
+        assert entries[1]["attempts"] == 2 and "failed_dependency_id" not in entries[1]
+        assert entries[2]["status"] == "failed" and entries[2]["error"] == "own checks failed"
+
+
+def test_mark_landed_unblocks_cancelled_dependency(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b", dependency_ids=["a"])])
+    placement(service, "b")
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0]["status"] = "cancelled"
+        board["tasks"][1].update(
+            status="failed", error="dependency a failed", failed_dependency_id="a",
+        )
+        store.write(_board_key(PROJECT), board)
+    service.landing_check = lambda *_: True
+
+    result = service.mark_landed(
+        OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "Merged after cancellation",
+    )
+
+    assert result["landing"]["previous_status"] == "cancelled"
+    assert result["reopened_task_ids"] == ["b"]
+    assert ready(service)[0]["task_id"] == f"{PROJECT}/b"
+
+
+def test_mark_landed_refuses_closed_task(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    with Store(db=str(service.path)) as store:
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][0]["status"] = "done"
+        store.write(_board_key(PROJECT), board)
+    service.landing_check = lambda *_: pytest.fail("closed tasks must not be checked")
+
+    with pytest.raises(TaskServiceError, match="failed, todo or cancelled"):
+        service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
+
+
+@pytest.mark.parametrize("disposition", ["obsolete", "superseded", "wrong_plan", "plan_revised"])
+def test_mark_landed_refuses_retired_task(queue, disposition):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b", dependency_ids=["a"])])
+    with Store(db=str(service.path)) as store:
+        if disposition == "plan_revised":
+            message, retired, _ = plan_edit.revise_plan(store, PROJECT, "Plan changed", [], keep=(1,))
+            assert retired == [0], message
+        else:
+            replacement = 1 if disposition == "superseded" else None
+            message = plan_edit.retire_task(
+                store, PROJECT, 0, "Produce a", "Plan changed", disposition, replacement,
+            )
+            assert "retired task 0" in message
+        board = store.read(_board_key(PROJECT))
+        board["tasks"][1].update(status="failed", error="dependency a failed", failed_dependency_id="a")
+        store.write(_board_key(PROJECT), board)
+        before = store.read(_board_key(PROJECT))
+        assert before["tasks"][0]["cancel_disposition"] == disposition
+    service.landing_check = lambda *_: pytest.fail("retired tasks must not be checked")
+
+    with pytest.raises(TaskServiceError, match=r"retired task.*cancel disposition"):
+        service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
+    with Store(db=str(service.path)) as store:
+        assert store.read(_board_key(PROJECT)) == before
 
 
 def test_mark_landed_refuses_unmerged_and_claimed(queue):
@@ -708,3 +885,4 @@ def test_mark_landed_requires_authority_and_handles_task_changes(queue):
     service.landing_check = lambda *_: True
     result = service.mark_landed(OPERATOR, PROJECT, "a", url, SHA, "reason")
     assert result["landing"]["merge_commit"] == SHA
+    assert result["landing"]["previous_status"] == "todo"

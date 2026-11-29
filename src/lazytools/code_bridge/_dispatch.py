@@ -32,6 +32,7 @@ from lazytools.code_bridge import (
     _store,
 )
 from lazytools.code_bridge._cloud import CloudError
+from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.code_bridge._lockfile import _pid_alive
 from lazytools.connectors.projects.tools import _resolve_store_db
 from lazytools.projects.admission import ENGINES, Engine
@@ -66,6 +67,7 @@ INFRA_ERRORS = (
     "service unavailable", "provider outage", "bad gateway", "gateway timeout",
     "failed to connect", "remote end hung up", "git remote", "missing task checkout",
     "network error", "http 502", "http 503", "http 504",
+    UNKNOWN_OUTCOME_MARKER,
 )
 BUDGET_ERRORS = (
     "quota exceeded", "quota exhausted", "insufficient quota", "insufficient_quota", "quota limit",
@@ -305,6 +307,8 @@ class Dispatcher:
             return {**task, "text": prompt, "resume_session": resume.get("session"),
                     "resume_native_id": resume["native_id"]}
         task = self._with_lessons(task)
+        failure = " ".join(str(resume.get("previous_failure") or "").split())[:1000]
+        failure_context = f" The engine failure was: {failure}." if failure else ""
         if check_failures:
             introduction = (
                 f"This is the escalation at tier {tier}. Review all previous acceptance failures below."
@@ -318,7 +322,7 @@ class Dispatcher:
                             f"\n\nPrevious work is kept on branch {branch}. Files it changed: "
                             f"{files or 'none'}. Its last commit message: {message or 'none'}.")
             prompt = (introduction + " Fix the cause in this checkout, rerun the failing checks and commit the fix."
-                      + warning + diff_summary + "\n\n" + "\n\n".join(failures)
+                      + failure_context + warning + diff_summary + "\n\n" + "\n\n".join(failures)
                       + "\n\nOriginal task\n" + str(task["text"]))
             return {**task, "text": prompt}
         if branch:
@@ -328,18 +332,25 @@ class Dispatcher:
             task = {**task, "text": (
                 "A previous attempt at this task was interrupted by the system. Its work is kept in this "
                 f"checkout (also on branch {branch}). Files it changed: {files or 'none'}. Its last "
-                f"commit message: {message}.{warning} Review that work, keep what is "
+                f"commit message: {message}.{failure_context}{warning} Review that work, keep what is "
                 "right and finish the task below.\n\n" + str(task["text"]))}
+        elif failure:
+            task = {**task, "text": (
+                "A previous attempt at this task was interrupted by the system."
+                f"{failure_context}\n\n" + str(task["text"]))}
         return task
 
     def _refused_resume(self, task: Task, job: dict[str, Any], continuation: dict[str, Any]) -> bool:
         """Settle a resume the bridge refused before submitting, then start a fresh conversation."""
         receipt = (task.dispatch or {})["receipt"]
         reason = str(job.get("error") or "resume refused").replace("\n", " ")
+        failure_reason = f"resume refused before submit: {reason}"
         self.service.fail_local_launch(
-            self.principal, task.task_id, receipt["claim_token"], f"resume refused before submit: {reason}",
+            self.principal, task.task_id, receipt["claim_token"], failure_reason,
             dispatcher_owner=receipt.get("dispatcher_owner"), failure_class="infra",
-            continuation=AttemptContinuation(**{**continuation, "native_id": None, "fresh": True}),
+            continuation=AttemptContinuation(**{
+                **continuation, "native_id": None, "fresh": True, "previous_failure": failure_reason,
+            }),
         )
         self._event("retry", task.task_id, f"resume failed: {reason} [infra]", job_id=job.get("job_id"))
         return True
@@ -640,7 +651,7 @@ class Dispatcher:
         if where == "cloud":
             assert self.cloud_placer is not None
             try:
-                decision, environment = self.cloud_placer(data, tier)
+                decision, environment = self.cloud_placer({**data, "task_id": task.task_id}, tier)
             except _dispatch_launch.RepositoryMismatch as exc:
                 if requested == "auto":
                     self._wait(task.task_id, f"no cloud environment: {exc}")
@@ -705,10 +716,18 @@ class Dispatcher:
             self.unsupported.add(task_id)
             self._event("failed", task_id, "cloud placement not supported by this launcher")
             return False
+        if self._latest_cloud_job(task_id) is not None:
+            return True
         if not self.launcher.cloud_free(engine):  # type: ignore[attr-defined]
             self._wait(task_id, "cloud concurrency limit reached")
             return False
         return True
+
+    def _latest_cloud_job(self, task_id: str, attempt: int | None = None) -> dict[str, Any] | None:
+        latest: Callable[[str, int | None], dict[str, Any] | None] | None = getattr(
+            self.launcher, "latest_cloud_job", None,
+        )
+        return latest(task_id, attempt) if latest is not None else None
 
     def _ready_tasks(self) -> dict[str, dict[str, Any]]:
         page = self.service.next_ready(self.principal, self.project_id, limit=100)
@@ -1000,6 +1019,12 @@ class Dispatcher:
                 self._event("deferred", task_id, str(release_exc))
                 return True
             return False
+        existing = self._latest_cloud_job(task_id, claim["attempt"])
+        if existing is not None:
+            job_ref = str(existing["job_id"])
+            self.service.record_submit(self.principal, task_id, token, job_ref)
+            self._event("reconciled", task_id, "adopted existing cloud task", job_id=job_ref)
+            return True
         try:
             job_ref = self.launcher.launch_cloud(  # type: ignore[attr-defined]
                 self._with_lessons({**summary, **task.data}), claim, job_id)
@@ -1114,7 +1139,14 @@ class Dispatcher:
             return True
         cwd = Path(str(job["cwd"])) if job.get("cwd") else None
         rejection = self._rejection_reason(job)
-        accepted = job.get("status") == "done" and not rejection
+        unknown_outcome = UNKNOWN_OUTCOME_MARKER in str(job.get("error") or "").casefold()
+        previous = AttemptContinuation.model_validate(continuation or {})
+        # The retry starts at the preserved tip. The task's original base still governs settlement.
+        recovery_base = previous.preserved_commit if previous.preserved_branch else "refs/tags/dispatch-base"
+        accepted = (job.get("status") == "done" or (
+            unknown_outcome and cwd is not None and recovery_base is not None
+            and _dispatch_workspace._has_new_commit(cwd, base=recovery_base, require_evidence=True)
+        )) and not rejection
         workspace_error = None
         if accepted and cwd is not None:
             workspace_error, merge_commit = _dispatch_workspace._conclude_workspace(cwd, task.task_id)
@@ -1166,7 +1198,6 @@ class Dispatcher:
             failure_reason = job_error if STALE_HEARTBEAT in job_error else "claim lease expired"
         else:
             failure_reason = job_error
-        previous = AttemptContinuation.model_validate(continuation or {})
         # Publish only after the lease and evidence checks; a failed publish fails the task.
         published: str | None = None
         if accepted and cwd is not None:
@@ -1202,13 +1233,18 @@ class Dispatcher:
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
-            resume_failed = (cls == "infra" and resumed and
+            retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
+                                                     or expired or workspace_error)
+            unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
+            resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))
             if cls == "budget":
                 followup = self._budget_retry(task, job, failure_reason)
             elif resume_failed:
-                followup = previous.model_copy(update={"native_id": None, "fresh": True})
-            elif cls == "infra" and not (publish_error or check_failure or needs_evidence or expired or workspace_error):
+                followup = previous.model_copy(update={
+                    "native_id": None, "fresh": True, "previous_failure": failure_reason,
+                })
+            elif retryable_infra:
                 followup = self._infra_retry(task)
             elif cls == "check" and cwd is not None and not expired:
                 followup = self._repair_retry(task, previous, failure_reason)
@@ -1224,13 +1260,14 @@ class Dispatcher:
         if followup and not resume_failed:
             engine = job.get("engine") or _routing.bridge_engine(receipt["engine_family"])
             native_id = _jobs._native_id(job)
-            if (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
+            if unsafe_session or (followup.escalation_tier and cls == "check") or task.data.get("review_of") or not (
                 _dispatch_launch.resumable({**job, "engine": engine}, getattr(self.launcher, "launch_mode", None))
             ):
                 native_id = None
             followup = followup.model_copy(update={
                 "session": job.get("session_name"), "native_id": native_id, "engine": engine,
                 "fresh": not bool(native_id),
+                "previous_failure": failure_reason if unsafe_session else followup.previous_failure,
                 "wait_for_budget": cls == "budget",
                 "not_before": followup.not_before if cls == "budget" else None,
                 **({
@@ -1652,7 +1689,10 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
         worktree_root=Path(args.worktree_root).resolve() if args.worktree_root else None,
         registry_db=registry_db, launch_mode=getattr(args, "launch_mode", None),
     )
-    router, cloud_placer = _routers(Path(args.db) if args.db else None, repo_roots, launcher.cloud_free)
+    router, cloud_placer = _routers(
+        Path(args.db) if args.db else None, repo_roots, launcher.cloud_free,
+        latest_cloud_job=getattr(launcher, "latest_cloud_job", None),
+    )
     config = _concurrency.load_config()
 
     def capacity(engine_family: str) -> int | None:
@@ -1672,6 +1712,8 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
                           json_events=bool(getattr(args, "json", False)),
                           knowledge_store=knowledge_store, land=bool(getattr(args, "land", False)),
                           stale_minutes=getattr(args, "stale_minutes", DEFAULT_STALE_MINUTES))
+        dispatcher._event("started", args.project,
+                          f"launch_mode={getattr(args, 'launch_mode', None) or 'auto'}")
         if lock is not None:
             def stop_requested() -> bool:
                 try:
@@ -1726,6 +1768,7 @@ def _cloud_environments(slug: str, config: _cloud.CloudConfig) -> tuple[dict[Eng
 
 def _routers(
     db_path: Path | None, repo_roots: dict[str, Path], cloud_free: Callable[[str], bool] | None = None,
+    *, latest_cloud_job: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> tuple[LocalRouter, CloudPlacer]:
     """The local quota router and the cloud placer used by `dispatch`."""
 
@@ -1755,8 +1798,12 @@ def _routers(
         environments, errors = _cloud_environments(slug, config)
         if not environments:
             raise NoCloudEnvironment(f"{slug}: {' | '.join(errors)}")
-        busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
-                for family in environments if cloud_free is not None and not cloud_free(family)}
+        # Adopting a provider handle uses the job's existing slot.
+        existing = latest_cloud_job(task["task_id"]) if latest_cloud_job is not None else None
+        busy = {}
+        if existing is None and cloud_free is not None:
+            busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
+                    for family in environments if not cloud_free(family)}
         preference, fallback = _routing_options(task)
         decision = _routing.choose(
             tier, cwd=os.getcwd(), db_path=db_path, respect_slots=False, available_engines=frozenset(environments),

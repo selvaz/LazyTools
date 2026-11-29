@@ -9,6 +9,7 @@ refusal.
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -578,3 +579,60 @@ def test_both_engines_get_web_access(tmp_path, repo, monkeypatch):
     _jobs.run_job(engine_name="codex", cwd=str(repo), task="y", root=str(tmp_path), db_path=db_path)
     assert script.kwargs["config"].codex.web_search == "live"
     assert script.kwargs["config"].codex.sandbox == "workspace-write"
+
+
+@pytest.fixture
+def linked_worktree(tmp_path):
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "init", "--initial-branch=main", str(main)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "initial"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main), "-c", "core.hideDotFiles=false",
+                    "worktree", "add", "-b", "job", str(linked)],
+                   check=True, capture_output=True)
+    return linked
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--detach"]])
+def test_codex_write_refuses_linked_worktree(tmp_path, linked_worktree, monkeypatch, capsys, extra_args):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    spawned = []
+    monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: spawned.append(argv) or 4321)
+    brief = tmp_path / "task.md"
+    brief.write_text("x", encoding="utf-8")
+    args = ["run", "--engine", "codex", "--cwd", str(linked_worktree), "--task", f"@{brief}", "--root", str(tmp_path),
+            "--db", str(tmp_path / "store.sqlite"), "--brief-checked", *extra_args]
+
+    assert cli.main(args) == 2
+    assert "linked Git worktree. Use a full clone." in capsys.readouterr().err
+    assert not script.engines
+    assert not spawned
+    assert not list(tmp_path.rglob("*.brief.md"))
+
+
+def test_codex_write_refuses_git_dir_outside_common_worktrees(tmp_path, linked_worktree, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    common_dir = tmp_path / "main" / ".git"
+    other_git_dir = tmp_path / "other-git-dir"
+    (common_dir / "worktrees" / linked_worktree.name).rename(other_git_dir)
+    (other_git_dir / "commondir").write_text(f"{common_dir.as_posix()}\n", encoding="utf-8")
+    (linked_worktree / ".git").write_text(f"gitdir: {other_git_dir.as_posix()}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"outside <common>/worktrees/\. Use a full clone"):
+        _jobs.run_job(engine_name="codex", cwd=str(linked_worktree), task="x", root=str(tmp_path),
+                      db_path=tmp_path / "store.sqlite")
+    assert not script.engines
+
+
+def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+
+    _jobs.run_job(engine_name="codex", cwd=str(repo), task="x", root=str(tmp_path),
+                  db_path=tmp_path / "store.sqlite")
+
+    assert script.kwargs["config"].codex.writable_roots is None

@@ -23,6 +23,7 @@ from lazytools.projects.records import get_project, touch_project_progress
 from lazytools.projects.task_fields import (
     Placement,
     plan_fields,
+    release_recovered_dependents,
     requested_placement,
     settle_failed_dependencies,
     task_id,
@@ -104,6 +105,7 @@ class AttemptContinuation(BaseModel):
     native_id: Nonempty | None = None  # its engine conversation; None starts a fresh one
     engine: Nonempty | None = None
     fresh: bool = False
+    previous_failure: str = ""  # infra context included in a fresh retry's brief
     check_failures: tuple[str, ...] = ()  # one diagnostic per verification retry already prepared
     escalation_tier: Nonempty | None = None
     infra_retries: int = 0
@@ -467,9 +469,11 @@ class ProjectTaskService:
         identifier = f"{project}/{task_id}"
 
         def eligible(task: BoardTask) -> str:
-            if (task.data.get("status") not in ("failed", "todo") or task.data.get("owner")
+            if task.data.get("status") == "cancelled" and task.data.get("cancel_disposition") is not None:
+                raise TaskServiceError("conflict", "Cannot mark a retired task with a cancel disposition as landed")
+            if (task.data.get("status") not in ("failed", "todo", "cancelled") or task.data.get("owner")
                     or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
-                raise TaskServiceError("conflict", "Task must be failed or todo and unclaimed")
+                raise TaskServiceError("conflict", "Task must be failed, todo or cancelled and unclaimed")
             repo = task.data.get("repo")
             if not isinstance(repo, str) or not repo:
                 raise TaskServiceError("invalid", "Task must specify a repository")
@@ -488,11 +492,13 @@ class ProjectTaskService:
             now = self.clock()
             landing = {"pr_url": pr_url, "merge_commit": merge_commit, "actor": principal.actor,
                        "reason": reason.strip(), "revision": revision, "at": now,
+                       "previous_status": task.data["status"],
                        "dispatch_count": len(task.data.get("dispatches", []))}
             task.data.update(status="done", completed_at=now, result=pr_url, error="", landing_evidence=landing)
+            reopened = release_recovered_dependents(task.board["tasks"])
             touch_project_progress(store, project)
             task.save(store, now)
-            return {"task_id": identifier, "landing": landing}
+            return {"task_id": identifier, "landing": landing, "reopened_task_ids": reopened}
 
     def edit_task(
         self, principal: TaskPrincipal, project: str, task_id: str, expected_revision: str,
@@ -501,13 +507,18 @@ class ProjectTaskService:
         """Edit an unclaimed task atomically and retain its identity and audit trail."""
         principal.require_role("orchestrator", "owner")
         principal.require_project(project)
-        allowed = {"text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches", "engine_preference"}
+        allowed = {
+            "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
+            "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
+        }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")
         try:
             fields = plan_fields({k: v for k, v in changes.items() if k not in ("text", "touches")})
             if set(fields) != set(changes) - {"text", "touches"}:
                 raise ValueError("Edited fields cannot be null")
+            if "repo" in fields and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", fields["repo"]):
+                raise ValueError("repo must use owner/name format")
             if "text" in changes:
                 if not isinstance(changes["text"], str) or not changes["text"].strip():
                     raise ValueError("text must be a nonempty string")
@@ -528,6 +539,8 @@ class ProjectTaskService:
             if (task.data.get("status") != "todo" or task.data.get("owner")
                     or task.data.get("claimed_at") is not None or task.data.get("active_queue_claim")):
                 raise TaskServiceError("conflict", "Task must be unclaimed and todo")
+            if "repo" in fields and fields["repo"] != task.data.get("repo") and task.data.get("dispatches"):
+                raise TaskServiceError("conflict", "Repository cannot change after a dispatch")
             previous = {key: task.data.get(key) for key in fields}
             task.data.update(fields)
             try:

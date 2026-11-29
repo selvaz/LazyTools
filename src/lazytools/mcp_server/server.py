@@ -120,12 +120,15 @@ UNSAFE_TOOL_PATTERNS: tuple[str, ...] = (
     "code_bridge_",
     # The writers of the ``pr`` provider: fix jobs, publication, applying and landing.
     "pr_navigate",
+    "pr_update",
     "bridge_publish",
     "bridge_apply",
     # The writers of the ``fleet`` provider: ticket decisions and job cancellation.
     "bridge_approve",
     "bridge_reject",
     "bridge_cancel",
+    "bridge_cloud_sync",
+    "bridge_resync",
     "dispatch_start",
     "dispatch_stop",
     # Session-name curation: changes what a name resumes (and so which
