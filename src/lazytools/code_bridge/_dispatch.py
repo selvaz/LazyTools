@@ -1193,7 +1193,11 @@ class Dispatcher:
             or (task.data.get("contract_id") and not verification_id)
         )
         expired = self._expired(receipt)
-        job_error = str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
+        operator_cancel = (
+            f"cancelled by operator (final): {job.get('cancel_reason') or 'requested cancellation'}"
+            if job.get("cancel_final") and job.get("status") == "interrupted" else None
+        )
+        job_error = operator_cancel or str(job.get("error") or job.get("status") or "job failed").replace("\n", " ")
         check_failure: str | None = None
         cls: FailureClass | None = None
         flaky: tuple[str, ...] = ()
@@ -1203,7 +1207,10 @@ class Dispatcher:
             if check_failure and cls == "budget" and not expired:
                 self._defer_check(task, job, check_failure)
                 return False
-        if rejection:
+        if operator_cancel:
+            accepted = False
+            failure_reason, cls = operator_cancel, "infra"
+        elif rejection:
             failure_reason, cls = rejection, "policy"
         elif check_failure:
             accepted = False
@@ -1252,7 +1259,7 @@ class Dispatcher:
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
             retryable_infra = cls == "infra" and not (publish_error or check_failure or needs_evidence
-                                                     or expired or workspace_error)
+                                                     or expired or workspace_error or operator_cancel)
             unsafe_session = retryable_infra and _dispatch_launch.uncertain_session_failure(failure_reason)
             resume_failed = (retryable_infra and resumed and
                              any(marker in failure_reason for marker in _dispatch_launch.RESUME_FAILURES))

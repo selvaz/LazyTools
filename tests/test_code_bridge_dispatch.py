@@ -1561,6 +1561,25 @@ def test_stale_heartbeat_cancels_and_retries_the_job(monkeypatch: pytest.MonkeyP
     assert any(event.startswith("retry p/A cancelled by operator: ") and "[infra]" in event for event in events)
 
 
+def test_final_operator_cancel_fails_without_retry() -> None:
+    service, events = FakeService(), []  # type: FakeService, list[str]
+    launcher = FakeLauncher(service)
+    dispatch = runner(service, launcher, events)
+    dispatch.pass_once()
+    launcher.jobs["job-A"].update(
+        status="interrupted", error="cancelled by operator: PR already merged\nworkspace: clean",
+        cancel_final=True, cancel_reason="PR already merged",
+    )
+
+    dispatch.pass_once()
+
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].failure_reason == "cancelled by operator (final): PR already merged"
+    assert service.reasons == []
+    assert launcher.launches == ["A"]
+    assert not any(event.startswith("retry ") for event in events)
+
+
 @pytest.mark.parametrize("status,heartbeat", [("running", 1_400), ("running", None), ("awaiting_approval", 1_000)])
 def test_dispatch_leaves_jobs_without_a_stale_running_heartbeat(status: str, heartbeat: float | None) -> None:
     service = FakeService()
@@ -2128,7 +2147,8 @@ def test_crash_without_a_recorded_conversation_retries_fresh_on_the_kept_work(
     dispatch, _, jobs, launched, events, _, clone = _retrying_dispatch(tmp_path, monkeypatch)
     dispatch.pass_once()
     (clone / "work.txt").write_text("half done\n")
-    jobs["job-A"].update(status="interrupted", error=f"cancelled by operator: {STALE_HEARTBEAT}", cwd=str(clone),
+    jobs["job-A"].update(status="interrupted", error="Codex App Server exited before completing the request",
+                         cwd=str(clone),
                          engine="codex", native_id=None)
     dispatch.pass_once()
     assert "preserved p/A dispatch-attempt/p/A/1" in events

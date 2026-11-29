@@ -876,6 +876,51 @@ def test_mark_landed_refuses_unmerged_and_claimed(queue):
         service.mark_landed(OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "reason")
 
 
+def test_mark_landed_releases_stale_dispatcher_claim(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    owner = {"instance_id": "dispatcher", "host": "host", "pid": 123, "started_at": None}
+    service.claim(
+        OPERATOR, f"{PROJECT}/a", revision(service, "a"), "dispatch", dispatcher_owner=owner,
+    )
+    service.clock.now += 61
+    service.landing_check = lambda *_: True
+
+    result = service.mark_landed(
+        OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "Already merged",
+    )
+
+    assert result["landing"]["previous_status"] == "claimed"
+    with Store(db=str(service.path)) as store:
+        entry = store.read(_board_key(PROJECT))["tasks"][0]
+    assert entry["status"] == "done"
+    assert entry["active_queue_claim"] is False
+    assert entry["owner"] is None and entry["claimed_at"] is None
+
+
+def test_mark_landed_releases_claim_for_cancelled_job(queue):
+    projects, service = queue
+    admit(projects, [task("a", repo="org/repo"), task("b")])
+    placement(service, "a")
+    receipt = claim(service, "a")
+    job = submit(service, receipt)
+    with Store(db=str(service.path)) as store:
+        store.write(
+            f"code-bridge:job:{job}",
+            {"job_id": job, "status": "interrupted", "error": "cancelled by operator: already merged"},
+        )
+    service.landing_check = lambda *_: True
+
+    service.mark_landed(
+        OPERATOR, PROJECT, "a", "https://github.com/org/repo/pull/1", SHA, "Already merged",
+    )
+
+    with Store(db=str(service.path)) as store:
+        entry = store.read(_board_key(PROJECT))["tasks"][0]
+    assert entry["status"] == "done" and entry["active_queue_claim"] is False
+
+
 def test_verify_landing_checks_github_response(monkeypatch):
     from lazytools.code_bridge import _gh
     from lazytools.projects.task_service import _verify_landing

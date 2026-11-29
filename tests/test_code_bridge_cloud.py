@@ -708,6 +708,16 @@ def test_cancel_cloud_job_failure_is_nonzero_and_keeps_tracking(cloud, monkeypat
     assert [job["job_id"] for job in _cloud.active_jobs(_store.build_store(cloud.db))] == [job_id]
 
 
+def test_final_cancel_cloud_job_records_intent(cloud, monkeypatch, capsys):
+    job_id = _submit(cloud, capsys)
+    monkeypatch.setattr(_cloud_stop, "stop", lambda *_: {"status": "stopped"})
+    assert cli.main(["cancel", job_id, "--final", "--reason", "merged", "--db", str(cloud.db)]) == 0
+    store = _store.build_store(cloud.db)
+    job = _jobs.find_job(store, _store.build_job_registry(store), job_id)
+    assert job["status"] == "interrupted"
+    assert job["cancel_final"] is True and job["cancel_reason"] == "merged"
+
+
 # --------------------------------------------------------------------------- #
 # concurrency
 # --------------------------------------------------------------------------- #
