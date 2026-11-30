@@ -20,7 +20,7 @@ from lazybridge.engines.codex.app_server import CodexAppServerClient
 from lazybridge.ext.approval import ApprovalQueue
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _engines, _jobs, _registry, _store, cli
+from lazytools.code_bridge import _engines, _jobs, _registry, _store, _usage, cli
 from lazytools.code_bridge._lockfile import JobLock, LockHeld
 
 
@@ -649,3 +649,53 @@ def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):
                   db_path=tmp_path / "store.sqlite")
 
     assert script.kwargs["config"].codex.writable_roots is None
+
+
+def test_usage_write_failure_does_not_prevent_terminal_result(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    fakes.install(monkeypatch)
+    db_path = tmp_path / "store.sqlite"
+    monkeypatch.setattr(
+        _store,
+        "record_usage",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("usage store unavailable")),
+    )
+
+    result = _jobs.run_job(
+        engine_name="codex", cwd=str(repo), task="done", root=str(tmp_path), db_path=db_path,
+    )
+
+    assert result.status == "done"
+    assert result.result_path is not None and result.result_path.read_text(encoding="utf-8") == "done"
+    with _store.build_store(db_path) as store:
+        assert _jobs.find_job(store, _store.build_job_registry(store), result.job_id)["status"] == "done"
+
+
+def test_session_cost_write_failure_does_not_prevent_terminal_result(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    fakes.install(monkeypatch)
+    db_path = tmp_path / "store.sqlite"
+
+    # Supplying usage through the envelope reaches the same settlement path
+    # without depending on the optional SDK's concrete message classes.
+    original = _usage.envelope_usage
+    monkeypatch.setattr(_usage, "envelope_usage", lambda engine, metadata: {
+        "input_tokens": 2, "output_tokens": 1,
+    } if engine == "claude" else original(engine, metadata))
+    monkeypatch.setattr(
+        _usage, "ClaudeUsage",
+        lambda: SimpleNamespace(tokens={}, total_cost_usd=0.25, record=lambda message: None),
+    )
+    monkeypatch.setattr(
+        _store, "settle_session_cost",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("session cost store unavailable")),
+    )
+
+    result = _jobs.run_job(
+        engine_name="claude", cwd=str(repo), task="done", root=str(tmp_path), db_path=db_path,
+    )
+
+    assert result.status == "done"
+    assert result.result_path is not None and result.result_path.read_text(encoding="utf-8") == "done"
+    with _store.build_store(db_path) as store:
+        assert _jobs.find_job(store, _store.build_job_registry(store), result.job_id)["status"] == "done"
