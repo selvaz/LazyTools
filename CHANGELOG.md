@@ -16,6 +16,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Used the project task title for pull requests opened by cloud-dispatched jobs, with the brief's first line as a fallback.
 - Made task `engine_preference` a hard routing constraint unless the task explicitly allows fallback.
 - Kept unnamed Claude jobs on a durable internal session so turn-limit continuations resume the failed request's conversation.
 - Isolated simultaneous quick-run branches, allowed stored quick-job results to be read, and told writers which Python interpreter runs required checks (#532).

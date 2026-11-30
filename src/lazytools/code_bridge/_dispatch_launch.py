@@ -552,9 +552,12 @@ class BridgeLauncher:
         brief = str(task["text"])
         if family == "codex" and (attempt := claim.get("attempt")) is not None:
             brief += f"\n\n{_cloud.dispatch_label(claim['task_id'], attempt, job_id)}"
+        first_line = next((line.strip() for line in str(task["text"]).splitlines() if line.strip()), "")
+        title = str(task.get("title") or "").strip() or first_line
         command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--where", "cloud", "--allow-cloud",
                    "--engine", "claude" if family == "claude_code" else family,
                    "--branch", _cloud.current_branch(repo), "--open-pr", "--land",
+                   f"--title={title}",
                    "--task-id", claim["task_id"], "--job-id", job_id,
                    "--cwd", str(repo), "--root", str(repo), "--task", brief,
                    "--tier", claim.get("tier") or task.get("tier") or "thinking", "--no-brief-check", "--json"]
