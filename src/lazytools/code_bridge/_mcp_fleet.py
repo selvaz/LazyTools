@@ -135,7 +135,7 @@ class FleetTools(CodeBridgeTools):
         """Inspect model availability without running the optional Claude probe."""
         return self._read_call(["models", "--json"])
 
-    def bridge_events(self, cursor: str = "", timeout_s: int = 0) -> Any:
+    def bridge_events(self, cursor: str = "", timeout_s: int = 0, projects: list[str] | None = None) -> Any:
         """Return bridge job events since ``cursor`` as ``{"events": [...], "cursor": "..."}``.
 
         Pass the returned cursor to the next call. An empty cursor starts "from now": jobs
@@ -143,7 +143,8 @@ class FleetTools(CodeBridgeTools):
         that happens between two calls is returned by the next call. With ``timeout_s`` (at
         most 60) the call waits that long for at least one event. Event kinds: ``approval``,
         ``done``, ``failed``, ``interrupted``, ``cancelled``, ``landed``. A cursor this tool
-        did not return is refused.
+        did not return is refused. ``projects`` also includes those projects' actionable
+        dispatcher events without changing the job-event selection.
         """
         from lazytools.code_bridge import _events
 
@@ -151,11 +152,17 @@ class FleetTools(CodeBridgeTools):
             raise ValueError("cursor must be text")
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, int) or not 0 <= timeout_s <= _EVENTS_MAX_WAIT:
             raise ValueError(f"timeout_s must be an integer from 0 to {_EVENTS_MAX_WAIT}")
+        if projects is None:
+            projects = []
+        if not isinstance(projects, list):
+            raise ValueError("projects must be a list of project names")
+        from lazytools.code_bridge._mcp_dispatch import DispatchTools
+        projects = list(dict.fromkeys(DispatchTools._project(project) for project in projects))
         if cursor:
             _events.decode_cursor(cursor)  # refuse a malformed cursor before reading any store
         deadline = time.monotonic() + timeout_s
         while True:
-            events, cursor = _events.poll(cursor)
+            events, cursor = _events.poll(cursor, projects=projects)
             remaining = deadline - time.monotonic()
             if events or remaining <= 0:
                 return {"events": events, "cursor": cursor}
