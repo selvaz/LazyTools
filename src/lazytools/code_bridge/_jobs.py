@@ -456,6 +456,7 @@ def run_job(
     job_id: str | None = None,
     routing: dict[str, Any] | None = None,
     timeout: float = _engines.DEFAULT_TIMEOUT,
+    max_turns: int = _engines.DEFAULT_CLAUDE_MAX_TURNS,
     max_continuations: int = DEFAULT_MAX_CONTINUATIONS,
     max_wall: float | None = None,
     wait_for_slot: bool = False,
@@ -487,6 +488,8 @@ def run_job(
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("--timeout must be a finite number greater than 0")
     timeout = float(timeout)
+    if type(max_turns) is not int or max_turns <= 0:
+        raise ValueError("--max-turns must be an integer greater than 0")
     if type(max_continuations) is not int or not 0 <= max_continuations <= MAX_CONTINUATIONS:
         raise ValueError(f"--max-continuations must be an integer from 0 to {MAX_CONTINUATIONS}")
     if max_wall is not None and (not math.isfinite(max_wall) or max_wall <= 0):
@@ -838,6 +841,7 @@ def run_job(
                 session_alias=session_name,
                 session_registry=session_registry,
                 timeout=timeout,
+                max_turns=max_turns,
                 temp_dir=temp_arg,
                 launch=launch,
                 on_activity=record_heartbeat,
@@ -907,8 +911,13 @@ def run_job(
                     raise RuntimeError("turn cleanup left pending approval tickets")
                 after = await asyncio.to_thread(_progress.snapshot, lock.cwd, job_branch)
                 evidence = await asyncio.to_thread(_progress.changes, lock.cwd, before, after)
+                turn_limited = (
+                    engine_name == "claude" and not env.ok and env.error is not None
+                    and "Reached maximum number of turns" in env.error.message
+                )
                 timed_out = not env.ok and env.error is not None and (
                     env.error.type == "TimeoutError" or "Turn timed out on durable thread" in env.error.message
+                    or turn_limited
                 )
                 handle = getattr(engine, "thread_id", None) or getattr(engine, "session_id", None)
                 refusal = independence_refusal(handle)

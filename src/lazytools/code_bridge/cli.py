@@ -254,6 +254,7 @@ def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
     ]
     argv += ["--task", args.task, "--job-id", job_id]
     argv += ["--timeout", str(args.timeout)]
+    argv += ["--max-turns", str(args.max_turns)]
     argv += ["--max-continuations", str(args.max_continuations)]
     if args.max_wall is not None:
         argv += ["--max-wall", str(args.max_wall)]
@@ -747,6 +748,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             raise ValueError("--timeout must be a finite number greater than 0")
+        if args.max_turns <= 0:
+            raise ValueError("--max-turns must be an integer greater than 0")
         if not 0 <= args.max_continuations <= _jobs.MAX_CONTINUATIONS:
             raise ValueError(f"--max-continuations must be an integer from 0 to {_jobs.MAX_CONTINUATIONS}")
         if args.max_wall is not None and (not math.isfinite(args.max_wall) or args.max_wall <= 0):
@@ -843,6 +846,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             job_id=args.job_id,
             routing=args.routing,
             timeout=args.timeout,
+            max_turns=args.max_turns,
             max_continuations=args.max_continuations,
             max_wall=args.max_wall,
             wait_for_slot=args.wait_for_slot,
@@ -2548,6 +2552,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=_jobs.DEFAULT_MAX_CONTINUATIONS,
         help="Automatic continuations after a timeout with committed/pushed progress (0-10, default: 3).",
+    )
+    run_p.add_argument(
+        "--max-turns",
+        type=int,
+        default=_engines.DEFAULT_CLAUDE_MAX_TURNS,
+        help=f"Claude agentic turns per invocation (default: {_engines.DEFAULT_CLAUDE_MAX_TURNS}).",
     )
     run_p.add_argument(
         "--max-wall",

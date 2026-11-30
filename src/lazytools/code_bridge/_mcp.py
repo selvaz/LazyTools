@@ -146,6 +146,7 @@ class CodeBridgeTools:
         task_id: str | None = None,
         claim_token: str | None = None,
         session: str | None = None,
+        max_turns: int = 60,
     ) -> dict[str, Any]:
         """Submit a coding job; returns at once with its ``job_id``."""
         from lazytools.code_bridge import _cloud, _cloud_place, _engines, _launch
@@ -156,6 +157,8 @@ class CodeBridgeTools:
             raise ValueError("a task may not start with '@' here (the CLI would read it as a file path)")
         if profile not in _launch.PROFILES or launch_mode not in _launch.MODES:
             return {"ok": False, "error": "Unknown bridge profile or launch mode", "exit_code": 2}
+        if type(max_turns) is not int or max_turns <= 0:
+            raise ValueError("max_turns must be an integer greater than 0")
         operation = "code_bridge_submit"
         parent = authorize(operation)
         cwd = cwd or (str(parent.folder) if parent else ".")
@@ -190,6 +193,8 @@ class CodeBridgeTools:
         except _cloud.CloudEnvUnmapped as exc:
             return {**exc.payload(), "exit_code": 2}
         argv = ["run", "--where", placement.where, "--cwd", cwd or ".", "--root", self._root, "--json"]
+        if placement.where == "local":
+            argv += ["--max-turns", str(max_turns)]
         argv += ["--profile", profile, "--launch-mode", launch_mode]
         if task.strip():
             argv += ["--task", task]

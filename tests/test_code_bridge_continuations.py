@@ -103,6 +103,44 @@ def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
     assert row(workspace, result)["continuations"] == 0
 
 
+def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatch):
+    calls = []
+
+    async def turn(engine, prompt, name):
+        engine.finish_turn()
+        calls.append((prompt, engine.handle))
+        if len(calls) == 1:
+            git(workspace, "commit", "--allow-empty", "-m", "checkpoint")
+            return Envelope.error_envelope(RuntimeError("Reached maximum number of turns (60)"))
+        return Envelope(payload="finished")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = _jobs.run_job(
+        engine_name="claude", cwd=str(workspace), root=str(workspace.parent), task="Done-when: tests pass",
+        db_path=workspace.parent / "jobs.sqlite",
+    )
+
+    assert result.status == "done"
+    assert calls == [("Done-when: tests pass", "claude-id-1"), (_jobs.CONTINUATION_PROMPT, "claude-id-1")]
+    assert row(workspace, result)["continuations"] == 1
+
+
+def test_claude_max_turns_without_commit_fails_no_progress(workspace, monkeypatch):
+    async def turn(engine, *args):
+        engine.finish_turn()
+        return Envelope.error_envelope(RuntimeError("Reached maximum number of turns (60)"))
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = _jobs.run_job(
+        engine_name="claude", cwd=str(workspace), root=str(workspace.parent), task="Done-when: tests pass",
+        db_path=workspace.parent / "jobs.sqlite",
+    )
+
+    assert result.status == "failed"
+    assert result.error.startswith("no progress: Reached maximum number of turns (60)")
+    assert row(workspace, result)["continuations"] == 0
+
+
 def test_done_with_uncommitted_file_gets_one_commit_continuation(workspace, monkeypatch):
     calls = []
 

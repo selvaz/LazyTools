@@ -252,6 +252,7 @@ def build_claude_engine(
     session_registry: SessionRegistry,
     launch: Launch,
     timeout: float = DEFAULT_TIMEOUT,
+    max_turns: int = DEFAULT_CLAUDE_MAX_TURNS,
     temp_dir: str | None = None,
     on_activity: Callable[..., None] | None = None,
 ) -> Any:
@@ -292,7 +293,7 @@ def build_claude_engine(
         file_roots=[cwd, temp_dir] if writable and temp_dir else [cwd],
         system=claude_writer_instructions(temp_dir) if extra and "Bash" in extra else None,
         web="web" in launch.policy.tools,
-        max_turns=DEFAULT_CLAUDE_MAX_TURNS,
+        max_turns=max_turns,
         session_id=session_id,
         session_alias=session_alias,
         session_registry=session_registry,

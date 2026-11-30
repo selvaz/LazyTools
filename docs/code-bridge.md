@@ -514,11 +514,18 @@ an empty baseline that would count historical commits as new work.
 | Timeout with a new commit or pushed ref → `checkpoint` → `running` | Resume the same durable thread with a fresh per-turn budget |
 | Timeout without a new commit or pushed ref → `failed` | Error begins `no progress:`; dirty files alone do not count |
 | Timeout with progress after the continuation budget is spent → `partial` | Committed work is retained for review |
+| Claude maximum-turns stop with progress → `checkpoint` → `running` | Handled like a timeout and resumed in the same session |
+| Claude maximum-turns stop without progress → `failed` | Error begins `no progress:` and includes the turn-limit reason |
 | Wall cap reached → `partial` after progress, otherwise `failed` | No further continuation starts |
 | Explicit cancellation or worker interruption → `interrupted` | Existing cancellation behavior |
 
 `run --max-continuations N` defaults to **3** automatic continuations after
 the initial turn; `0` disables continuation and **10** is the maximum.
+Claude Code uses at most **60** agentic turns per invocation by default.
+Set a positive integer with `run --max-turns N`, the `max_turns` field of
+`code_bridge_submit`, or a dispatcher task's `max_turns` field. Reaching this
+limit consumes the same continuation budget as a timeout, and `--max-wall`
+still bounds the whole job.
 Each continuation sends exactly:
 
 > continue from the last commit; re-read the brief's Done-when; do not redo committed steps
@@ -533,7 +540,7 @@ Git snapshots and commit probes run through `asyncio.to_thread`, keeping the
 event loop responsive. `wait` also reports a dead checkpoint owner from the
 job's stored pid when there is no detached pid file.
 Without a durable handle it records `partial` rather than starting
-a fresh thread. Non-timeout engine errors still fail normally.
+a fresh thread. Non-timeout and non-turn-limit engine errors still fail normally.
 
 `run --max-wall SECONDS` adds a total wall-clock budget (default **unlimited**).
 Approval and engine-slot waits count toward it; the next turn receives at

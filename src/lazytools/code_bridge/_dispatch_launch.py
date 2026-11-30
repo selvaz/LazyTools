@@ -366,6 +366,8 @@ class BridgeLauncher:
             command.extend(("--model", str(model)))
         if effort := claim.get("effort"):
             command.extend(("--effort", str(effort)))
+        if max_turns := task.get("max_turns"):
+            command.extend(("--max-turns", str(max_turns)))
         # Every attempt runs in a named conversation, so a retry can wake the same agent.
         session = str(task.get("resume_session") or f"dispatch-attempt-{claim.get('attempt', 1)}")
         if task.get("resume_native_id") and engine_family:
