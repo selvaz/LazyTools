@@ -13,6 +13,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 
 ## [0.17.2] - 2026-11-29

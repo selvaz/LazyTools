@@ -127,6 +127,11 @@ def plan_fields(task: dict[str, Any]) -> dict[str, Any]:
         if type(timeout) is not int or not 60 <= timeout <= 7200:
             raise ValueError("check_timeout_s must be an integer from 60 through 7200")
         fields["check_timeout_s"] = timeout
+    if "max_turns" in task:
+        max_turns = task["max_turns"]
+        if type(max_turns) is not int or max_turns <= 0:
+            raise ValueError("max_turns must be an integer greater than 0")
+        fields["max_turns"] = max_turns
     for name in ("dependency_ids", "acceptance_criteria", "checks", "touches"):
         if name in task:
             values = task[name]

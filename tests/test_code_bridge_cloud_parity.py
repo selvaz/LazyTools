@@ -1930,9 +1930,10 @@ def test_mcp_submit_validation_and_local_placement(cloud, capsys, monkeypatch):
     assert runner.argvs == []
     seen: dict = {}
     monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: seen.update(argv=argv) or 4242)
-    result = tools.code_bridge_submit("x", cwd=str(cloud.repo), engine="codex", where="local")
+    result = tools.code_bridge_submit("x", cwd=str(cloud.repo), engine="codex", where="local", max_turns=17)
     assert result["ok"] and result["pid"] == 4242 and result["placement"]["where"] == "local"
-    assert "--detach" in runner.argvs[-1] and seen["argv"][seen["argv"].index("--where") + 1] == "local"
+    assert "--detach" in runner.argvs[-1] and runner.argvs[-1][runner.argvs[-1].index("--max-turns") + 1] == "17"
+    assert seen["argv"][seen["argv"].index("--where") + 1] == "local"
 
 
 def test_mcp_tools_really_run_the_cli_in_a_child_process(cloud, monkeypatch):

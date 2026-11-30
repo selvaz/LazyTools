@@ -581,6 +581,19 @@ def test_both_engines_get_web_access(tmp_path, repo, monkeypatch):
     assert script.kwargs["config"].codex.sandbox == "workspace-write"
 
 
+def test_claude_max_turns_is_passed_to_engine(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    script = fakes.install(monkeypatch)
+
+    result = _jobs.run_job(
+        engine_name="claude", cwd=str(repo), task="x", root=str(tmp_path),
+        db_path=tmp_path / "store.sqlite", max_turns=17,
+    )
+
+    assert result.status == "done"
+    assert script.kwargs["max_turns"] == 17
+
+
 @pytest.fixture
 def linked_worktree(tmp_path):
     main = tmp_path / "main"

@@ -660,11 +660,12 @@ def test_launch_pins_the_claimed_engine_model_and_effort(tmp_path: Path, monkeyp
     monkeypatch.setattr(subprocess, "run", fake_run)
     claim = {"task_id": "p/A", "claim_token": "t", "effective_placement": "local", "engine_family": "claude_code",
              "model": "claude-opus-5-5", "effort": "high"}
-    launcher.launch({"text": "do it", "tier": "writing"}, claim)
+    launcher.launch({"text": "do it", "tier": "writing", "max_turns": 23}, claim)
     command, = (command for command in seen if command[0] == sys.executable)
     assert command[command.index("--engine") + 1] == "claude"
     assert command[command.index("--model") + 1] == "claude-opus-5-5"
     assert command[command.index("--effort") + 1] == "high"
+    assert command[command.index("--max-turns") + 1] == "23"
 
 
 def test_dependency_artifacts_are_merged_into_descendant_worktree(tmp_path: Path) -> None:

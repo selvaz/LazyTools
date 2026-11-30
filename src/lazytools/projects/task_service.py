@@ -535,6 +535,7 @@ class ProjectTaskService:
             "text", "title", "checks", "acceptance_criteria", "tier", "dependency_ids", "touches",
             "engine_preference", "repo", "requested_placement", "requested_profile", "requested_network",
             "check_timeout_s",
+            "max_turns",
         }
         if not reason.strip() or not changes or set(changes) - allowed:
             raise TaskServiceError("invalid", "A reason and supported changes are required")
