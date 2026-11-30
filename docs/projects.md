@@ -123,7 +123,9 @@ Set `engine_preference` (for example, `["codex", "claude"]`) and `fallback`
 field from the project unless they supply their own. Writer tiers prefer engines
 within weekly pace. When the preferred engine is busy and the only free
 alternatives project above 100%, dispatch waits by default. Set `fallback: allow`
-to let an otherwise eligible alternative run over pace.
+to let an otherwise eligible alternative run over pace. With `fallback: wait`,
+dispatch restricts placement to the task's `engine_preference` list; it waits
+rather than selecting an unlisted engine.
 
 The trusted execution host supplies placement evidence for the task revision,
 reserves the provider call with `begin_submit`, and records its job reference
