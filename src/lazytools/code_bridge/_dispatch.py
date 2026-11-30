@@ -1147,7 +1147,9 @@ class Dispatcher:
             launch_task = {**summary, **task.data}
             if not str(launch_task.get("title") or "").strip():
                 original_brief = str(launch_task["text"])
-                launch_task["title"] = next(iter(original_brief.splitlines()), "").strip()
+                launch_task["title"] = next(
+                    (line.strip() for line in original_brief.splitlines() if line.strip()), ""
+                )
             job_ref = self.launcher.launch_cloud(  # type: ignore[attr-defined]
                 self._with_lessons(launch_task), claim, job_id)
         except Exception as exc:
