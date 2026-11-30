@@ -54,13 +54,15 @@ def _channel(ticket: Any, *, consumed: bool = True) -> ApprovalChannel:
 
 
 class _AskGate:
-    def __init__(self, channel: ApprovalChannel) -> None:
+    def __init__(self, channel: ApprovalChannel, rendezvous: Any = None) -> None:
         self.channel = channel
+        self.rendezvous = rendezvous
 
     async def __call__(self, request: ApprovalRequest) -> ApprovalDecision:
         with self.channel.bind(request):
             allowed = await self.channel.ask("approve")
-        await asyncio.sleep(0)
+        if self.rendezvous is not None:
+            await self.rendezvous()
         return ApprovalDecision.allow() if allowed else ApprovalDecision.deny()
 
 
@@ -119,6 +121,16 @@ def test_failed_consume_and_missing_ticket_are_closed(case: str) -> None:
     assert result.message == "Action denied by approval gate"
 
 
+def test_cleanup_before_deadline_is_closed_not_expired() -> None:
+    ticket = SimpleNamespace(
+        approval_id="cleanup", status="expired", expires_at=datetime.now(UTC) + timedelta(minutes=1),
+    )
+
+    result = _run(_channel(ticket))
+
+    assert result.message == "Action denied by approval gate"
+
+
 def test_rejection_redacts_actor_and_secret_reason_and_truncates() -> None:
     ticket = SimpleNamespace(
         approval_id="secret",
@@ -166,6 +178,17 @@ def test_ceo_audit_prefix_is_not_shown_to_agent(reason: str, expected: str) -> N
     assert result.message == expected
 
 
+def test_non_ceo_audit_shaped_reason_is_not_parsed() -> None:
+    reason = "actor=operator mode=supervised class=push_branch: explain the change"
+    ticket = SimpleNamespace(
+        approval_id="operator", status="rejected", actor="owner", decision=None, reason=reason,
+    )
+
+    result = _run(_channel(ticket))
+
+    assert result.message == f"Rejected by owner: {reason}"
+
+
 def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
     expires = datetime.now(UTC) + timedelta(minutes=1)
     pending_one = SimpleNamespace(approval_id="r1", status="pending", expires_at=expires)
@@ -198,8 +221,18 @@ def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
     channel._submit = submit  # type: ignore[method-assign]
 
     async def run_both() -> tuple[ApprovalDecision, ApprovalDecision]:
-        first = RejectionReasonGate(_AskGate(channel))(_request("command one"))
-        second = RejectionReasonGate(_AskGate(channel))(_request("command two"))
+        both_resolved = asyncio.Event()
+        resolved = 0
+
+        async def rendezvous() -> None:
+            nonlocal resolved
+            resolved += 1
+            if resolved == 2:
+                both_resolved.set()
+            await both_resolved.wait()
+
+        first = RejectionReasonGate(_AskGate(channel, rendezvous))(_request("command one"))
+        second = RejectionReasonGate(_AskGate(channel, rendezvous))(_request("command two"))
         one, two = await asyncio.gather(first, second)
         return one, two
 
