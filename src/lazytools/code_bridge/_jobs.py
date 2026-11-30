@@ -787,7 +787,11 @@ def run_job(
         from lazybridge.engines.sessions import default_session_registry
 
         session_registry = default_session_registry()
-        native_id = session_registry.resolve(engine_name, resolved_cwd, session_name) if session_name else None
+        # Claude reports the native session id on failed SDK requests.  Give even
+        # unnamed jobs a private alias so LazyBridge retains that id and a
+        # turn-limit continuation can resume the conversation.
+        engine_session_name = session_name or (f"job-{job_id}" if engine_name == "claude" else None)
+        native_id = session_registry.resolve(engine_name, resolved_cwd, engine_session_name) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
             if (session_name and intentional_review and legacy and launch.policy.profile == "read"
@@ -838,7 +842,7 @@ def run_job(
                 model=model,
                 effort=effort,
                 session_id=native_id,
-                session_alias=session_name,
+                session_alias=engine_session_name,
                 session_registry=session_registry,
                 timeout=timeout,
                 max_turns=max_turns,

@@ -12,6 +12,8 @@ lazytools-code-bridge result <job-id> --json
 
 Retain the detached launch's job ID; launch a background waiter if the host supports it. A waiter timeout does not cancel the job. Poll pending tickets while waiting; inspect the command and reason and obtain any needed authorization. Then use `lazytools-code-bridge approve <approval-id>` or `lazytools-code-bridge reject <approval-id> --reason "reason"`. Tickets expire as rejections. Recover IDs with `lazytools-code-bridge jobs --all`; inspect with `lazytools-code-bridge status <job-id>`. Use the same `--db` on lifecycle commands if selecting a non-default store. Verify the resulting diff and tests yourself.
 
+Rejection reasons reach Claude and gated application-tool calls. Codex's app-server protocol accepts only `decline` for a native command or file-change approval response, with no message field, so a reason cannot be returned to Codex for those native approvals.
+
 Tiers are `basic`, `writing`, `thinking`, and `critical`; `route` previews quota-based selection without launching. `--engine codex` or `--engine claude` selects an engine directly, or restricts a tier. A session alias stays tied to its engine and repository. Run the reviewer after the writer finishes, because jobs share a repository lock:
 
 ```sh
