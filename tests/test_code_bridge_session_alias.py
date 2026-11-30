@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 
 from lazybridge import Agent
 from lazybridge.engines.claude_code import ClaudeCodeEngine, ClaudeSdkResult
 from lazybridge.engines.claude_code.sdk_client import ClaudeSdkRequestError
+from lazybridge.engines.sessions import SessionRegistry
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _engines, _jobs
@@ -62,7 +62,5 @@ def test_unnamed_claude_job_resumes_failed_request_session(tmp_path, monkeypatch
 
     assert result.status == "done", result.error
     assert client.resumes == [None, "claude-failed-session"]
-    sessions = json.loads((tmp_path / "sessions.json").read_text(encoding="utf-8"))
-    assert sessions["sessions"]["claude"][repo.resolve().as_posix()][f"job-{result.job_id}"]["native_id"] == (
-        "claude-failed-session"
-    )
+    registry = SessionRegistry(tmp_path / "sessions.json")
+    assert registry.resolve("claude", repo, f"job-{result.job_id}") == "claude-failed-session"
