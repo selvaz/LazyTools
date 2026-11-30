@@ -787,10 +787,24 @@ def run_job(
         from lazybridge.engines.sessions import default_session_registry
 
         session_registry = default_session_registry()
-        # Claude reports the native session id on failed SDK requests.  Give even
-        # unnamed jobs a private alias so LazyBridge retains that id and a
-        # turn-limit continuation can resume the conversation.
-        engine_session_name = session_name or (f"job-{job_id}" if engine_name == "claude" else None)
+        # Keep unnamed jobs out of the shared alias registry.  A private,
+        # in-memory binding lets the Claude engine learn the id reported by its
+        # own SDK request (including a failed request) for continuation without
+        # ever resolving or retaining a user-visible alias.
+        engine_session_name = session_name
+        engine_session_registry = session_registry
+        if engine_name == "claude" and session_name is None:
+            class JobSessionRegistry:
+                native_id: str | None = None
+
+                def resolve(self, *_args: Any) -> str | None:
+                    return self.native_id
+
+                def bind(self, _kind: str, _scope: str, _alias: str, native_id: str, **_kwargs: Any) -> None:
+                    self.native_id = native_id
+
+            engine_session_name = "job"
+            engine_session_registry = JobSessionRegistry()  # type: ignore[assignment]
         native_id = session_registry.resolve(engine_name, resolved_cwd, engine_session_name) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
@@ -843,7 +857,7 @@ def run_job(
                 effort=effort,
                 session_id=native_id,
                 session_alias=engine_session_name,
-                session_registry=session_registry,
+                session_registry=engine_session_registry,
                 timeout=timeout,
                 max_turns=max_turns,
                 temp_dir=temp_arg,

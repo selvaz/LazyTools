@@ -63,4 +63,27 @@ def test_unnamed_claude_job_resumes_failed_request_session(tmp_path, monkeypatch
     assert result.status == "done", result.error
     assert client.resumes == [None, "claude-failed-session"]
     registry = SessionRegistry(tmp_path / "sessions.json")
-    assert registry.resolve("claude", repo, f"job-{result.job_id}") == "claude-failed-session"
+    assert registry.entries("claude") == []
+
+
+def test_unnamed_claude_job_does_not_adopt_job_id_alias(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
+    script = fakes.install(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    registry = SessionRegistry(tmp_path / "sessions.json")
+    registry.bind("claude", repo, "job-caller-id", "unrelated-session")
+
+    result = _jobs.run_job(
+        engine_name="claude",
+        cwd=str(repo),
+        root=str(tmp_path),
+        task="Start fresh",
+        job_id="caller-id",
+        db_path=tmp_path / "jobs.sqlite",
+    )
+
+    assert result.status == "done", result.error
+    assert script.last.kwargs["session_id"] is None
+    assert script.last.kwargs["session_alias"] == "job"
+    assert registry.resolve("claude", repo, "job-caller-id") == "unrelated-session"
