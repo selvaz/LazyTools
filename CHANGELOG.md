@@ -14,7 +14,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
-- Delegated confined interpreter checks, local commits, read-only HTTPS GETs, and read-only compound commands to coding workers while retaining gates for external writes, credentials, and mutating network operations.
+- Delegated confined interpreter checks, local commits, configuration-free public HTTPS GETs, and read-only compound commands to coding workers. Reissued autonomy cards for the new Python forms and retained owner-only gates when credential, indirect-path, redirect, or external-write validation fails.
 - Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 

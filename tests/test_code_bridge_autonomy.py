@@ -81,7 +81,7 @@ def test_owner_can_select_autonomy_preset(tmp_path, provision_bridge_approver, c
 def test_packaged_autonomy_presets(preset, floor):
     assert _coder.delegated_classes("supervised", preset) == {
         "git_local", "git_push_job_branch", "gh_pr_create", "checks_in_checkout", "checkout_local",
-    } | ({"edit_in_checkout"} if preset == "solo-dev" else set())
+    } | ({"edit_in_checkout", "network_other"} if preset == "solo-dev" else set())
     assert _coder.delegated_classes("total", preset) == _coder_actions.TICKET_COMMANDS.keys() - floor
 
 
@@ -200,6 +200,21 @@ def test_real_read_only_compound_spends_one_card_per_segment(autonomy_registry, 
     )
 
 
+@pytest.mark.parametrize("command", [
+    'python -c "from pathlib import Path; print(Path(\'tracked.txt\').read_text())"',
+    'python -c "import urllib.request; print(urllib.request.urlopen(\'https://example.com/\').read())"',
+    "curl -q https://example.com/ | head -n 4",
+])
+def test_supervised_solo_dev_cards_cover_routine_python_and_https(
+    autonomy_registry, command,
+):
+    cwd, registry = autonomy_registry
+    (cwd / "tracked.txt").write_text("fixture", encoding="utf-8")
+    assert configure(registry, "supervised", "--preset", "solo-dev") == 0
+    channel = channel_for(registry, cwd, "routine-commands")
+    assert isinstance(channel._submit(request(cwd, command), command), CardApproval)
+
+
 def test_git_format_card_requires_a_subcommand_wide_grant(autonomy_registry):
     cwd, registry = autonomy_registry
     assert configure(registry, "supervised") == 0
@@ -280,6 +295,22 @@ def test_compound_ticket_preserves_owner_authority(autonomy_registry, preset, ti
     with pytest.raises(_registry.OwnerDecisionRequired, match=r"class delete_files"):
         registry.decide(ticket, "approved", "ceo", None, ceo=True)
     assert registry.inspect(ticket.approval_id).status == "pending"
+
+
+@pytest.mark.parametrize("command", [
+    "curl -q -o ../outside https://example.com/data",
+    'python -c "print(open(\'.netrc\').read())"',
+])
+def test_failed_workspace_validation_keeps_owner_authority(autonomy_registry, command):
+    cwd, registry = autonomy_registry
+    (cwd / ".netrc").write_text("machine example.com login secret", encoding="utf-8")
+    assert configure(registry, "total", "--preset", "solo-dev") == 0
+    channel = channel_for(registry, cwd, "invalid-routine")
+
+    ticket, _ = channel._submit(request(cwd, command), command)
+    assert ticket.request.payload["ticket_class"] == "unknown"
+    with pytest.raises(_registry.OwnerDecisionRequired, match="class unknown"):
+        registry.decide(ticket, "approved", "ceo", None, ceo=True)
 
 
 def test_compound_directory_changes_require_literal_checkout_paths(autonomy_registry):
@@ -696,9 +727,8 @@ def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
     outside.mkdir()
     (outside / "notes.txt").write_text("x", encoding="utf-8")
     commands = {
-        "git status > ../status.txt": "checks_in_checkout",
-        f"python -m pytest -q > {(outside / 'out.txt').as_posix()}": "checks_in_checkout",
-        f"cat src/mod.py > {(temp / 'copy.txt').as_posix()}": "checks_in_checkout",
+        "git status > ../status.txt": "unknown",
+        f"python -m pytest -q > {(outside / 'out.txt').as_posix()}": "unknown",
         "git fetch origin": "network_other",
         "git ls-remote origin": "network_other",
         "curl -q https://example.com/": "network_other",
@@ -709,10 +739,12 @@ def test_checks_outside_the_class_stay_pending(checks_channel, tmp_path):
         "arbitrary-command --help": "unknown",
         "python -c \"import os; os.remove('src/mod.py')\"": "unknown",
         "python -m pip install example": "package_install",
-        "sed -n 1w src/mod.py": "checks_in_checkout",
-        "sed 1p src/mod.py": "checks_in_checkout",
+        "sed -n 1w src/mod.py": "unknown",
+        "sed 1p src/mod.py": "unknown",
         "git status; rm -rf src": "delete_files",
     }
+    temp_output = f"cat src/mod.py > {(temp / 'copy.txt').as_posix()}"
+    assert isinstance(channel._submit(request(cwd, temp_output), temp_output), CardApproval)
     for command, kind in commands.items():
         decision = channel._submit(request(cwd, command), command)
         assert isinstance(decision, tuple) and decision[0].status == "pending", command

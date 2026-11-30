@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shutil
@@ -45,6 +46,7 @@ _PYTHON_MODULES = {"compileall", "pytest", "ruff", "mypy", "unittest", "venv"}
 COMMANDS = tuple(dict.fromkeys((
     *_READS, ("git", "worktree"), ("git", "add"), ("git", "commit"),
     *(("python", "-m", module) for module in sorted(_PYTHON_MODULES)),
+    ("python", "-c"), ("python3", "-c"),
     ("rm",), ("remove-item",), ("mkdir",), ("bridge-edit",),
 )))
 
@@ -117,11 +119,12 @@ TICKET_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
     ),
     "network_other": (
         ("git", "ls-remote"), ("git", "fetch"), ("git", "clone"), *sorted(_GH_READS), ("curl",),
+        ("python", "-c"), ("python3", "-c"),
     ),
     "production_task": (("schtasks",), ("start-scheduledtask",)),
     "payment_or_external_post": (("gh", "pr", "comment"), ("gh", "issue", "comment"), ("gh", "issue", "create")),
     # After delete_files, so rm and Remove-Item classify there unless every target is in the temp dir.
-    "checks_in_checkout": (*_CHECKS, ("rm",), ("remove-item",)),
+    "checks_in_checkout": (*_CHECKS, ("python", "-c"), ("python3", "-c"), ("rm",), ("remove-item",)),
     "edit_in_checkout": (("bridge-edit",),),
     "workspace_tools": tuple(command for command in COMMANDS if command[0] not in {"gh", "python"} and command not in {
         ("git", "add"), ("git", "commit"), ("rm",), ("remove-item",), ("bridge-edit",), *_CHECKS,
@@ -165,6 +168,12 @@ def _public_https_url(value: str) -> bool:
     try:
         parsed = urlsplit(value)
         host = parsed.hostname or ""
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            return False
         return (
             parsed.scheme == "https" and parsed.username is None and parsed.password is None
             and "." in host and not host.startswith(".") and not host.endswith(".")
@@ -177,11 +186,15 @@ def _public_https_url(value: str) -> bool:
 
 def _curl_get(argv: list[str]) -> bool:
     """Recognize curl invocations that can only perform a read-only HTTPS GET."""
+    # Curl reads user and system configuration unless -q is the very first
+    # option.  Later occurrences are too late to suppress those files.
+    if argv[1:2] != ["-q"]:
+        return False
     urls = []
-    index = 1
+    index = 2
     while index < len(argv):
         arg = argv[index]
-        if arg in {"-q", "-s", "--silent", "-S", "--show-error", "-i", "--include", "-L", "--location"}:
+        if arg in {"-s", "--silent", "-S", "--show-error", "-i", "--include"}:
             index += 1
         elif arg in {"-m", "--max-time", "-A", "--user-agent", "-o", "--output"}:
             if index + 1 >= len(argv):
@@ -317,7 +330,7 @@ def _args(
     python_literal = re.fullmatch(r'([^ ]*python(?:3|\.exe)?) +-c +"(.+)"', command, re.IGNORECASE)
     if python_literal and (
         _PYTHON_LOCAL_READ.fullmatch(python_literal[2]) or _PYTHON_HTTPS_GET.fullmatch(python_literal[2])
-    ):
+    ) and not any(character in python_literal[2] for character in ("$", "`", "\\")):
         return [python_literal[1], "-c", python_literal[2]], redirects, shell
     source_caret = "__LAZYTOOLS_SOURCE_CARET__"
     protected = re.sub(
@@ -834,6 +847,12 @@ class Workspace:
         return (cwd,)
 
     def _read(self, argv: list[str], cwd: Path) -> tuple[Path, ...] | None:
+        if argv[0] == "head" and (
+            (len(argv) == 2 and re.fullmatch(r"-[0-9]+", argv[1]))
+            or (len(argv) == 3 and argv[1] == "-n" and argv[2].isdigit())
+        ):
+            # A pipeline-only head reads stdin; the numeric limit is not a path.
+            return (cwd,)
         if argv[0] == "gh" or ("-R" in argv[1:] and argv[0] == "grep") or (
             os.name == "nt" and argv[0] != "git" and any("," in arg for arg in argv[1:])
         ):
@@ -914,7 +933,9 @@ class Workspace:
         if module == "compileall":
             while args and args[0] in {"-q", "-f"}:
                 args = args[1:]
-            compile_paths = tuple(_scope(arg, cwd, (self.cwd,)) for arg in args if not arg.startswith("-"))
+            if not args or any(arg.startswith("-") for arg in args):
+                return None
+            compile_paths = tuple(_scope(arg, cwd, (self.cwd,)) for arg in args)
             return tuple(path for path in compile_paths if path is not None) if compile_paths and all(compile_paths) else None
         if module == "ruff" and args[:1] == ["check"]:
             args = args[1:]
@@ -1074,7 +1095,10 @@ class Workspace:
             ):
                 return None
             powershell = request.provider == "codex"
-            parsed = _args(command, powershell=powershell, allow_redirects=kind == "checks_in_checkout")
+            parsed = _args(
+                command, powershell=powershell,
+                allow_redirects=kind in {"checks_in_checkout", "network_other"},
+            )
             if parsed is None:
                 return None
             argv, redirects, shell = parsed
@@ -1092,7 +1116,10 @@ class Workspace:
                 targets = self._redirect_targets(redirects, cwd, powershell=powershell)
                 if shell and any(target is None or not target.is_relative_to(self.cwd) for target in targets):
                     return None
-                paths = (*paths, *targets)
+                # The command parser already validated all read operands. A
+                # redirected check/network action affects only output files,
+                # which may live in the separately card-scoped job temp root.
+                paths = targets or paths
             if kind == "checks_in_checkout" and argv[0] in {"rm", "remove-item"} and not all(
                 path is not None and self.temp is not None and path.is_relative_to(self.temp) for path in paths
             ):
@@ -1131,7 +1158,7 @@ class Workspace:
                 (i for i, arg in enumerate(argv) if arg in {"-o", "--output"}), None,
             )) is not None:
                 output = self._write(argv[index + 1], cwd)
-                return (cwd, output) if output is not None else None
+                return (output,) if output is not None else None
             return (cwd,)
         if (
             kind == "production_task" and os.name == "nt"
