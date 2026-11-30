@@ -649,12 +649,14 @@ def run_job(
         ) -> RunResult:
             approval_registry.revoke_coder_hand(job_id)
             if usage:
-                cost = claude_usage.total_cost_usd
-                session_id = getattr(engine, "session_id", None) if engine_name == "claude" else None
-                if cost is not None and session_id and settled_cost[0] is None:
-                    settled_cost[0] = _store.settle_session_cost(store, engine_name, session_id, cost)
                 project_store = None
                 try:
+                    cost = claude_usage.total_cost_usd
+                    session_id = getattr(engine, "session_id", None) if engine_name == "claude" else None
+                    if cost is not None and session_id and settled_cost[0] is None:
+                        settled_cost[0] = _store.settle_session_cost(
+                            store, engine_name, session_id, cost, prior_session_id=native_id
+                        )
                     if claim is not None and claim.service.path is not None:
                         project_store = _store.build_store(Path(claim.service.path))
                     _store.record_usage(

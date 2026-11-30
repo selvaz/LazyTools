@@ -19,6 +19,8 @@ class ClaudeUsage:
     tokens: dict[str, int] = field(default_factory=dict)
     total_cost_usd: float | None = None
     _responses: dict[str, dict[str, int]] = field(default_factory=dict)
+    _finalized_responses: set[str] = field(default_factory=set)
+    _final_output_tokens: int = 0
 
     def record(self, message: Any) -> None:
         kind = type(message).__name__
@@ -38,21 +40,27 @@ class ClaudeUsage:
             self._rebuild_tokens()
         elif kind == "ResultMessage":
             # Result usage is authoritative for output, which can still grow
-            # after the last streamed AssistantMessage.
+            # after the last streamed AssistantMessage. Each result covers
+            # one SDK query, so continuations must add rather than replace it.
             final_output = _integer(usage.get("output_tokens"))
             if final_output or "output_tokens" in usage:
-                self.tokens["output_tokens"] = final_output
+                self._final_output_tokens += final_output
+                self._finalized_responses.update(self._responses)
+                self._rebuild_tokens()
         raw_cost = getattr(message, "total_cost_usd", None)
         if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and raw_cost >= 0:
             self.total_cost_usd = float(raw_cost)
 
     def _rebuild_tokens(self) -> None:
-        final_output = self.tokens.get("output_tokens") if not self._responses else None
         self.tokens = {}
         for response in self._responses.values():
             add_usage(self.tokens, response)
-        if final_output is not None:
-            self.tokens["output_tokens"] = final_output
+        pending_output = sum(
+            response["output_tokens"]
+            for key, response in self._responses.items()
+            if key not in self._finalized_responses
+        )
+        self.tokens["output_tokens"] = self._final_output_tokens + pending_output
 
 
 
@@ -64,9 +72,13 @@ def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
     so subtract the counter immediately before the final turn context.
     """
     candidates = list((codex_home / "sessions").rglob(f"*{thread_id}*.jsonl"))
+    candidates.extend(codex_home.glob(f"codex-*/sessions/**/*{thread_id}*.jsonl"))
     if not candidates:
         return 0
-    path = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
+    try:
+        path = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
+    except OSError:
+        return 0
     baseline = latest = 0
     seen_final_turn = False
     try:
@@ -82,7 +94,9 @@ def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
         payload = record.get("payload") if isinstance(record, dict) else None
         info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
         total = info.get("total_token_usage") if isinstance(info, dict) else None
-        value = _integer(total.get("reasoning_output_tokens")) if isinstance(total, dict) else 0
+        if not isinstance(total, dict):
+            continue
+        value = _integer(total.get("reasoning_output_tokens"))
         if index < final_context:
             baseline = value
         else:

@@ -23,10 +23,39 @@ def test_codex_reasoning_is_recovered_from_real_rollout_shape(tmp_path) -> None:
         {"type": "turn_context", "payload": {"turn_id": "second"}},
         {"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"reasoning_output_tokens": 19}}}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "message": "done"}},
     ]
     rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
 
     assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 12
+
+
+def test_codex_reasoning_finds_governed_child_home(tmp_path) -> None:
+    thread_id = "019abc-governed"
+    rollout = tmp_path / "codex-random" / "sessions" / "2026" / f"rollout-{thread_id}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+        "total_token_usage": {"reasoning_output_tokens": 9},
+    }}}), encoding="utf-8")
+
+    assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 9
+
+
+def test_codex_reasoning_ignores_rollout_removed_during_discovery(tmp_path, monkeypatch) -> None:
+    thread_id = "019abc-removed"
+    rollout = tmp_path / "sessions" / f"rollout-{thread_id}.jsonl"
+    rollout.parent.mkdir()
+    rollout.write_text("{}", encoding="utf-8")
+    original_stat = type(rollout).stat
+
+    def raced_stat(path, *args, **kwargs):
+        if path == rollout:
+            raise FileNotFoundError(path)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(rollout), "stat", raced_stat)
+
+    assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 0
 
 
 def test_claude_usage_deduplicates_revisions_and_uses_final_output() -> None:
@@ -66,6 +95,23 @@ def test_claude_usage_deduplicates_revisions_and_uses_final_output() -> None:
         "output_tokens": 12,
     }
     assert aggregate.total_cost_usd == 0.42
+
+
+def test_claude_usage_adds_final_output_across_continuation_queries() -> None:
+    AssistantMessage = type("AssistantMessage", (), {})
+    ResultMessage = type("ResultMessage", (), {})
+    aggregate = _usage.ClaudeUsage()
+    for response_id, streamed_output, final_output in (("first", 2, 5), ("continuation", 3, 7)):
+        assistant = AssistantMessage()
+        assistant.message_id = response_id
+        assistant.usage = {"input_tokens": 10, "output_tokens": streamed_output}
+        result = ResultMessage()
+        result.usage = {"output_tokens": final_output}
+        aggregate.record(assistant)
+        aggregate.record(result)
+
+    assert aggregate.tokens == {"input_tokens": 20, "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 0, "output_tokens": 12}
 
 
 def test_recorded_usage_creates_claimed_row_in_separate_project_store() -> None:
@@ -114,3 +160,21 @@ def test_resumed_claude_session_records_only_incremental_cost() -> None:
 
     assert _store.settle_session_cost(store, "claude", "session-1", 0.40) == 0.40
     assert _store.settle_session_cost(store, "claude", "session-1", 0.50) == pytest.approx(0.10)
+
+
+def test_first_observation_of_preexisting_claude_session_establishes_baseline() -> None:
+    store = Store()
+
+    assert _store.settle_session_cost(
+        store, "claude", "session-old", 2.50, prior_session_id="session-old"
+    ) == 0.0
+    assert _store.settle_session_cost(store, "claude", "session-old", 2.75) == pytest.approx(0.25)
+
+
+def test_resumed_claude_session_can_return_a_new_session_id() -> None:
+    store = Store()
+    assert _store.settle_session_cost(store, "claude", "session-old", 0.40) == 0.40
+
+    assert _store.settle_session_cost(
+        store, "claude", "session-new", 0.50, prior_session_id="session-old"
+    ) == pytest.approx(0.10)

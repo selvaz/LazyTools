@@ -146,12 +146,27 @@ def record_usage(
     raise RuntimeError(f"could not record usage for project job {job_id}: concurrent updates did not settle")
 
 
-def settle_session_cost(store: Any, engine: str, session_id: str, cumulative_usd: float) -> float:
+def settle_session_cost(
+    store: Any,
+    engine: str,
+    session_id: str,
+    cumulative_usd: float,
+    *,
+    prior_session_id: str | None = None,
+) -> float:
     """Return this job's increment and advance a session's cumulative cost."""
     key = f"code-bridge:session-cost:{engine}:{session_id}"
     for _ in range(20):
         raw = store.read(key)
-        previous = raw.get("total_cost_usd", 0.0) if isinstance(raw, dict) else 0.0
+        previous_raw = raw
+        if not isinstance(previous_raw, dict) and prior_session_id is not None:
+            previous_raw = store.read(f"code-bridge:session-cost:{engine}:{prior_session_id}")
+        # A resumed session first seen by this version has an unknowable
+        # pre-job baseline. Anchor it at the observed cumulative total rather
+        # than charging the current job for the session's lifetime spend.
+        previous = previous_raw.get("total_cost_usd", cumulative_usd) if isinstance(previous_raw, dict) else (
+            cumulative_usd if prior_session_id is not None else 0.0
+        )
         previous = float(previous) if isinstance(previous, (int, float)) else 0.0
         updated = {"total_cost_usd": max(previous, cumulative_usd)}
         if store.compare_and_swap(key, raw, updated):

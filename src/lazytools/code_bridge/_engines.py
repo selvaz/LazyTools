@@ -199,7 +199,9 @@ def build_codex_engine(
                 result = await super().run(progress=progress, **kwargs)
                 thread_id = getattr(result, "thread_id", None)
                 if on_usage is not None and thread_id:
-                    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+                    home = state_dir if launch.report is not None else Path(
+                        os.environ.get("CODEX_HOME", Path.home() / ".codex")
+                    )
                     on_usage({"reasoning_tokens": _usage.codex_reasoning_tokens(home, thread_id)})
                 return result
             finally:
