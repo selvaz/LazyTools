@@ -13,6 +13,10 @@ Two guard rails the CLI does not need but an MCP caller does:
 * a task may not start with ``@``: the CLI reads ``@path`` as "task text from
   that file", which would let a caller read any file the server can.
 
+Results for quick-path jobs are the sole root-check exception: quick records
+carry their originating repository and are returned directly from the store,
+without invoking the CLI or polling a cloud provider.
+
 Cloud jobs need ``allow_cloud=true`` (the CLI's ``--allow-cloud``). Cloud
 results reach the repository only through the local landing step, whose checks
 are the same whether it is invoked by ``apply``, ``land`` or ``cloud-sync``.
@@ -255,12 +259,18 @@ class CodeBridgeTools:
         if not cwd:
             raise PolicyDenied(operation, "The job has no recorded working directory.")
         outside_root = not Path(cwd).resolve().is_relative_to(Path(self._root))
-        if outside_root and verb != "result":
+        quick_source = job.get("quick_source")
+        verified_quick = (
+            verb == "result"
+            and isinstance(quick_source, str)
+            and Path(quick_source).resolve().is_relative_to(Path(self._root))
+        )
+        if outside_root and not verified_quick:
             raise PolicyDenied(operation, "The job is outside the code root.")
-        # Quick jobs deliberately use isolated clones under the system temp
-        # directory.  A persisted result is safe to read once its store record
-        # has been found; authorize against the provider root rather than
-        # treating that temporary clone as a new caller-selected path.
+        # A verified quick job ran in an isolated temporary clone, but its
+        # originating repository was inside this provider's root.  Return the
+        # already-persisted record: invoking `result` could poll a cloud job
+        # and mutate durable state, which an out-of-root exception must not do.
         record_operation(operation, Path(self._root) if outside_root else Path(cwd))
         context = current_task()
         if parent is not None:
@@ -270,6 +280,8 @@ class CodeBridgeTools:
                 context.task_id, context.attempt, context.actor,
             ):
                 raise PolicyDenied(operation, "The job does not match the authenticated task attempt.")
+        if outside_root:
+            return {"ok": True, **job}
         return self._call([verb, str(job["job_id"]), "--json"], QUERY_TIMEOUT)
 
     def code_bridge_status(self, job_id: str) -> dict[str, Any]:
