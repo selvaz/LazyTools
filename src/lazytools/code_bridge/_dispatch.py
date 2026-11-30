@@ -30,6 +30,7 @@ from lazytools.code_bridge import (
     _jobs,
     _launch,
     _lockfile,
+    _registry,
     _routing,
     _store,
 )
@@ -1063,6 +1064,8 @@ class Dispatcher:
                     elif review.get("verdict") == "no-blocking":
                         self._event("reviewed", task.task_id,
                                     f"verdict=no-blocking pr={job['pr_url']} head={head}", job_id=job_ref)
+                        self._merge_reviewed_pr(task, review_cwd, job_ref, str(job["pr_url"]),
+                                                head, review.get("verdict"))
                     else:
                         detail = review.get("body") or "independent review found blocking issues"
                         previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
@@ -1374,6 +1377,8 @@ class Dispatcher:
                 elif review.get("verdict") == "no-blocking":
                     self._event("reviewed", task.task_id,
                                 f"verdict=no-blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+                    self._merge_reviewed_pr(task, cwd, str(job_ref), previous.cloud_pr_url,
+                                            head, review.get("verdict"))
                 else:
                     detail = review.get("body") or "independent review found blocking issues"
                     if self._repair_retry(task, previous, detail):
@@ -1459,6 +1464,30 @@ class Dispatcher:
             return self.launcher.job(_dispatch_launch.local_job_id(receipt["claim_token"]))
         return self.launcher.find(task.task_id, receipt["attempt"])
 
+    def _merge_reviewed_pr(self, task: Task, cwd: Path, job_ref: str, pr_url: str,
+                           head: str, verdict: str | None) -> None:
+        """Attempt an owner-authorized merge after any successful review path."""
+        if not self.auto_merge:
+            return
+        match = re.search(r"/(?:pull)/(\d+)(?:$|[/?#])", pr_url)
+        try:
+            if match is None:
+                raise RuntimeError("could not determine pull request number")
+            registry = getattr(self.launcher, "registry_db", None)
+            merged, detail, merge_head = _auto_merge.attempt(
+                cwd, int(match.group(1)), Path(registry) if registry else None,
+                reviewed_head=head, review_verdict=verdict,
+            )
+            if merged:
+                self._event("merged", task.task_id,
+                            f"pr={pr_url} sha={merge_head} card={detail}", job_id=job_ref)
+            else:
+                self._event("merge-held", task.task_id,
+                            f"pr={pr_url} reason={detail}", job_id=job_ref)
+        except Exception as exc:
+            self._event("merge-held", task.task_id,
+                        f"pr={pr_url} reason={' '.join(str(exc).split())[:500]}", job_id=job_ref)
+
     def _land_settled(self) -> None:
         """Land accepted tasks, including publication left pending by a previous process."""
         landings, self.landings = self.landings, []
@@ -1497,25 +1526,7 @@ class Dispatcher:
                 elif review.get("verdict") == "no-blocking":
                     self._event("reviewed", task.task_id,
                                 f"verdict=no-blocking pr={pr_url} head={head}", job_id=job_ref)
-                    if self.auto_merge:
-                        match = re.search(r"/(?:pull)/(\d+)(?:$|[/?#])", pr_url)
-                        try:
-                            if match is None:
-                                raise RuntimeError("could not determine pull request number")
-                            merged, detail, merge_head = _auto_merge.attempt(
-                                cwd, int(match.group(1)),
-                                Path(registry) if (registry := getattr(self.launcher, "registry_db", None)) else None,
-                                reviewed_head=head, review_verdict=review.get("verdict"),
-                            )
-                            if merged:
-                                self._event("merged", task.task_id,
-                                            f"pr={pr_url} sha={merge_head} card={detail}", job_id=job_ref)
-                            else:
-                                self._event("merge-held", task.task_id,
-                                            f"pr={pr_url} reason={detail}", job_id=job_ref)
-                        except Exception as exc:
-                            self._event("merge-held", task.task_id,
-                                        f"pr={pr_url} reason={' '.join(str(exc).split())[:500]}", job_id=job_ref)
+                    self._merge_reviewed_pr(task, cwd, job_ref, pr_url, head, review.get("verdict"))
                 else:
                     detail = review.get("body") or "independent review found blocking issues"
                     failures = (*previous.check_failures, detail)
@@ -1929,6 +1940,13 @@ def dispatch(args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _approval_registry(args: argparse.Namespace, projects_db: str | None) -> Path | None:
+    """Resolve the merge-card registry exactly as owner card issuance does."""
+    explicit = getattr(args, "registry_db", None)
+    job_db = Path(args.db) if getattr(args, "db", None) else None
+    return _registry.isolated_path(job_db, explicit) or _registry._registry_path(projects_db)
+
+
 def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None = None, identity: str = "") -> int:
     store_db = _resolve_store_db(None)
     principal = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", projects=(args.project,))
@@ -1946,7 +1964,8 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
         if not separator or not slug or not path:
             raise ValueError("--repo-root must be SLUG=PATH")
         repo_roots[slug] = Path(path).resolve()
-    registry_db = str(args.registry_db) if getattr(args, "registry_db", None) else None
+    registry_path = _approval_registry(args, store_db)
+    registry_db = str(registry_path) if registry_path is not None else None
     launcher = _dispatch_launch.BridgeLauncher(
         args.db, principal, args.project, repo_roots=repo_roots,
         worktree_root=Path(args.worktree_root).resolve() if args.worktree_root else None,

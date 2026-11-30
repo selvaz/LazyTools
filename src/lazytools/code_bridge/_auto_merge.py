@@ -24,6 +24,7 @@ from lazytools.projects.task_store import transaction
 MERGE_ACTION = "merge"
 MERGE_CARDS_KEY = "code-bridge:merge-cards"
 MERGE_TIERS: dict[str, CardTier] = {MERGE_ACTION: "sensitive"}
+MERGE_GATE_TIMEOUT_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -172,10 +173,15 @@ def attempt(cwd: Path, pr: int, registry: Path | None, *, reviewed_head: str | N
         return False, "merge card change limits do not match", head
     if card.gate:
         try:
-            checked = subprocess.run((*card.gate, repo, str(pr)), cwd=registry.parent, check=False)
+            checked = subprocess.run((*card.gate, repo, str(pr)), cwd=registry.parent, check=False,
+                                     timeout=MERGE_GATE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return False, "repository merge gate timed out", head
         except OSError as exc:
             return False, f"repository merge gate could not run: {exc}", head
         if checked.returncode:
             return False, "repository merge gate refused", head
+    if card not in _live_cards(registry):
+        return False, "selected merge card is no longer live", head
     _gh(cwd, "pr", "merge", str(pr), "--merge", "--match-head-commit", head)
     return True, card.card.card_id, head

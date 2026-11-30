@@ -108,6 +108,23 @@ def test_holds_when_repository_gate_refuses(
     assert _auto_merge.attempt(Path.cwd(), 42, registry)[1] == "repository merge gate refused"
 
 
+def test_gate_times_out_and_card_is_revalidated_before_merge(
+    fake: tuple[Path, list[tuple[str, ...]], dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry, calls, _ = fake
+    selected = card(gate=("safe_merge",))
+    live = [[selected], []]
+    monkeypatch.setattr(_auto_merge, "_live_cards", lambda _path: live.pop(0))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0))
+    assert _auto_merge.attempt(Path.cwd(), 42, registry)[1] == "selected merge card is no longer live"
+    assert not any(call[:2] == ("pr", "merge") for call in calls)
+
+    monkeypatch.setattr(_auto_merge, "_live_cards", lambda _path: [selected])
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(
+        subprocess.TimeoutExpired(args[0], kwargs["timeout"])))
+    assert _auto_merge.attempt(Path.cwd(), 42, registry)[1] == "repository merge gate timed out"
+
+
 def test_review_requires_authenticated_author_and_protocol_marker(fake: Any) -> None:
     registry, _, current = fake
     current["comments"][0]["author"]["login"] = "attacker"
