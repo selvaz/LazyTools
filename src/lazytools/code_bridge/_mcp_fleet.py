@@ -23,9 +23,12 @@ class FleetTools(CodeBridgeTools):
 
     _is_lazy_tool_provider = True
 
-    def __init__(self, root: str | None = None, *, allow_write: bool = False) -> None:
+    def __init__(
+        self, root: str | None = None, *, allow_write: bool = False, projects_db: str | None = None,
+    ) -> None:
         super().__init__(root)
         self._allow_write = allow_write
+        self._projects_db = projects_db
 
     @staticmethod
     def _safe_text(name: str, value: str) -> str:
@@ -162,7 +165,7 @@ class FleetTools(CodeBridgeTools):
             _events.decode_cursor(cursor)  # refuse a malformed cursor before reading any store
         deadline = time.monotonic() + timeout_s
         while True:
-            events, cursor = _events.poll(cursor, projects=projects)
+            events, cursor = _events.poll(cursor, projects=projects, projects_db=self._projects_db)
             remaining = deadline - time.monotonic()
             if events or remaining <= 0:
                 return {"events": events, "cursor": cursor}

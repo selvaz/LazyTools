@@ -970,7 +970,11 @@ def _fleet(allow_write: bool = False, *, data_source: dict[str, Any] | None = No
     from lazytools.code_bridge._mcp_fleet import FleetTools
 
     config = data_source or {}
-    return FleetTools(root=config.get("code_root") or os.environ.get("LAZYTOOLS_CODE_ROOT"), allow_write=allow_write)
+    return FleetTools(
+        root=config.get("code_root") or os.environ.get("LAZYTOOLS_CODE_ROOT"),
+        allow_write=allow_write,
+        projects_db=config.get("projects_store_db"),
+    )
 
 
 @_register("knowledge")

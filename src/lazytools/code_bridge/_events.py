@@ -107,10 +107,32 @@ def wait_event(job: dict[str, Any], event: str, approval: dict[str, Any] | None 
 
 
 def dispatch_log_offset(project: str, projects_db: str | None = None) -> int:
-    """Return the current end of a project's dispatcher log."""
+    """Return the end of the last complete record in a project's dispatcher log."""
     projects_db = _resolve_store_db(projects_db)
     path = _store.results_dir() / f"dispatch-{_dispatch.owner_lock(project, projects_db).path.stem}.jsonl"
-    return path.stat().st_size if path.exists() else 0
+    try:
+        with path.open("rb") as log:
+            log.seek(0, 2)
+            end = log.tell()
+            if end == 0:
+                return 0
+            log.seek(end - 1)
+            if log.read(1) == b"\n":
+                return end
+            # Attachment during a write must retain the whole incomplete record. Dispatcher
+            # records are small, but scan in blocks so an unexpectedly long line stays bounded.
+            position = end
+            while position:
+                start = max(0, position - 8192)
+                log.seek(start)
+                block = log.read(position - start)
+                newline = block.rfind(b"\n")
+                if newline >= 0:
+                    return start + newline + 1
+                position = start
+            return 0
+    except FileNotFoundError:
+        return 0
 
 
 def read_dispatch_events(
@@ -200,7 +222,10 @@ def iter_events(
     if state.follow:  # pick up every job created after this stream began, even one already finished
         for job in _jobs.list_jobs(store, all_jobs=True):
             job_id = str(job["job_id"])
-            if job_id not in state.watched and job_id not in state.history:
+            in_projects = not state.projects or any(
+                str(job.get("task_id") or "").startswith(project + "/") for project in state.projects
+            )
+            if in_projects and job_id not in state.watched and job_id not in state.history:
                 state.watched.append(job_id)
     jobs = {job_id: _jobs.find_job(store, registry, job_id) for job_id in state.watched}
 
@@ -335,12 +360,14 @@ def decode_cursor(cursor: str) -> WatchState:
                       projects=list(projects), dispatch_offsets=dict(dispatch_offsets))
 
 
-def _start_state(db_path: Path | None, registry_db: Path | None, projects: Collection[str] = ()) -> WatchState:
+def _start_state(
+    db_path: Path | None, registry_db: Path | None, projects: Collection[str] = (), projects_db: str | None = None,
+) -> WatchState:
     """The "from now" state: like ``wait-any --follow``'s startup snapshot."""
     from lazytools.code_bridge import cli  # deferred: cli imports this module
 
     state = WatchState(watched=[], follow=True, started_at=time.time(), projects=list(projects),
-                       dispatch_offsets={project: dispatch_log_offset(project) for project in projects})
+                       dispatch_offsets={project: dispatch_log_offset(project, projects_db) for project in projects})
     store = _store.build_store(db_path)
     jobs = _jobs.list_jobs(store, all_jobs=True)
     for job in jobs:
@@ -357,7 +384,7 @@ def _start_state(db_path: Path | None, registry_db: Path | None, projects: Colle
 
 def poll(
     cursor: str = "", *, db_path: Path | None = None, registry_db: Path | None = None,
-    projects: Collection[str] = (),
+    projects: Collection[str] = (), projects_db: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Return the events since ``cursor`` and the cursor to pass next time.
 
@@ -368,7 +395,7 @@ def poll(
     with the previous cursor. A cursor this function did not produce raises
     :class:`CursorError`. The computation only reads the stores.
     """
-    state = decode_cursor(cursor) if cursor else _start_state(db_path, registry_db, projects)
+    state = decode_cursor(cursor) if cursor else _start_state(db_path, registry_db, projects, projects_db)
     if cursor and list(projects) != state.projects:
         raise CursorError("cursor belongs to different projects")
     store = _store.build_store(db_path)
@@ -384,7 +411,7 @@ def poll(
     ))
     for project in state.projects:
         found, state.dispatch_offsets[project] = read_dispatch_events(
-            project, state.dispatch_offsets.get(project, 0),
+            project, state.dispatch_offsets.get(project, 0), projects_db,
         )
         events.extend(found)
     known = set(by_id) | set(state.watched)

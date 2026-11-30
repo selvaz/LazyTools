@@ -73,6 +73,20 @@ def test_bridge_events_project_cursor_resumes_without_duplicates(project_env):
     assert third["events"] == []
 
 
+def test_bridge_events_uses_configured_projects_store(project_env, monkeypatch):
+    _db, log = project_env
+    # The MCP configuration must win even when the process environment points elsewhere.
+    configured_db = log.parent.parent / "projects.sqlite"
+    monkeypatch.setenv("LAZYTOOLS_PROJECTS_STORE_DB", str(log.parent / "wrong.sqlite"))
+    tools = FleetTools(projects_db=str(configured_db))
+    first = tools.bridge_events(projects=["p"])
+    log.write_text('{"kind":"published","task_id":"p/task"}\n', encoding="utf-8")
+
+    assert tools.bridge_events(cursor=first["cursor"], projects=["p"])["events"] == [
+        {"kind": "published", "task_id": "p/task", "source": "dispatcher"},
+    ]
+
+
 def test_wait_any_without_project_keeps_job_only_behavior(project_env, capsys):
     db, log = project_env
     _job(db, "job")
@@ -81,3 +95,64 @@ def test_wait_any_without_project_keeps_job_only_behavior(project_env, capsys):
     assert cli.main(["wait-any", "job", "--timeout", "0", "--db", str(db)]) == 3
     assert capsys.readouterr().out == ""
 
+
+def test_project_wait_does_not_pick_up_unrelated_new_job(project_env, monkeypatch, capsys):
+    db, _log = project_env
+    created = False
+
+    def create_unrelated(_seconds: float) -> None:
+        nonlocal created
+        if not created:
+            created = True
+            _job(db, "unrelated", status="done", task_id="other/task")
+
+    monkeypatch.setattr(cli.time, "sleep", create_unrelated)
+    assert cli.main(["wait-any", "--project", "p", "--timeout", "0.01", "--db", str(db)]) == 3
+    assert capsys.readouterr().out == ""
+
+
+def test_explicit_follow_does_not_replay_existing_project_jobs(project_env, capsys):
+    db, _log = project_env
+    _job(db, "watched", task_id="p/watched")
+    _job(db, "historical", status="done", task_id="p/historical")
+
+    assert cli.main([
+        "wait-any", "watched", "--project", "p", "--loop", "--follow",
+        "--timeout", "0", "--db", str(db),
+    ]) == 3
+    assert capsys.readouterr().out == ""
+
+
+def test_wait_any_cursor_resumes_combined_dispatch_stream(project_env, capsys):
+    db, log = project_env
+    assert cli.main(["wait-any", "--project", "p", "--cursor", "--timeout", "0", "--db", str(db)]) == 3
+    cursor = json.loads(capsys.readouterr().out)["cursor"]
+    log.write_text(
+        '{"kind":"published","task_id":"p/one"}\n'
+        '{"kind":"landed","task_id":"p/two"}\n',
+        encoding="utf-8",
+    )
+
+    assert cli.main([
+        "wait-any", "--project", "p", "--cursor", cursor, "--timeout", "0", "--db", str(db),
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [event["task_id"] for event in payload["events"]] == ["p/one", "p/two"]
+
+    assert cli.main([
+        "wait-any", "--project", "p", "--cursor", payload["cursor"], "--timeout", "0", "--db", str(db),
+    ]) == 3
+    assert json.loads(capsys.readouterr().out)["events"] == []
+
+
+def test_bridge_events_attachment_retains_partial_dispatch_record(project_env):
+    _db, log = project_env
+    log.write_bytes(b'{"kind":"published",')
+    tools = FleetTools()
+    initial = tools.bridge_events(projects=["p"])
+    with log.open("ab") as stream:
+        stream.write(b'"task_id":"p/task"}\n')
+
+    assert tools.bridge_events(cursor=initial["cursor"], projects=["p"])["events"] == [
+        {"kind": "published", "task_id": "p/task", "source": "dispatcher"},
+    ]
