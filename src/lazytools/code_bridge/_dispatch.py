@@ -824,6 +824,19 @@ class Dispatcher:
         # service checks the current owner and lease when committing settlement.
         return not receipt.get("dispatcher_owner") and receipt.get("lease_expires_at", float("inf")) <= self.clock()
 
+    def _expired_after_review(self, task: Task, receipt: dict[str, Any]) -> bool:
+        """Check a fresh durable snapshot before acting on a review verdict."""
+        if not receipt.get("dispatcher_owner"):
+            return self._expired(receipt)
+        current = next((row for row in self.task_reader(self.service, self.project_id)
+                        if row.task_id == task.task_id), None)
+        if current is None or current.dispatch is None:
+            return True
+        current_receipt = current.dispatch.get("receipt", {})
+        return (current_receipt.get("claim_token") != receipt.get("claim_token")
+                or current_receipt.get("dispatcher_owner") != self.owner
+                or current_receipt.get("lease_expires_at", 0) <= self.clock())
+
     def _orphan_expired(self, dispatch: dict[str, Any], receipt: dict[str, Any]) -> bool:
         now = self.clock()
         created = float(dispatch.get("created_at", 0))
@@ -996,6 +1009,7 @@ class Dispatcher:
         failure: str | None
         cls: FailureClass | None = None
         followup = None
+        review_repair_event: tuple[str, str] | None = None
         flaky: tuple[str, ...] = ()
         rejection = "" if recorded else self._rejection_reason(job)
         if recorded:  # restarted after recording: the evidence decides, the checks are not run again
@@ -1060,7 +1074,7 @@ class Dispatcher:
                     review = ({"status": "unavailable", "detail": "mixed authorship"} if author is None else
                               self.launcher.independent_review(  # type: ignore[attr-defined]
                                   review_cwd, job_ref, author, base, head, str(job["pr_url"])))
-                    expired = self._expired(receipt)
+                    expired = self._expired_after_review(task, receipt)
                     if review["status"] == "unavailable":
                         self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
                     elif review.get("verdict") == "no-blocking":
@@ -1083,8 +1097,9 @@ class Dispatcher:
                                 "wait_for_budget": False, "not_before": None,
                             })
                             failure, cls = detail, "check"
-                            self._event("review-repair", task.task_id,
-                                        f"verdict=blocking pr={job['pr_url']} head={head}", job_id=job_ref)
+                            review_repair_event = (
+                                f"verdict=blocking pr={job['pr_url']} head={head}", job_ref,
+                            )
                             self._record_lesson(task, "review repair", detail)
                         else:
                             self._event("review-blocked", task.task_id,
@@ -1107,6 +1122,9 @@ class Dispatcher:
             failure_reason=failure, pr_url=job.get("pr_url"), land_failure=land_failure or None,
             failure_class=cls, continuation=followup, flaky_checks=flaky,
         )
+        if review_repair_event is not None and settled.continuation is not None:
+            detail, event_job_ref = review_repair_event
+            self._event("review-repair", task.task_id, detail, job_id=event_job_ref)
         if settled.state == "accepted":
             self._event("published", task.task_id, settled.pr_url or str(job["pr_url"]), job_id=job_ref)
         self._report_settlement(task, settled, settled.failure_reason or "cloud job failed")
@@ -1370,6 +1388,7 @@ class Dispatcher:
         # to its PR branch and therefore never enters _settle_cloud again.  Run
         # the independent review here so every repaired head receives the same
         # bounded review/repair cycle as the original cloud head.
+        review_repair_event: tuple[str, str] | None = None
         if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
                 and previous.cloud_pr_url):
             try:
@@ -1382,7 +1401,7 @@ class Dispatcher:
                     review = self.launcher.independent_review(  # type: ignore[attr-defined]
                         cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
                     )
-                expired = self._expired(receipt)
+                expired = self._expired_after_review(task, receipt)
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
                 elif review.get("verdict") == "no-blocking":
@@ -1395,9 +1414,9 @@ class Dispatcher:
                     detail = review.get("body") or "independent review found blocking issues"
                     if self._repair_retry(task, previous, detail) and not expired:
                         accepted, failure_reason, cls = False, detail, "check"
-                        self._event("review-repair", task.task_id,
-                                    f"verdict=blocking pr={previous.cloud_pr_url} head={head}",
-                                    job_id=str(job_ref))
+                        review_repair_event = (
+                            f"verdict=blocking pr={previous.cloud_pr_url} head={head}", str(job_ref),
+                        )
                         self._record_lesson(task, "review repair", detail)
                     else:
                         accepted, failure_reason, cls = False, detail, "check"
@@ -1469,6 +1488,9 @@ class Dispatcher:
             pr_url=previous.cloud_pr_url if accepted else None,
             failure_class=cls, continuation=followup, flaky_checks=flaky,
         )
+        if review_repair_event is not None and settled.continuation is not None:
+            detail, event_job_ref = review_repair_event
+            self._event("review-repair", task.task_id, detail, job_id=event_job_ref)
         self._report_settlement(task, settled, failure_reason)
         if settled.state == "accepted" and landing is not None and not receipt.get("dispatcher_owner"):
             self.landings.append((task, Path(landing.cwd), landing.branch, str(job_ref), list(landing.checks)))

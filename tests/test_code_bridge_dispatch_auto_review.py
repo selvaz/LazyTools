@@ -498,6 +498,7 @@ def cloud_review_dispatch(
     launcher.remove_cloud_checkout = lambda cwd: removed.append(cwd)  # type: ignore[attr-defined]
     run = runner(service, launcher, events)
     run.auto_review = True
+    receipt["dispatcher_owner"] = run.owner
     task = Task("p/A", "rev", "claimed", service.rows["A"], dispatch)
     return run, service, task, events, prepared, removed
 
@@ -572,10 +573,17 @@ def test_expired_cloud_review_does_not_auto_merge(tmp_path: Path, monkeypatch: A
 
 
 def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Path) -> None:
-    run, service, task, _events, prepared, removed = cloud_review_dispatch(
+    run, service, task, events, prepared, removed = cloud_review_dispatch(
         tmp_path,
         {"status": "reviewed", "verdict": "blocking", "body": "fix this"},
     )
+    conclude = run._conclude
+
+    def observe_conclude(*args: Any, **kwargs: Any) -> Any:
+        assert not any(event.startswith("review-repair p/A") for event in events)
+        return conclude(*args, **kwargs)
+
+    run._conclude = observe_conclude  # type: ignore[method-assign]
 
     assert run._settle_cloud(task) is True
     assert service.rows["A"]["status"] == "todo"
@@ -586,6 +594,7 @@ def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Pat
     assert continuation["engine"] == "codex"
     assert prepared == [tmp_path]
     assert removed == []
+    assert any(event.startswith("review-repair p/A") for event in events)
 
 
 def test_relanded_cloud_job_reviews_only_change_from_moved_base(tmp_path: Path) -> None:

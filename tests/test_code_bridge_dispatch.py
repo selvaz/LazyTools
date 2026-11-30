@@ -85,7 +85,7 @@ class FakeService:
         self.claims[name] = {"state": "submitted", "job_ref": f"job-{name}", "receipt": receipt}
         return {"claim": receipt, "claim_active": True}
 
-    def record_completion_evidence(self, *args: Any) -> None:
+    def record_completion_evidence(self, *args: Any, **_kwargs: Any) -> None:
         self.evidence.append(args[-1])
 
     def complete(self, _principal: Any, identifier: str, _token: str, _key: str,
