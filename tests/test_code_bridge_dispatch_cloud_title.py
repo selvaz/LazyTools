@@ -18,6 +18,7 @@ PRINCIPAL = TaskPrincipal(actor="code-bridge-dispatch", role="orchestrator", pro
     [
         ("Board task title", "Board task title"),
         (None, "Brief first line"),
+        ("--help", "--help"),
     ],
 )
 def test_cloud_dispatch_passes_task_title_with_first_line_fallback(
@@ -47,5 +48,4 @@ def test_cloud_dispatch_passes_task_title_with_first_line_fallback(
     )
 
     command, = commands
-    assert command[command.index("--title") + 1] == expected
-
+    assert f"--title={expected}" in command

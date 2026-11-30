@@ -557,7 +557,7 @@ class BridgeLauncher:
         command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--where", "cloud", "--allow-cloud",
                    "--engine", "claude" if family == "claude_code" else family,
                    "--branch", _cloud.current_branch(repo), "--open-pr", "--land",
-                   "--title", title,
+                   f"--title={title}",
                    "--task-id", claim["task_id"], "--job-id", job_id,
                    "--cwd", str(repo), "--root", str(repo), "--task", brief,
                    "--tier", claim.get("tier") or task.get("tier") or "thinking", "--no-brief-check", "--json"]

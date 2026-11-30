@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from lazybridge import Store
+from lazybridge.ext.knowledge import DurableKnowledgeBase
 
 from lazytools.code_bridge import _cloud, _cloud_land, _concurrency, _dispatch, _jobs, _store
 from lazytools.code_bridge._dispatch import Dispatcher
@@ -52,6 +53,7 @@ class FakeCloudLauncher:
         self.free = True
         self.cancelled: list[str] = []
         self.rebase_landings: list[str] = []
+        self.submitted_tasks: list[dict[str, Any]] = []
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         raise AssertionError("a cloud task must not take the local launch path")
@@ -66,6 +68,7 @@ class FakeCloudLauncher:
         return self.free
 
     def launch_cloud(self, task: dict[str, Any], claim: dict[str, Any], job_id: str) -> str:
+        self.submitted_tasks.append(task)
         self.launches.append((claim["task_id"], claim["engine_family"], job_id))
         self.jobs[job_id] = {"job_id": job_id, "where": "cloud", "status": "running", "land": True}
         return job_id
@@ -880,6 +883,29 @@ def test_cloud_launch_failure_without_a_job_fails_the_task(
     data = board_task(service)
     assert data["status"] == "failed"
     assert "does not exist on the 'origin' remote" in data["error"]
+
+
+def test_cloud_title_fallback_precedes_knowledge_lessons(
+    service: ProjectTaskService, landed: tuple[Path, str], tmp_path: Path,
+) -> None:
+    admit(service, None)
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    with Store(db=str(tmp_path / "knowledge.sqlite")) as knowledge_store:
+        DurableKnowledgeBase(knowledge_store).save_lesson(topic="Produce A", what_worked="Use the board brief")
+        dispatch = Dispatcher(
+            service,
+            PRINCIPAL,
+            launcher,
+            PROJECT,
+            emit=events.append,
+            cloud_placer=codex_placement,
+            knowledge_store=knowledge_store,
+        )  # type: ignore[arg-type]
+        dispatch.pass_once()
+
+    submitted, = launcher.submitted_tasks
+    assert submitted["text"].startswith("Known lessons\n")
+    assert submitted["title"] == "Produce A"
 
 
 def test_bridge_launcher_reuses_the_cloud_run_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
