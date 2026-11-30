@@ -59,6 +59,7 @@ def test_wait_any_reports_terminal_events(tmp_path, capsys, status, event):
         "kind": event,
         "task_id": None,
         "detail": status,
+        "source": "job",
     }
 
 

@@ -10,11 +10,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Recorded engine-reported token usage and available cost on settled code-bridge jobs, and exposed it in JSON job views and project cost reports (#531).
+- Combined project dispatcher events with job events in `wait-any --project` and `bridge_events(projects=...)`, using one resumable event cursor.
 - Add owner-issued merge cards and opt-in dispatcher automatic merging after current-head review, green CI, and owner-controlled repository gates.
 - Added opt-in opposite-engine reviews for dispatcher-landed pull requests, including bounded repair attempts and review status events.
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Kept unnamed Claude jobs on a durable internal session so turn-limit continuations resume the failed request's conversation.
+- Isolated simultaneous quick-run branches, allowed stored quick-job results to be read, and told writers which Python interpreter runs required checks (#532).
 - Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 

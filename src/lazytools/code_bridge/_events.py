@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from lazytools.code_bridge import _cloud, _cloud_land, _jobs, _registry, _store
+from lazytools.code_bridge import _cloud, _cloud_land, _dispatch, _jobs, _registry, _store
+from lazytools.connectors.projects.tools import _resolve_store_db
 
 #: Event kinds ``wait-any --events`` accepts.
 WAIT_EVENTS = frozenset({"done", "failed", "approval", "landed", "interrupted"})
@@ -58,6 +59,8 @@ class WatchState:
     started_at: float = 0.0
     seen_jobs: dict[str, str] = field(default_factory=dict)
     seen_tickets: dict[str, str] = field(default_factory=dict)
+    projects: list[str] = field(default_factory=list)
+    dispatch_offsets: dict[str, int] = field(default_factory=dict)
 
 
 def job_event(job: dict[str, Any]) -> str | None:
@@ -99,7 +102,65 @@ def wait_event(job: dict[str, Any], event: str, approval: dict[str, Any] | None 
         "kind": event,
         "task_id": job.get("task_id"),
         "detail": detail,
+        "source": "job",
     }
+
+
+def dispatch_log_offset(project: str, projects_db: str | None = None) -> int:
+    """Return the end of the last complete record in a project's dispatcher log."""
+    projects_db = _resolve_store_db(projects_db)
+    path = _store.results_dir() / f"dispatch-{_dispatch.owner_lock(project, projects_db).path.stem}.jsonl"
+    try:
+        with path.open("rb") as log:
+            log.seek(0, 2)
+            end = log.tell()
+            if end == 0:
+                return 0
+            log.seek(end - 1)
+            if log.read(1) == b"\n":
+                return end
+            # Attachment during a write must retain the whole incomplete record. Dispatcher
+            # records are small, but scan in blocks so an unexpectedly long line stays bounded.
+            position = end
+            while position:
+                start = max(0, position - 8192)
+                log.seek(start)
+                block = log.read(position - start)
+                newline = block.rfind(b"\n")
+                if newline >= 0:
+                    return start + newline + 1
+                position = start
+            return 0
+    except FileNotFoundError:
+        return 0
+
+
+def read_dispatch_events(
+    project: str, offset: int, projects_db: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Read complete actionable dispatcher log records after ``offset``."""
+    projects_db = _resolve_store_db(projects_db)
+    path = _store.results_dir() / f"dispatch-{_dispatch.owner_lock(project, projects_db).path.stem}.jsonl"
+    end = path.stat().st_size if path.exists() else 0
+    if end < offset:
+        offset = 0
+    try:
+        with path.open("rb") as log:
+            log.seek(offset)
+            chunk = log.read(max(0, end - offset))
+    except FileNotFoundError:
+        return [], 0
+    newline = chunk.rfind(b"\n")
+    complete = chunk[:newline + 1] if newline >= 0 else b""
+    events: list[dict[str, Any]] = []
+    for line in complete.splitlines():
+        try:
+            event = json.loads(line)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(event, dict) and event.get("kind") in _dispatch.ACTIONABLE_EVENT_KINDS:
+            events.append({**event, "source": "dispatcher"})
+    return events, offset + len(complete)
 
 
 def _ticket_args(db_path: Path | None, registry_db: Path | None) -> argparse.Namespace:
@@ -161,7 +222,10 @@ def iter_events(
     if state.follow:  # pick up every job created after this stream began, even one already finished
         for job in _jobs.list_jobs(store, all_jobs=True):
             job_id = str(job["job_id"])
-            if job_id not in state.watched and job_id not in state.history:
+            in_projects = not state.projects or any(
+                str(job.get("task_id") or "").startswith(project + "/") for project in state.projects
+            )
+            if in_projects and job_id not in state.watched and job_id not in state.history:
                 state.watched.append(job_id)
     jobs = {job_id: _jobs.find_job(store, registry, job_id) for job_id in state.watched}
 
@@ -245,7 +309,8 @@ def iter_events(
 
 def encode_cursor(state: WatchState) -> str:
     body = json.dumps(
-        {"t": state.started_at, "j": state.seen_jobs, "k": state.seen_tickets}, sort_keys=True, separators=(",", ":"),
+        {"t": state.started_at, "j": state.seen_jobs, "k": state.seen_tickets,
+         "p": state.projects, "d": state.dispatch_offsets}, sort_keys=True, separators=(",", ":"),
     ).encode()
     packed = base64.urlsafe_b64encode(zlib.compress(body, 9)).rstrip(b"=").decode("ascii")
     return f"{_CURSOR_PREFIX}.{packed}.{_checksum(packed)}"
@@ -274,9 +339,10 @@ def decode_cursor(cursor: str) -> WatchState:
         payload = json.loads(body)
     except (binascii.Error, zlib.error, ValueError) as exc:
         raise CursorError("malformed cursor") from exc
-    if not isinstance(payload, dict) or set(payload) != {"t", "j", "k"}:
+    if not isinstance(payload, dict) or set(payload) not in ({"t", "j", "k"}, {"t", "j", "k", "p", "d"}):
         raise CursorError("malformed cursor")
     started_at, seen_jobs, seen_tickets = payload["t"], payload["j"], payload["k"]
+    projects, dispatch_offsets = payload.get("p", []), payload.get("d", {})
     if isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or not math.isfinite(started_at):
         raise CursorError("malformed cursor")
     for mapping in (seen_jobs, seen_tickets):
@@ -284,15 +350,24 @@ def decode_cursor(cursor: str) -> WatchState:
             isinstance(key, str) and isinstance(value, str) for key, value in mapping.items()
         ):
             raise CursorError("malformed cursor")
+    if (not isinstance(projects, list) or not all(isinstance(item, str) for item in projects)
+            or not isinstance(dispatch_offsets, dict)
+            or not all(isinstance(key, str) and isinstance(value, int) and value >= 0
+                       for key, value in dispatch_offsets.items())):
+        raise CursorError("malformed cursor")
     return WatchState(watched=[], follow=True, started_at=float(started_at),
-                      seen_jobs=dict(seen_jobs), seen_tickets=dict(seen_tickets))
+                      seen_jobs=dict(seen_jobs), seen_tickets=dict(seen_tickets),
+                      projects=list(projects), dispatch_offsets=dict(dispatch_offsets))
 
 
-def _start_state(db_path: Path | None, registry_db: Path | None) -> WatchState:
+def _start_state(
+    db_path: Path | None, registry_db: Path | None, projects: Collection[str] = (), projects_db: str | None = None,
+) -> WatchState:
     """The "from now" state: like ``wait-any --follow``'s startup snapshot."""
     from lazytools.code_bridge import cli  # deferred: cli imports this module
 
-    state = WatchState(watched=[], follow=True, started_at=time.time())
+    state = WatchState(watched=[], follow=True, started_at=time.time(), projects=list(projects),
+                       dispatch_offsets={project: dispatch_log_offset(project, projects_db) for project in projects})
     store = _store.build_store(db_path)
     jobs = _jobs.list_jobs(store, all_jobs=True)
     for job in jobs:
@@ -309,6 +384,7 @@ def _start_state(db_path: Path | None, registry_db: Path | None) -> WatchState:
 
 def poll(
     cursor: str = "", *, db_path: Path | None = None, registry_db: Path | None = None,
+    projects: Collection[str] = (), projects_db: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Return the events since ``cursor`` and the cursor to pass next time.
 
@@ -319,7 +395,9 @@ def poll(
     with the previous cursor. A cursor this function did not produce raises
     :class:`CursorError`. The computation only reads the stores.
     """
-    state = decode_cursor(cursor) if cursor else _start_state(db_path, registry_db)
+    state = decode_cursor(cursor) if cursor else _start_state(db_path, registry_db, projects, projects_db)
+    if cursor and list(projects) != state.projects:
+        raise CursorError("cursor belongs to different projects")
     store = _store.build_store(db_path)
     by_id = {str(job["job_id"]): job for job in _jobs.list_jobs(store, all_jobs=True)}
     # Settled jobs (reported, and not a cloud job whose landing may still change) are history:
@@ -331,6 +409,11 @@ def poll(
     events = list(iter_events(
         state, db_path=db_path, registry_db=registry_db, kinds=EVENT_KINDS, finish=False, include_decided=True,
     ))
+    for project in state.projects:
+        found, state.dispatch_offsets[project] = read_dispatch_events(
+            project, state.dispatch_offsets.get(project, 0), projects_db,
+        )
+        events.extend(found)
     known = set(by_id) | set(state.watched)
     state.seen_jobs = {job_id: kind for job_id, kind in state.seen_jobs.items() if job_id in known}
     watched = set(state.watched)

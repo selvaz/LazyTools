@@ -61,14 +61,19 @@ def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="de
     )
 
 
-def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch):
+@pytest.mark.parametrize("engine", ["claude", "codex"])
+def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     repo, db, registry_db, _ = writer
+    if engine == "codex":
+        worktree = repo.parent / "reason-worktree"
+        git(repo, "clone", str(repo), str(worktree))
+        repo = worktree
     monkeypatch.setattr(_jobs, "ticket_ttl", lambda: timedelta(seconds=30))
     script = fakes.install(monkeypatch)
     script.request_approval = True
 
     thread, box = _run_in_thread(
-        engine_name="claude", cwd=str(repo), root=str(repo.parent), task="run a risky tool",
+        engine_name=engine, cwd=str(repo), root=str(repo.parent), task="run a risky tool",
         db_path=db, registry_db=registry_db, timeout=30,
     )
     try:
