@@ -570,6 +570,18 @@ def route(
         over_pace = {e for e, projected in projections.items()
                      if projected is not None and projected > WEEKLY_PACE_PERCENT}
         preferred = {e: m for e, m in eligible_models.items() if not prefer_pace or e not in over_pace}
+        if not preferred and engine_preference and fallback == "wait":
+            # Availability constraints (including a dispatcher's fallback=wait preference
+            # boundary) can leave only over-pace engines.  Treat that as a wait, rather than
+            # silently undoing the pace policy by ranking the constrained set anyway.
+            _, waiting = _rank(eligible_models, step_scores, continuity, engine_preference)
+            if slot_wait is None:
+                slot_wait = RoutingDecision(
+                    provider=None, model=None, effort=None, reason="weekly_pace", requires_confirmation=False,
+                    scores=scores, ineligible=ineligible, telemetry_age=telemetry_age,
+                    waiting_for=eligible_models[waiting], **common,
+                )
+            continue
         reason, winner = _rank(preferred or eligible_models, step_scores, continuity, engine_preference)
         if preferred and len(preferred) < len(eligible_models):
             reason = "weekly_pace"
