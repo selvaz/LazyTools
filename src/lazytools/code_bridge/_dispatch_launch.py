@@ -480,20 +480,39 @@ class BridgeLauncher:
         commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
         prompt = (f"Read-only independent review of the full PR change from base {base} to head {head}. "
                   f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
+                  "You may run the repository's tests; this review runs in a disposable copy. "
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
                   "`verdict: blocking`.")
-        command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
-                   "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
-                   "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
-                   "--intentional-review", "--engine", reviewer]
-        if self.db:
-            command.extend(("--db", self.db))
-        if self.registry_db:
-            command.extend(("--registry-db", self.registry_db))
-        try:
-            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
-        except subprocess.TimeoutExpired:
-            return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+        with tempfile.TemporaryDirectory(prefix="dispatch-review-") as directory:
+            review_cwd = Path(directory) / "repo"
+            shutil.copytree(cwd, review_cwd, symlinks=True)
+            command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(review_cwd),
+                       "--root", str(review_cwd), "--where", "local", "--tier", "thinking", "--json",
+                       "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
+                       "--intentional-review", "--engine", reviewer]
+            if self.db:
+                command.extend(("--db", self.db))
+            if self.registry_db:
+                command.extend(("--registry-db", self.registry_db))
+            try:
+                result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+            except subprocess.TimeoutExpired:
+                return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+            # Result files normally live below the job cwd. Preserve their text
+            # before the disposable review copy is removed.
+            for line in reversed(result.stdout.splitlines()):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("event") == "result" and record.get("result_path"):
+                    path = Path(str(record["result_path"]))
+                    if path.is_file():
+                        record["result"] = path.read_text(encoding="utf-8")
+                        record["result_path"] = None
+                        old = line
+                        result.stdout = result.stdout.replace(old, json.dumps(record), 1)
+                    break
         records: list[dict[str, Any]] = []
         for line in result.stdout.splitlines():
             try:
