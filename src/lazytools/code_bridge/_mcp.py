@@ -275,12 +275,13 @@ class CodeBridgeTools:
 
     def bridge_quick(
         self, repo_root: str, task: str, checks: list[str], tier: str = "basic",
-        where: str = "local", project: str | None = None,
+        where: str = "local", project: str | None = None, reviewer_memory: bool = True,
     ) -> dict[str, Any]:
         """Deliver one small, low-risk change with checks and an opposite-engine review.
 
         Args: repo_root (``SLUG=PATH``); task (brief text, not an @file); checks
-        (one or more commands); tier (basic or writing); where (local only); project (optional board project id). Never merges.
+        (one or more commands); tier (basic or writing); where (local only); project (optional board project id);
+        reviewer_memory (resume the named reviewer by default). Never merges.
         """
         if not isinstance(task, str) or not task.strip() or task.startswith("@"):
             raise ValueError("task must be non-empty text and may not start with '@'")
@@ -300,6 +301,8 @@ class CodeBridgeTools:
             argv += ["--check", command]
         if project:
             argv += ["--project", project]
+        if not reviewer_memory:
+            argv.append("--no-reviewer-memory")
         return self._call(argv, SUBMIT_TIMEOUT * 3)
 
     def as_tools(self) -> list[Any]:

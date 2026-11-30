@@ -271,6 +271,27 @@ temporary detached worktree. Exit 0 means merge-ready, 3 means owner escalation
 review-contract, independence, or check failure. The command never merges and
 never pushes the default branch.
 
+Reviewers remember their own findings between rounds by default. The bridge
+uses one `review-<repo>-<pr>` session (or a task/branch identity before a PR
+exists), asserts that it is not the writer session, and tells every re-review
+to classify each earlier finding as fixed or still open before reviewing the
+whole current diff. Navigator reviewer wrappers receive the stable alias in
+`LAZYTOOLS_REVIEW_SESSION` and the re-review prompt in
+`LAZYTOOLS_REVIEW_INSTRUCTIONS`.
+
+Set the default in `code-bridge.toml` (memory defaults to `true`):
+
+```toml
+[review]
+memory = true
+```
+
+For a deliberately fresh reviewer on every round, pass
+`--no-reviewer-memory` to `dispatch` or `quick`. MCP callers pass
+`reviewer_memory=False` to `dispatch_start` or `bridge_quick`. Independent
+review comments record `reviewer_session: <name>` or
+`reviewer_session: fresh`, so the review provenance is visible on the PR.
+
 `lazytools.code_bridge._navigator.Navigator` is the provider-neutral state
 machine for taking a delegated cloud job to **merge-ready**. A backend first
 resyncs a legacy poll-failed job from provider truth and lands it on its pull
@@ -2244,6 +2265,9 @@ when the selected engine is at its concurrency limit.
 lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \
   --check "pytest -q" --tier basic --where local
 ```
+
+Quick uses the same durable reviewer-memory default. Add
+`--no-reviewer-memory` when a fresh independent reviewer is required.
 
 Do **not** use the speed path for production operations, releases,
 multi-repository work, or multi-task projects. Use the full board, dispatcher,

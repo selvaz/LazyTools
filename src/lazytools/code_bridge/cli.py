@@ -2394,6 +2394,8 @@ def build_parser() -> argparse.ArgumentParser:
     quick_p.add_argument("--tier", choices=("basic", "writing"), default="basic")
     quick_p.add_argument("--where", choices=("local",), default="local")
     quick_p.add_argument("--project")
+    quick_p.add_argument("--no-reviewer-memory", action="store_true",
+                         help="Use a fresh reviewer session instead of remembering earlier rounds.")
     quick_p.add_argument("--json", action="store_true")
     quick_p.set_defaults(func=_quick.command)
 
@@ -2438,6 +2440,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Push each published task branch to origin and open its PR (or update an open one).")
     dispatch_p.add_argument("--auto-review", action="store_true",
                             help="After --land, request an opposite-engine review and comment on the PR.")
+    dispatch_p.add_argument("--no-reviewer-memory", action="store_true",
+                            help="Use a fresh reviewer session for every review round.")
     dispatch_p.add_argument("--auto-merge", action="store_true",
                             help="Merge a reviewed, green PR when an owner-issued merge card permits it.")
     dispatch_p.set_defaults(func=_dispatch.dispatch)

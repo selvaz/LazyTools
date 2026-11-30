@@ -15,7 +15,7 @@ from typing import Any
 
 from lazybridge import Store
 
-from lazytools.code_bridge import _cloud, _installed, _review_choice
+from lazytools.code_bridge import _cloud, _installed, _review_choice, _reviewer_memory
 from lazytools.code_bridge._independent_review import REVIEW_MARKER
 from lazytools.code_bridge._independent_review import verdict as _verdict
 from lazytools.code_bridge._navigator import _split_command
@@ -41,7 +41,7 @@ def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True) -> sub
 
 
 def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None = None,
-         engine: str | None = None) -> dict[str, Any]:
+         engine: str | None = None, session: str | None = None) -> dict[str, Any]:
     argv = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(clone),
             "--where", where, "--root", str(clone), "--tier", tier, "--json", "--wait-for-slot",
             "--task", task]
@@ -49,6 +49,8 @@ def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None
         argv += ["--engine", engine]
     if review_of:
         argv += ["--review-of", review_of, "--profile", "review", "--intentional-review"]
+    if session:
+        argv += ["--session", session]
     completed = _run(argv, check=False)
     records = []
     for line in completed.stdout.splitlines():
@@ -190,11 +192,16 @@ def execute(args: Any) -> QuickSummary:
     head = _ready_head(clone, base)
     commit_range = f"{base}..{head}"
     commits = _run(["git", "log", "--format=%H %s", commit_range], cwd=clone).stdout.strip()
-    review_prompt = (f"Read-only independent review of the full change from base {base} to head {head}. "
+    review_prompt = (f"{_reviewer_memory.FOLLOW_UP}\n\n"
+                     f"Read-only independent review of the full change from base {base} to head {head}. "
                      f"Review `git diff {commit_range}`.\nCommits in this range:\n{commits}\n\n"
                      "Report findings and include exactly one line "
                      "'verdict: no-blocking' or 'verdict: blocking'.")
-    review = _job(review_prompt, clone, args.tier, args.where, review_of=summary.repair_job or summary.writer_job)
+    use_memory = not bool(getattr(args, "no_reviewer_memory", False)) and _reviewer_memory.enabled()
+    reviewer_session = _reviewer_memory.session(slug, task_ref) if use_memory else None
+    _reviewer_memory.assert_not_writer(reviewer_session or "fresh", None)
+    review = _job(review_prompt, clone, args.tier, args.where,
+                  review_of=summary.repair_job or summary.writer_job, session=reviewer_session)
     summary.review_job = str(review["job_id"])
     if review["engine"] != reviewer:
         raise RuntimeError("review job did not use the opposite engine")
@@ -211,6 +218,7 @@ def execute(args: Any) -> QuickSummary:
     summary.pr_url = pr.stdout.strip().splitlines()[-1]
     findings = "\n".join(line for line in review_text.splitlines() if not re.match(r"(?i)^verdict:", line))
     comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nbase: {base}\nhead: {head}\n"
+               f"reviewer_session: {reviewer_session or 'fresh'}\n"
                f"verdict: {summary.verdict}\n\n{findings}")
     _run(["gh", "pr", "comment", summary.pr_url, "--body", comment], cwd=clone)
     summary.merge_gate = ("Run your repository merge gate (for example safe_merge.sh <Repo> <PR>, "

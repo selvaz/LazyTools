@@ -24,6 +24,7 @@ from lazytools.code_bridge import (
     _jobs,
     _registry,
     _review_choice,
+    _reviewer_memory,
     _store,
     _task,
 )
@@ -112,10 +113,12 @@ class BridgeLauncher:
     """Launch the existing CLI and inspect its durable job records."""
     def __init__(self, db: str | None, principal: TaskPrincipal, project_id: str, *,
                  repo_roots: dict[str, Path] | None = None, worktree_root: Path | None = None,
-                 registry_db: str | None = None, launch_mode: str | None = None):
+                 registry_db: str | None = None, launch_mode: str | None = None,
+                 reviewer_memory: bool = True):
         self.db = db
         self.registry_db = registry_db
         self.launch_mode = launch_mode
+        self.reviewer_memory = reviewer_memory
         self.conflicts: dict[str, str] = {}
         self.base_commits: dict[str, str] = {}  # task -> commit its checkout started from
         self.replaced_checkouts: dict[str, str] = {}
@@ -478,7 +481,8 @@ class BridgeLauncher:
             return {"status": "unavailable", "reviewer": reviewer,
                     "detail": f"opposite engine unavailable: {reviewer}"}
         commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
-        prompt = (f"Read-only independent review of the full PR change from base {base} to head {head}. "
+        prompt = (f"{_reviewer_memory.FOLLOW_UP}\n\n"
+                  f"Read-only independent review of the full PR change from base {base} to head {head}. "
                   f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
                   "`verdict: blocking`.")
@@ -486,6 +490,15 @@ class BridgeLauncher:
                    "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
                    "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
                    "--intentional-review", "--engine", reviewer]
+        reviewer_session = "fresh"
+        if self.reviewer_memory:
+            repo = _cloud.repo_slug(cwd)
+            number_text = pr_url.rstrip("/").rsplit("/", 1)[-1]
+            reviewer_session = _reviewer_memory.session(repo, number_text)
+            writer = self.job(writer_job)
+            writer_session = str(writer.get("session_name") or "") if writer else None
+            _reviewer_memory.assert_not_writer(reviewer_session, writer_session)
+            command.extend(("--session", reviewer_session))
         if self.db:
             command.extend(("--db", self.db))
         if self.registry_db:
@@ -517,14 +530,15 @@ class BridgeLauncher:
         outcome = review_verdict(text)
         body = "\n".join(line for line in text.splitlines() if not re.match(r"(?i)^verdict:", line)).strip()
         comment = _cloud_land.build_review_comment(author=author, reviewer=reviewer, verdict=outcome,
-                                                   head=head, body=body)
+                                                   head=head, body=body, reviewer_session=reviewer_session)
         repo = _cloud.repo_slug(cwd)
         try:
             number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
         except (ValueError, IndexError) as exc:
             raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
         _gh.pr_comment(repo, number, comment)
-        return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body}
+        return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body,
+                "reviewer_session": reviewer_session}
 
     def review_base(self, cwd: Path, head: str) -> str:
         """Fetch the PR target tip and return its merge base with the reviewed head."""
