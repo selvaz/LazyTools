@@ -166,16 +166,18 @@ def test_ceo_rejection_actor_and_reason_reach_gate(autonomy_registry):
     assert configure(registry, "supervised") == 0
     channel = channel_for(registry, cwd, "ceo-rejection")
     approval_request = request(cwd, "arbitrary-command")
-    ticket, _ = channel._submit(approval_request, "run arbitrary command")
+    ticket, executor = channel._submit(approval_request, "run arbitrary command")
     assert registry.decide(ticket, "rejected", "owner", "explain the risk", ceo=True)
     rejected = registry.inspect(ticket.approval_id)
     assert rejected is not None
 
+    channel._submit = lambda _request, _prompt: (ticket, executor)  # type: ignore[method-assign]
+
     class DecidedTicketGate:
         async def __call__(self, request):
-            reason = rejected.decision.reason if rejected.decision else rejected.reason
-            channel._record_outcome(_registry.WaitOutcome("rejected", rejected.actor, reason))
-            return ApprovalDecision.deny()
+            with channel.bind(request):
+                allowed = await channel.ask("run arbitrary command")
+            return ApprovalDecision.allow() if allowed else ApprovalDecision.deny()
 
     decision = asyncio.run(RejectionReasonGate(DecidedTicketGate())(approval_request))
 

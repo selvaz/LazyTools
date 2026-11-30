@@ -272,6 +272,9 @@ class Registry:
 
     def close(self, ticket: ApprovalTicket, reason: str) -> None:
         if is_bridge_ticket(ticket):
+            # Typed tickets cannot be rejected without an owner credential.
+            # Expiring one before its deadline is our durable "closed" marker;
+            # ApprovalChannel distinguishes that from a real TTL expiry.
             self.queue.expire_ticket(ticket.approval_id)
         elif not self.legacy.reject_ticket(ticket.approval_id, actor="bridge-cleanup", channel="cli", reason=reason):
             self.legacy.expire_ticket(ticket.approval_id)
@@ -463,7 +466,11 @@ class ApprovalChannel:
                     return False
                 if current.status != "pending":
                     self._record_outcome(
-                        WaitOutcome("expired" if current.status == "expired" else "closed")
+                        WaitOutcome(
+                            "expired"
+                            if current.status == "expired" and current.expires_at <= datetime.now(UTC)
+                            else "closed"
+                        )
                     )
                     return False
                 if current.expires_at <= datetime.now(UTC):

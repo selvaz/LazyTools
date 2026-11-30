@@ -502,7 +502,7 @@ bridge_route(tier, engine=None, where=None, needs=None) -> JSON
 bridge_autonomy(week=None, since=None, until=None) -> JSON
 bridge_models() -> JSON
 capabilities_search(query="") -> rows
-bridge_events(cursor="", timeout_s=0) -> {"events": [...], "cursor": "..."}
+bridge_events(cursor="", timeout_s=0, projects=None) -> {"events": [...], "cursor": "..."}
 bridge_approve(ticket, reason) -> dict                               # --allow-unsafe
 bridge_reject(ticket, reason) -> dict                                # --allow-unsafe
 bridge_cancel(job, reason) -> dict                                   # --allow-unsafe
@@ -543,6 +543,10 @@ the deciding tools are never served to, or callable from, a scoped code task.
 MCP. MCP calls are bounded, so it returns a cursor instead of streaming. Pass
 the returned `cursor` to the next call:
 
+- `projects` is a list of project names whose actionable dispatcher records are
+  combined with job events. The configured `projects_store_db` identifies the
+  dispatcher logs. The same project list must be supplied when resuming a cursor.
+
 - An empty cursor means "from now", like the startup snapshot of
   `wait-any --all-active --loop --follow`. Jobs that already finished and
   tickets that were already decided are not replayed. Tickets that are still
@@ -576,6 +580,11 @@ the returned `cursor` to the next call:
 
 The event computation is shared with `wait-any`
 (`lazytools.code_bridge._events`).
+
+The CLI's `wait-any --cursor [CURSOR]` mode exposes the same resumable combined
+payload. Omit the cursor value to attach "from now"; pass the returned value to
+the next invocation so dispatcher records read in one batch are not lost between
+one-shot waits.
 
 #### Approval notifications
 
