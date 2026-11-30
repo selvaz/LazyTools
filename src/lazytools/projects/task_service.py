@@ -54,6 +54,7 @@ class DispatchLanding(BaseModel):
     cwd: Nonempty
     branch: Nonempty
     checks: tuple[str, ...]
+    review_pending: bool = False
 
 
 class TaskPrincipal(BaseModel):
@@ -270,7 +271,8 @@ def _dependencies(task: BoardTask) -> list[dict[str, Any]]:
         # A dispatcher marks the writer done before it performs the deferred
         # landing/review step.  That is not dependency-ready: a blocking
         # verdict can still reopen the writer for repair.
-        if status == "done" and entry.get("dispatches") and entry["dispatches"][-1].get("pending_landing"):
+        pending = entry["dispatches"][-1].get("pending_landing") if entry.get("dispatches") else None
+        if status == "done" and pending and pending.get("review_pending"):
             status = "review-pending"
         summary = {"task_id": f"{task.project_id}/{dependency}", "status": status}
         if (entry.get("dispatches") and status == "done"

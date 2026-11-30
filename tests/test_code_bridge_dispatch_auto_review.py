@@ -200,6 +200,35 @@ def test_unavailable_reviewer_leaves_pr_for_lead(monkeypatch: Any) -> None:
     assert "review-unavailable p/A claude quota exhausted" in events
 
 
+def test_later_review_base_failure_discards_pending_future(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        _dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None)
+    )
+    service, events = ReviewService(), []
+    launcher = ReviewLauncher([])
+    started, release = Event(), Event()
+
+    def review(*_args: Any) -> dict[str, str]:
+        started.set()
+        release.wait(2)
+        return {"status": "reviewed", "verdict": "no-blocking"}
+
+    launcher.independent_review = review  # type: ignore[method-assign]
+    task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
+    run = dispatcher(service, launcher, task, events)
+    run._in_pass = True
+
+    run._land_settled()
+    assert started.wait(1)
+    launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))  # type: ignore[method-assign]
+    run._land_settled()
+    release.set()
+
+    assert not run._review_futures
+    assert service.finished == 1
+    assert "review-unavailable p/A fetch failed" in events
+
+
 def test_exhausted_review_repairs_emit_review_blocked(monkeypatch: Any) -> None:
     monkeypatch.setattr(_dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None))
     service, events = ReviewService(), []
@@ -549,6 +578,40 @@ def test_first_cloud_review_passes_and_removes_checkout(tmp_path: Path) -> None:
     assert any(event.startswith("reviewed p/A verdict=no-blocking") for event in events)
     assert prepared == []
     assert removed == [tmp_path]
+
+
+def test_recorded_cloud_checks_preserve_flaky_checks(tmp_path: Path, monkeypatch: Any) -> None:
+    run, _service, task, _events, _prepared, _removed = cloud_review_dispatch(
+        tmp_path,
+        {"status": "reviewed", "verdict": "no-blocking", "body": "good"},
+    )
+    task.data["checks"] = ["pytest"]
+    reference = "cloud-job:job-A:done:checks"
+    task.dispatch["evidence"] = {  # type: ignore[index]
+        reference: {
+            "reference": reference,
+            "job_ref": "job-A",
+            "executor": "dispatcher",
+            "engine_family": "codex",
+            "state": "accepted",
+            "outcome": "success",
+            "flaky_checks": ["tests/test_api.py::test_retry"],
+        }
+    }
+    monkeypatch.setattr(
+        run, "_run_checks", lambda *_args: (_ for _ in ()).throw(AssertionError("checks reran"))
+    )
+    original = run._conclude
+    observed: list[tuple[str, ...]] = []
+
+    def conclude(*args: Any, **kwargs: Any) -> Any:
+        observed.append(kwargs["flaky_checks"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(run, "_conclude", conclude)
+
+    assert run._settle_cloud(task) is True
+    assert observed == [("tests/test_api.py::test_retry",)]
 
 
 def test_expired_cloud_review_does_not_auto_merge(tmp_path: Path, monkeypatch: Any) -> None:

@@ -314,6 +314,20 @@ class Dispatcher:
             self._announced_reviews.add(key)
             self._event("review-started", task_id, detail, job_id=job_id)
 
+    def _discard_review(self, key: str) -> None:
+        """Stop tracking a review whose surrounding landing can no longer use it."""
+        future = self._review_futures.pop(key, None)
+        if future is None:
+            return
+        if future.done():
+            try:
+                future.result()
+            except Exception:
+                pass
+        else:
+            future.cancel()
+        self._announced_reviews.discard(key)
+
     def _event(self, kind: str, task_id: str, detail: str = "", *, job_id: str | None = None) -> None:
         """Emit one event: a text line, or with --json the same keys wait-any events carry."""
         if self.json_events:
@@ -1028,6 +1042,7 @@ class Dispatcher:
         flaky: tuple[str, ...] = ()
         rejection = "" if recorded else self._rejection_reason(job)
         if recorded:  # restarted after recording: the evidence decides, the checks are not run again
+            flaky = tuple(recorded.get("flaky_checks") or ())
             failure = None if recorded.get("state") == "accepted" else (
                 recorded.get("failure_reason") or "cloud job failed")
         elif rejection:
@@ -1532,7 +1547,8 @@ class Dispatcher:
         evidence_failure = None if accepted else failure_reason
         if evidence_failure and previous.check_failures and not followup:
             evidence_failure += "\n\nPrevious check failures\n" + "\n\n".join(previous.check_failures)
-        landing = (DispatchLanding(cwd=str(cwd), branch=published, checks=tuple(checks or ()))
+        landing = (DispatchLanding(cwd=str(cwd), branch=published, checks=tuple(checks or ()),
+                                   review_pending=self.auto_review)
                    if self.land and published and cwd is not None and not previous.cloud_branch else None)
         settled = self._conclude(
             task, reference=reference, job_ref=str(job_ref), accepted=accepted, expired=expired,
@@ -1607,21 +1623,25 @@ class Dispatcher:
             if pr_url and self.auto_review:
                 previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
                 author = _review_author(task)
+                review_key: str | None = None
                 try:
                     head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                    review_key = f"local:{task.task_id}:{head}"
                     base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
                     if author is None:
                         review = {"status": "unavailable", "detail": "mixed authorship"}
                     else:
                         review = self._review_result(
-                            f"local:{task.task_id}:{head}",
+                            review_key,
                             partial(self.launcher.independent_review,  # type: ignore[attr-defined]
                                     cwd, job_ref, author, base, head, pr_url),
                         )
                 except Exception as exc:
+                    if review_key is not None:
+                        self._discard_review(review_key)
                     review = {"status": "unavailable", "detail": " ".join(str(exc).split())[:500]}
                 if review is None:
-                    review_key = f"local:{task.task_id}:{head}"
+                    assert review_key is not None
                     self._review_landings[task.task_id] = (pr_url, land_failure)
                     self._review_started(review_key, task.task_id, f"pr={pr_url} head={head}", job_ref)
                     continue
