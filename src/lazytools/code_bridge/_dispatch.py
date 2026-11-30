@@ -291,6 +291,7 @@ class Dispatcher:
         self._review_futures: dict[str, Future[dict[str, str]]] = {}
         self._review_checkouts: dict[str, Path] = {}
         self._review_checks: dict[str, tuple[str | None, FailureClass | None, tuple[str, ...]]] = {}
+        self._review_landings: dict[str, tuple[str | None, str | None]] = {}
         self._announced_reviews: set[str] = set()
         self._in_pass = False
 
@@ -1127,8 +1128,9 @@ class Dispatcher:
                     elif review.get("verdict") == "no-blocking":
                         self._event("reviewed", task.task_id,
                                     f"verdict=no-blocking pr={job['pr_url']} head={head}", job_id=job_ref)
-                        self._merge_reviewed_pr(task, review_cwd, job_ref, str(job["pr_url"]),
-                                                head, review.get("verdict"))
+                        if not expired:
+                            self._merge_reviewed_pr(task, review_cwd, job_ref, str(job["pr_url"]),
+                                                    head, review.get("verdict"))
                     else:
                         detail = review.get("body") or "independent review found blocking issues"
                         previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
@@ -1372,7 +1374,8 @@ class Dispatcher:
         check_failure: str | None = None
         cls: FailureClass | None = None
         flaky: tuple[str, ...] = ()
-        if accepted and checks and not (needs_evidence or expired):
+        repair_review_pending = any(key.startswith(f"repair:{task.task_id}:") for key in self._review_futures)
+        if accepted and checks and not (needs_evidence or expired or repair_review_pending):
             check_failure, cls, flaky = self._run_checks(task, str(job_ref), cwd, job.get("final_commit"))
             expired = self._expired(receipt)
             if check_failure and cls == "budget" and not expired:
@@ -1389,14 +1392,13 @@ class Dispatcher:
         elif needs_evidence:
             accepted = False
             failure_reason = "needs review evidence"
-        elif expired:
+        elif expired and not repair_review_pending:
             accepted = False
             failure_reason = job_error if STALE_HEARTBEAT in job_error else "claim lease expired"
         else:
             failure_reason = job_error
         # Publish only after the lease and evidence checks; a failed publish fails the task.
         published: str | None = None
-        repair_review_pending = any(key.startswith(f"repair:{task.task_id}:") for key in self._review_futures)
         if accepted and cwd is not None and not repair_review_pending:
             published, publish_error = _dispatch_workspace._publish(cwd)
             for retry in range(self.max_retries):
@@ -1460,19 +1462,23 @@ class Dispatcher:
                 elif review.get("verdict") == "no-blocking":
                     self._event("reviewed", task.task_id,
                                 f"verdict=no-blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
-                    self._merge_reviewed_pr(task, cwd, str(job_ref), previous.cloud_pr_url,
-                                            head, review.get("verdict"))
+                    if not expired:
+                        self._merge_reviewed_pr(task, cwd, str(job_ref), previous.cloud_pr_url,
+                                                head, review.get("verdict"))
                 else:
                     detail = review.get("body") or "independent review found blocking issues"
-                    if self._repair_retry(task, previous, detail):
+                    if self._repair_retry(task, previous, detail) and not expired:
                         accepted, failure_reason, cls = False, detail, "check"
                         self._event("review-repair", task.task_id,
                                     f"verdict=blocking pr={previous.cloud_pr_url} head={head}",
                                     job_id=str(job_ref))
                         self._record_lesson(task, "review repair", detail)
                     else:
+                        accepted, failure_reason, cls = False, detail, "check"
                         self._event("review-blocked", task.task_id,
-                                    f"verdict=blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+                                    f"verdict=blocking{' lease-expired' if expired else ''} "
+                                    f"pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
+                        self._record_lesson(task, "review blocked", detail)
             except Exception as exc:
                 self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
                             job_id=str(job_ref))
@@ -1584,14 +1590,18 @@ class Dispatcher:
                 landing = DispatchLanding.model_validate(pending)
                 landings.append((task, Path(landing.cwd), landing.branch, dispatch["job_ref"], list(landing.checks)))
         for task, cwd, branch, job_ref, checks in landings:
-            try:
-                engine = str((task.dispatch or {}).get("receipt", {}).get("engine_family") or "codex")
-                writer = "claude" if engine == "claude_code" else engine
-                pr_url, land_failure = _dispatch_workspace._land(
-                    cwd, branch, task.task_id, task.data, checks, writer=writer,
-                )
-            except Exception as exc:
-                pr_url, land_failure = None, " ".join(_cloud.redact(str(exc)).split())[:500] or "landing failed"
+            cached_landing = self._review_landings.get(task.task_id)
+            if cached_landing is not None:
+                pr_url, land_failure = cached_landing
+            else:
+                try:
+                    engine = str((task.dispatch or {}).get("receipt", {}).get("engine_family") or "codex")
+                    writer = "claude" if engine == "claude_code" else engine
+                    pr_url, land_failure = _dispatch_workspace._land(
+                        cwd, branch, task.task_id, task.data, checks, writer=writer,
+                    )
+                except Exception as exc:
+                    pr_url, land_failure = None, " ".join(_cloud.redact(str(exc)).split())[:500] or "landing failed"
             dispatch = task.dispatch or {}
             review: dict[str, str] | None = None
             if pr_url and self.auto_review:
@@ -1612,8 +1622,10 @@ class Dispatcher:
                     review = {"status": "unavailable", "detail": " ".join(str(exc).split())[:500]}
                 if review is None:
                     review_key = f"local:{task.task_id}:{head}"
+                    self._review_landings[task.task_id] = (pr_url, land_failure)
                     self._review_started(review_key, task.task_id, f"pr={pr_url} head={head}", job_ref)
                     continue
+                self._review_landings.pop(task.task_id, None)
                 self._announced_reviews.discard(f"local:{task.task_id}:{head}")
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
@@ -1837,7 +1849,7 @@ class Dispatcher:
             cancel_reviews()
         for future in self._review_futures.values():
             future.cancel()
-        self._review_executor.shutdown(wait=False, cancel_futures=True)
+        self._review_executor.shutdown(wait=True, cancel_futures=True)
         for task in self.task_reader(self.service, self.project_id):
             dispatch = task.dispatch or {}
             receipt = dispatch.get("receipt", {})

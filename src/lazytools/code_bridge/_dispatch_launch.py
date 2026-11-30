@@ -130,14 +130,17 @@ class BridgeLauncher:
         self.cloud_checkouts: set[Path] = set()  # acceptance clones this launcher allocated
         self._review_processes: set[subprocess.Popen[str]] = set()
         self._review_processes_lock = Lock()
+        self._reviews_cancelled = False
 
     def _run_review_command(self, command: list[str]) -> subprocess.CompletedProcess[str]:
         # Keep the subprocess seam used by embedders and tests, while normal
         # operation retains a process handle that shutdown can terminate.
         if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
             return subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
-        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         with self._review_processes_lock:
+            if self._reviews_cancelled:
+                return subprocess.CompletedProcess(command, 1, "", "review cancelled during shutdown")
+            process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self._review_processes.add(process)
         try:
             stdout, stderr = process.communicate(timeout=45 * 60)
@@ -153,6 +156,7 @@ class BridgeLauncher:
     def cancel_reviews(self) -> None:
         """Terminate review subprocesses when dispatcher shutdown is requested."""
         with self._review_processes_lock:
+            self._reviews_cancelled = True
             processes = tuple(self._review_processes)
         for process in processes:
             process.kill()
@@ -510,7 +514,6 @@ class BridgeLauncher:
         commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
         prompt = (f"Read-only independent review of the full PR change from base {base} to head {head}. "
                   f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
-                  "You may run the repository's tests; this review runs in a disposable copy. "
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
                   "`verdict: blocking`.")
         with tempfile.TemporaryDirectory(prefix="dispatch-review-") as directory:

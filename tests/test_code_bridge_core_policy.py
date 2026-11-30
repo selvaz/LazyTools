@@ -617,7 +617,7 @@ def test_review_tools_read_real_diffs_and_workspace_files(tmp_path, monkeypatch,
         return native_run(cwd, executable, args, env)
 
     async def turn(agent, prompt):
-        review_command, review_read_file, review_test = agent.tools
+        review_command, review_read_file = agent.tools
         assert "+after" in review_command("git diff")
         assert "Initial review fixture" in review_command("git log -1")
         assert review_read_file("example.txt") == "after\n"
@@ -629,8 +629,6 @@ def test_review_tools_read_real_diffs_and_workspace_files(tmp_path, monkeypatch,
                 review_command(denied)
         with pytest.raises(ValueError):
             review_read_file("../outside.txt")
-        with pytest.raises(ValueError):
-            review_test("git status")
         return Envelope(payload="done")
 
     monkeypatch.setattr(_review_tools, "_run", run)
@@ -646,6 +644,6 @@ def test_review_tools_read_real_diffs_and_workspace_files(tmp_path, monkeypatch,
 
 
 def test_offline_review_denies_github_reads(tmp_path):
-    review_command, _, _ = _review_tools.review_tools(tmp_path, network="off", validate=lambda: None)
+    review_command, _ = _review_tools.review_tools(tmp_path, network="off", validate=lambda: None)
     with pytest.raises(ValueError, match="require network"):
         review_command("gh pr view 1")
