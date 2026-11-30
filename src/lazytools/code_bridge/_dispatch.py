@@ -1171,6 +1171,7 @@ class Dispatcher:
                             if expired:
                                 failure, cls = detail, "check"
                 except Exception as exc:
+                    self._discard_review(review_key)
                     self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500], job_id=job_ref)
                 finally:
                     remove = getattr(self.launcher, "remove_cloud_checkout", None)
@@ -1450,6 +1451,7 @@ class Dispatcher:
         # bounded review/repair cycle as the original cloud head.
         if (accepted and previous.cloud_branch and self.auto_review and cwd is not None
                 and previous.cloud_pr_url):
+            review_key: str | None = None
             try:
                 head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
                 review_key = f"repair:{task.task_id}:{head}"
@@ -1495,6 +1497,8 @@ class Dispatcher:
                                     f"pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
                         self._record_lesson(task, "review blocked", detail)
             except Exception as exc:
+                if review_key is not None:
+                    self._discard_review(review_key)
                 self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
                             job_id=str(job_ref))
         followup, resume_failed = None, False
@@ -1623,6 +1627,7 @@ class Dispatcher:
             if pr_url and self.auto_review:
                 previous = AttemptContinuation.model_validate(task.data.get("attempt_continuation") or {})
                 author = _review_author(task)
+                head: str | None = None
                 review_key: str | None = None
                 try:
                     head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
@@ -1646,14 +1651,17 @@ class Dispatcher:
                     self._review_started(review_key, task.task_id, f"pr={pr_url} head={head}", job_ref)
                     continue
                 self._review_landings.pop(task.task_id, None)
-                self._announced_reviews.discard(f"local:{task.task_id}:{head}")
+                if review_key is not None:
+                    self._announced_reviews.discard(review_key)
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
                 elif review.get("verdict") == "no-blocking":
+                    assert head is not None
                     self._event("reviewed", task.task_id,
                                 f"verdict=no-blocking pr={pr_url} head={head}", job_id=job_ref)
                     self._merge_reviewed_pr(task, cwd, job_ref, pr_url, head, review.get("verdict"))
                 else:
+                    assert head is not None
                     detail = review.get("body") or "independent review found blocking issues"
                     failures = (*previous.check_failures, detail)
                     limit = task.data.get("max_check_retries", DEFAULT_MAX_CHECK_RETRIES)

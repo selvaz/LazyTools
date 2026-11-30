@@ -200,6 +200,21 @@ def test_unavailable_reviewer_leaves_pr_for_lead(monkeypatch: Any) -> None:
     assert "review-unavailable p/A claude quota exhausted" in events
 
 
+def test_first_local_review_head_failure_is_unavailable(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        _dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None)
+    )
+    service, events = ReviewService(), []
+    launcher = ReviewLauncher([])
+    launcher._git = lambda *_args: (_ for _ in ()).throw(RuntimeError("head lookup failed"))  # type: ignore[method-assign]
+    task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
+
+    dispatcher(service, launcher, task, events)._land_settled()
+
+    assert service.finished == 1
+    assert "review-unavailable p/A head lookup failed" in events
+
+
 def test_later_review_base_failure_discards_pending_future(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         _dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None)
@@ -322,6 +337,48 @@ def test_pending_cloud_repair_review_does_not_rerun_checks(tmp_path: Path, monke
     run.pass_once()
 
     assert checks == ["run"]
+
+
+def test_later_cloud_repair_review_base_failure_discards_pending_future(
+    tmp_path: Path, monkeypatch: Any,
+) -> None:
+    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
+
+    service, events = FakeService(), []
+    service.rows["A"]["attempt_continuation"] = {
+        "cloud_branch": "lazytools/task-A",
+        "cloud_pr_url": "https://github.com/o/r/pull/7",
+        "check_failures": ["original blocking review"],
+        "engine": "codex",
+        "original_author": "codex",
+        "fresh": True,
+    }
+    launcher = FakeLauncher(service)
+    run = runner(service, launcher, events)
+    run.auto_review = True
+    run.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
+    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
+    started, release = Event(), Event()
+
+    def review(*_args: Any) -> dict[str, str]:
+        started.set()
+        release.wait(2)
+        return {"status": "reviewed", "verdict": "no-blocking"}
+
+    launcher.independent_review = review  # type: ignore[attr-defined]
+    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
+    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
+
+    run.pass_once()
+    assert started.wait(1)
+    launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))
+    run.pass_once()
+    release.set()
+
+    assert not run._review_futures
+    assert "review-unavailable p/A fetch failed" in events
 
 
 def test_expired_cloud_repair_review_applies_blocking_verdict(tmp_path: Path, monkeypatch: Any) -> None:
@@ -578,6 +635,32 @@ def test_first_cloud_review_passes_and_removes_checkout(tmp_path: Path) -> None:
     assert any(event.startswith("reviewed p/A verdict=no-blocking") for event in events)
     assert prepared == []
     assert removed == [tmp_path]
+
+
+def test_later_cloud_review_base_failure_discards_pending_future(tmp_path: Path) -> None:
+    run, service, task, events, _prepared, _removed = cloud_review_dispatch(
+        tmp_path,
+        {"status": "reviewed", "verdict": "no-blocking"},
+    )
+    started, release = Event(), Event()
+
+    def review(*_args: Any) -> dict[str, str]:
+        started.set()
+        release.wait(2)
+        return {"status": "reviewed", "verdict": "no-blocking"}
+
+    run.launcher.independent_review = review
+    run._in_pass = True
+
+    assert run._settle_cloud(task) is False
+    assert started.wait(1)
+    run.launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))
+    assert run._settle_cloud(task) is True
+    release.set()
+
+    assert not run._review_futures
+    assert service.rows["A"]["status"] == "done"
+    assert "review-unavailable p/A fetch failed" in events
 
 
 def test_recorded_cloud_checks_preserve_flaky_checks(tmp_path: Path, monkeypatch: Any) -> None:
