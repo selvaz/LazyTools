@@ -48,7 +48,15 @@ def test_repo_venv_python_checks_are_delegated(workspace: _coder_actions.Workspa
     python = venv / "Scripts" / "python.exe"
     python.write_text("", encoding="utf-8")
 
-    assert classify(workspace, command.format(python=python)) == "checks_in_checkout"
+    # Claude runs these commands through Bash, including on Windows.  Keep the
+    # path quoted and use shell-portable separators so backslashes are not
+    # consumed as Bash escapes.
+    interpreter = f'"{python.as_posix()}"'
+    approval = request(workspace.cwd, command.format(python=interpreter))
+    assert workspace.classify(approval) == "checks_in_checkout"
+    scoped = workspace.action(approval, ticket_kind="checks_in_checkout")
+    assert scoped is not None
+    assert scoped[1].argv[0] == "python"
 
 
 def test_read_only_curl_get_is_delegated(workspace: _coder_actions.Workspace) -> None:

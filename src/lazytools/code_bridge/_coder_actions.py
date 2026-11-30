@@ -867,6 +867,10 @@ class Workspace:
             if not (executable.parent.parent / "pyvenv.cfg").is_file():
                 return None
         if argv[1:] == ["--version"]:
+            # Approval cards describe the validated interpreter generically.
+            # Normalize only after checking that an explicit path belongs to a
+            # virtual environment within this workspace.
+            argv[0] = "python"
             return (cwd,)
         if len(argv) == 3 and argv[1] == "-c" and (read := _PYTHON_LOCAL_READ.fullmatch(argv[2])):
             raw = read[1] or read[2]
