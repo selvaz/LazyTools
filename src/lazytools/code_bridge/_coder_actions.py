@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from lazybridge.engines.coding import ApprovalRequest
 from lazybridge.ext.approval import split_command
@@ -40,7 +41,7 @@ _GIT_METADATA = {
     ("worktree", "list"),
     ("worktree", "list", "--porcelain"),
 }
-_PYTHON_MODULES = {"pytest", "ruff", "mypy", "venv"}
+_PYTHON_MODULES = {"compileall", "pytest", "ruff", "mypy", "unittest", "venv"}
 COMMANDS = tuple(dict.fromkeys((
     *_READS, ("git", "worktree"), ("git", "add"), ("git", "commit"),
     *(("python", "-m", module) for module in sorted(_PYTHON_MODULES)),
@@ -96,7 +97,8 @@ _SENSITIVE_ADD_NAMES = ("*.jks", "id_*", "*credential*")
 # Removal inside the job temp dir joins the class in Workspace.classify.
 _CHECKS = (
     *(command for command in _READS if command[0] != "gh"),
-    ("python", "-m", "pytest"), ("python", "-m", "ruff"), ("python", "-m", "mypy"),
+    ("python", "--version"), ("python", "-m", "compileall"), ("python", "-m", "pytest"),
+    ("python", "-m", "ruff"), ("python", "-m", "mypy"), ("python", "-m", "unittest"),
 )
 
 # The command prefixes describe candidate effects. Workspace checks still
@@ -151,11 +153,66 @@ def _ticket_class(
 ) -> str:
     kind = _argv_class(argv, (*argv, *(target for _, target in redirects)), job_branch, default_branch)
     # Only verification commands may redirect their output (into the job's own directories).
-    return "unknown" if redirects and kind not in {"checks_in_checkout", "production_task"} else kind
+    return "unknown" if redirects and kind not in {"checks_in_checkout", "network_other", "production_task"} else kind
 
 
 def production_path(path: str) -> bool:
     return bool(_PRODUCTION_PATH.search(path.replace("\\", "/")))
+
+
+def _public_https_url(value: str) -> bool:
+    """Accept a literal HTTPS URL with a public DNS hostname and no credentials."""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+        return (
+            parsed.scheme == "https" and parsed.username is None and parsed.password is None
+            and "." in host and not host.startswith(".") and not host.endswith(".")
+            and re.fullmatch(r"[A-Za-z0-9.-]+", host) is not None
+            and host.casefold() != "localhost" and parsed.port in {None, 443}
+        )
+    except ValueError:
+        return False
+
+
+def _curl_get(argv: list[str]) -> bool:
+    """Recognize curl invocations that can only perform a read-only HTTPS GET."""
+    urls = []
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        if arg in {"-q", "-s", "--silent", "-S", "--show-error", "-i", "--include", "-L", "--location"}:
+            index += 1
+        elif arg in {"-m", "--max-time", "-A", "--user-agent", "-o", "--output"}:
+            if index + 1 >= len(argv):
+                return False
+            # Output paths are checked by Workspace; headers and uploads are deliberately absent.
+            index += 2
+        elif arg.startswith("-"):
+            return False
+        else:
+            urls.append(arg)
+            index += 1
+    return len(urls) == 1 and _public_https_url(urls[0])
+
+
+_PYTHON_HTTPS_GET = re.compile(
+    r"import urllib\.request; ?print\(urllib\.request\.urlopen\(['\"](https://[^'\"]+)['\"]\)"
+    r"\.read\(\)(?:\.decode\(\))?\)"
+)
+
+
+def _python_https_get(argv: list[str]) -> bool:
+    if len(argv) != 3 or argv[1] != "-c":
+        return False
+    match = _PYTHON_HTTPS_GET.fullmatch(argv[2])
+    return match is not None and _public_https_url(match[1])
+
+
+_PYTHON_LOCAL_READ = re.compile(
+    r"(?:from pathlib import Path; ?print\(Path\(['\"]([A-Za-z0-9_./-]+)['\"]\)\.read_text\(\)\)"
+    r"|print\(open\(['\"]([A-Za-z0-9_./-]+)['\"]\)\.read\(\)\))"
+)
 
 
 def _argv_class(
@@ -178,8 +235,12 @@ def _argv_class(
         rule.command == ("gh", "api") and rule.matches(list(words)) for rule in _readonly.packaged_policy()
     ):
         return "payment_or_external_post"
-    if binary == "curl" and any(word.startswith("-") for word in words[1:] if word != "-q"):
-        return "payment_or_external_post"
+    if binary == "curl":
+        return "network_other" if _curl_get(list(words)) else "payment_or_external_post"
+    if binary == "python" and _python_https_get(list(words)):
+        return "network_other"
+    if binary == "python" and len(words) == 3 and words[1] == "-c" and _PYTHON_LOCAL_READ.fullmatch(words[2]):
+        return "checks_in_checkout"
     if binary in {"stripe", "paypal", "send-mailmessage"}:
         return "payment_or_external_post"
     for kind, prefixes in TICKET_COMMANDS.items():
@@ -250,6 +311,14 @@ def _args(
     if allow_redirects and (tail := _REDIRECTS.search(command)):
         redirects.extend((m[1], m[2]) for m in _REDIRECT.finditer(tail[0]) if m[1])
         command = command[:tail.start()]
+    # The shared tokenizer intentionally rejects quote characters inside a
+    # quoted value. These two complete, literal Python forms are narrower than
+    # general shell syntax and are validated again by Workspace below.
+    python_literal = re.fullmatch(r'([^ ]*python(?:3|\.exe)?) +-c +"(.+)"', command, re.IGNORECASE)
+    if python_literal and (
+        _PYTHON_LOCAL_READ.fullmatch(python_literal[2]) or _PYTHON_HTTPS_GET.fullmatch(python_literal[2])
+    ):
+        return [python_literal[1], "-c", python_literal[2]], redirects, shell
     source_caret = "__LAZYTOOLS_SOURCE_CARET__"
     protected = re.sub(
         r"(?<=--source=)([A-Za-z0-9_./~+-]*)\^([A-Za-z0-9_./~^+-]*)",
@@ -260,10 +329,19 @@ def _args(
         return None
     tokens = [word.text for word in words]
     allow_percent = "%" in command and shell != "cmd" and _git_format_percents(tokens)
+    python_code = len(tokens) == 3 and tokens[1] == "-c" and (
+        _PYTHON_HTTPS_GET.fullmatch(tokens[2]) is not None
+        or re.fullmatch(
+            r"from pathlib import Path; ?print\(Path\(['\"][A-Za-z0-9_./-]+['\"]\)\.read_text\(\)\)",
+            tokens[2],
+        ) is not None
+        or re.fullmatch(r"print\(open\(['\"][A-Za-z0-9_./-]+['\"]\)\.read\(\)\)", tokens[2]) is not None
+    )
     if any(
         _SHELL_META.search(token.replace("%", "") if allow_percent else token)
         and not re.fullmatch(r"--source=[A-Za-z0-9_./~^+-]+", token)
-        for token in tokens
+        and not (python_code and index == 2)
+        for index, token in enumerate(tokens)
     ):
         return None
     argv = [token.replace(source_caret, "^") for token in tokens]
@@ -298,7 +376,12 @@ def compound_requests(request: ApprovalRequest, checkout: Path) -> list[Approval
             line for index, line in enumerate(lines)
             if not (0 < index < len(lines) - 1 and _POWERSHELL_EXIT_GUARD.fullmatch(line))
         )
-    split = split_command(text)
+    # LazyBridge's conservative splitter rejects every semicolon, including the
+    # one inside the two narrowly parsed Python snippets accepted by `_args`.
+    python_semicolon = "__LAZYTOOLS_PYTHON_SEMICOLON__"
+    split_text = text.replace("from pathlib import Path; print(", f"from pathlib import Path{python_semicolon} print(")
+    split_text = split_text.replace("import urllib.request; print(", f"import urllib.request{python_semicolon} print(")
+    split = split_command(split_text)
     if split is None or len(split.segments) < 2:
         return None
     cwd = _scope(request.cwd or str(checkout), checkout, (checkout,))
@@ -306,7 +389,8 @@ def compound_requests(request: ApprovalRequest, checkout: Path) -> list[Approval
         return None
     result = []
     for index, segment in enumerate(split.segments):
-        parsed = _args(segment.command, powershell=request.provider == "codex", allow_redirects=True)
+        segment_command = segment.command.replace(python_semicolon, ";")
+        parsed = _args(segment_command, powershell=request.provider == "codex", allow_redirects=True)
         if parsed is None:
             return None
         argv, redirects, nested = parsed
@@ -334,8 +418,8 @@ def compound_requests(request: ApprovalRequest, checkout: Path) -> list[Approval
                 return None
             cwd = new_cwd
             continue
-        result.append(replace(request, cwd=str(cwd), arguments={**request.arguments, "command": segment.command},
-                              raw={**request.raw, "command": segment.command}))
+        result.append(replace(request, cwd=str(cwd), arguments={**request.arguments, "command": segment_command},
+                              raw={**request.raw, "command": segment_command}))
     return result or None
 
 
@@ -782,6 +866,14 @@ class Workspace:
                 return None
             if not (executable.parent.parent / "pyvenv.cfg").is_file():
                 return None
+        if argv[1:] == ["--version"]:
+            return (cwd,)
+        if len(argv) == 3 and argv[1] == "-c" and (read := _PYTHON_LOCAL_READ.fullmatch(argv[2])):
+            raw = read[1] or read[2]
+            path = _scope(raw, cwd, (self.cwd,))
+            if path is None or not path.is_file() or any(_readonly.sensitive_name(part) for part in path.parts):
+                return None
+            return (path,)
         start = 2 if argv[1:2] == ["-B"] else 1
         if len(argv) <= start + 1 or argv[start] != "-m":
             return None
@@ -796,6 +888,30 @@ class Workspace:
             return (dest,) if dest is not None and not dest.exists() else None
         if module == "pytest":
             return self._pytest(args, cwd)
+        if module == "unittest":
+            if args[:1] != ["discover"]:
+                return None
+            args = args[1:]
+            paths = []
+            index = 0
+            while index < len(args):
+                if args[index] not in {"-s", "--start-directory", "-t", "--top-level-directory", "-p", "--pattern"}:
+                    return None
+                if index + 1 >= len(args):
+                    return None
+                value = args[index + 1]
+                if args[index] not in {"-p", "--pattern"}:
+                    path = _scope(value, cwd, (self.cwd,))
+                    if path is None:
+                        return None
+                    paths.append(path)
+                index += 2
+            return tuple(paths or [cwd])
+        if module == "compileall":
+            while args and args[0] in {"-q", "-f"}:
+                args = args[1:]
+            compile_paths = tuple(_scope(arg, cwd, (self.cwd,)) for arg in args if not arg.startswith("-"))
+            return tuple(path for path in compile_paths if path is not None) if compile_paths and all(compile_paths) else None
         if module == "ruff" and args[:1] == ["check"]:
             args = args[1:]
         elif module != "mypy":
@@ -1005,7 +1121,14 @@ class Workspace:
 
     def _autonomy_paths(self, kind: str, argv: list[str], cwd: Path) -> tuple[Path, ...] | None:
         if kind in {"git_push_job_branch", "push_default_branch", "gh_pr_create", "gh_pr_merge", "network_other"}:
-            return (cwd,) if self._network_action(kind, argv, cwd) else None
+            if not self._network_action(kind, argv, cwd):
+                return None
+            if argv[0] == "curl" and (index := next(
+                (i for i, arg in enumerate(argv) if arg in {"-o", "--output"}), None,
+            )) is not None:
+                output = self._write(argv[index + 1], cwd)
+                return (cwd, output) if output is not None else None
+            return (cwd,)
         if (
             kind == "production_task" and os.name == "nt"
             and argv[0].lower() in {"schtasks", "schtasks.exe"} and len(argv) == 4
@@ -1019,8 +1142,10 @@ class Workspace:
         return None
 
     def _network_action(self, kind: str, argv: list[str], cwd: Path) -> bool:
-        if kind == "network_other" and argv[:2] == ["curl", "-q"]:
-            return len(argv) == 3 and re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_./-]*)?", argv[2]) is not None
+        if kind == "network_other" and argv[0] == "curl":
+            return _curl_get(argv)
+        if kind == "network_other" and Path(argv[0]).name.casefold().removesuffix(".exe") in {"python", "python3"}:
+            return _python_https_get(["python", *argv[1:]])
         if cwd != self.cwd or self.git_metadata is None or _git_metadata(cwd) != self.git_metadata:
             return False
         if argv[0] == "git" and argv[1:2] == ["push"]:

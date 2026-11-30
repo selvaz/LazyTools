@@ -47,7 +47,7 @@ from test_code_bridge_continuations import git
     ("python -m pytest -q tests/test_file.py", "checks_in_checkout"),
     (r"D:\venv\Scripts\python.exe -m ruff check src", "checks_in_checkout"),
     ("python -m pytest -q 2>&1", "checks_in_checkout"),
-    ("python -c \"print(open('src/file.py').read())\"", "unknown"),
+    ("python -c \"print(open('src/file.py').read())\"", "checks_in_checkout"),
     ('git commit -m "python -m pytest"', "git_local"),
     ("git add src/file.py > added.txt", "unknown"),
     ("cat input.txt > prod/config.txt", "production_task"),
