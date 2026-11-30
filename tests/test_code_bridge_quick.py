@@ -26,6 +26,7 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     finished: list[str] = []
     monkeypatch.setattr(_quick, "_record_task", lambda *a: (object(), "quick-repo/task-1"))
     monkeypatch.setattr(_quick, "_finish_task", lambda store, task, url: finished.append(url))
+    monkeypatch.setattr(_quick, "_mark_quick_job", lambda *a: None)
     monkeypatch.setattr(_quick._installed, "installed_engines", lambda: {"codex", "claude"})
 
     heads = iter(["b" * 40, "a" * 40, "a" * 40])
