@@ -127,6 +127,35 @@ def test_code_bridge_result_reads_recorded_quick_job(
     assert tools.code_bridge_result("quick-job")["result"] == "done"
 
 
+@pytest.mark.parametrize("status", ["failed", "partial", "interrupted"])
+def test_code_bridge_result_reports_failed_recorded_quick_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str,
+) -> None:
+    root = tmp_path / "code"
+    root.mkdir()
+    quick_clone = tmp_path / "lazytools-quick-worktrees" / "quick-1" / "repo"
+    job = {
+        "job_id": "quick-job",
+        "cwd": str(quick_clone),
+        "quick_source": str(root / "repo"),
+        "status": status,
+    }
+    monkeypatch.setattr("lazytools.code_bridge._store.default_db_path", lambda: tmp_path / "jobs.sqlite")
+    (tmp_path / "jobs.sqlite").touch()
+    monkeypatch.setattr("lazytools.code_bridge._store.build_store", lambda path: object())
+    monkeypatch.setattr("lazytools.code_bridge._store.build_job_registry", lambda store: object())
+    monkeypatch.setattr("lazytools.code_bridge._jobs.find_job", lambda *args: job)
+    monkeypatch.setattr("lazytools.code_bridge._mcp.authorize", lambda operation: None)
+    monkeypatch.setattr("lazytools.code_bridge._mcp.record_operation", lambda *args: None)
+    tools = CodeBridgeTools(str(root))
+    monkeypatch.setattr(tools, "_call", lambda argv, timeout: pytest.fail("quick result must be store-only"))
+
+    result = tools.code_bridge_result("quick-job")
+
+    assert result["ok"] is False
+    assert result["exit_code"] == 1
+
+
 def test_failed_quick_job_is_bound_to_source_before_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

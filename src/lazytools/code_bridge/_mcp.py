@@ -281,7 +281,8 @@ class CodeBridgeTools:
             ):
                 raise PolicyDenied(operation, "The job does not match the authenticated task attempt.")
         if outside_root:
-            return {"ok": True, **job}
+            exit_code = 1 if job.get("status") in ("partial", "failed", "interrupted") else 0
+            return {"ok": exit_code == 0, "exit_code": exit_code, **job}
         return self._call([verb, str(job["job_id"]), "--json"], QUERY_TIMEOUT)
 
     def code_bridge_status(self, job_id: str) -> dict[str, Any]:
