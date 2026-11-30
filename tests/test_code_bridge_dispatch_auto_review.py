@@ -5,6 +5,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from lazytools.code_bridge import (
     _auto_merge,
     _cloud,
@@ -27,7 +29,7 @@ from lazytools.projects.task_service import (
     ProjectTaskService,
     TaskPrincipal,
 )
-from lazytools.projects.task_store import transaction
+from lazytools.projects.task_store import TaskServiceError, transaction
 from lazytools.routing.router import RoutingDecision
 
 
@@ -298,6 +300,48 @@ def test_expired_cloud_repair_review_applies_blocking_verdict(tmp_path: Path, mo
     assert not any(event.startswith("review-repair p/A") for event in events)
     assert service.rows["A"]["status"] == "failed"
     assert service.evidence[-1].failure_reason.startswith("still unsafe")
+
+
+def test_cloud_repair_blocking_review_defers_when_lease_read_is_unavailable(
+    tmp_path: Path, monkeypatch: Any,
+) -> None:
+    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
+
+    service, events = FakeService(), []
+    service.rows["A"].update(
+        max_check_retries=2,
+        attempt_continuation={
+            "cloud_branch": "lazytools/task-A",
+            "cloud_pr_url": "https://github.com/o/r/pull/7",
+            "check_failures": ["original blocking review"],
+            "engine": "codex",
+            "original_author": "codex",
+            "fresh": True,
+        },
+    )
+    launcher = FakeLauncher(service)
+    run = runner(service, launcher, events)
+    run.auto_review = True
+    run.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
+    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
+    launcher.independent_review = lambda *_args: {  # type: ignore[attr-defined]
+        "status": "reviewed", "verdict": "blocking", "body": "still unsafe",
+    }
+    run.task_reader = lambda *_args: (_ for _ in ()).throw(  # type: ignore[assignment]
+        TaskServiceError("unavailable", "The projects store is unavailable")
+    )
+    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
+    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
+    service.claims["A"]["receipt"]["dispatcher_owner"] = run.owner
+    task = service.tasks(service, "p")[0]
+
+    with pytest.raises(TaskServiceError, match="store is unavailable"):
+        run._settle(task)
+
+    assert service.rows["A"]["status"] == "claimed"
+    assert not service.evidence
 
 
 def test_review_repair_is_pinned_to_sole_author() -> None:
@@ -595,6 +639,22 @@ def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Pat
     assert prepared == [tmp_path]
     assert removed == []
     assert any(event.startswith("review-repair p/A") for event in events)
+
+
+def test_first_cloud_blocking_review_defers_when_lease_read_is_busy(tmp_path: Path) -> None:
+    run, service, task, _events, _prepared, _removed = cloud_review_dispatch(
+        tmp_path,
+        {"status": "reviewed", "verdict": "blocking", "body": "fix this"},
+    )
+    run.task_reader = lambda *_args: (_ for _ in ()).throw(  # type: ignore[assignment]
+        TaskServiceError("busy", "The projects store is busy")
+    )
+
+    with pytest.raises(TaskServiceError, match="store is busy"):
+        run._settle_cloud(task)
+
+    assert service.rows["A"]["status"] == "claimed"
+    assert not service.evidence
 
 
 def test_relanded_cloud_job_reviews_only_change_from_moved_base(tmp_path: Path) -> None:

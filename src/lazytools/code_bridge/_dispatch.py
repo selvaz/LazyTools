@@ -1074,6 +1074,10 @@ class Dispatcher:
                     review = ({"status": "unavailable", "detail": "mixed authorship"} if author is None else
                               self.launcher.independent_review(  # type: ignore[attr-defined]
                                   review_cwd, job_ref, author, base, head, str(job["pr_url"])))
+                except Exception as exc:
+                    self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
+                                job_id=job_ref)
+                else:
                     expired = self._expired_after_review(task, receipt)
                     if review["status"] == "unavailable":
                         self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
@@ -1108,8 +1112,6 @@ class Dispatcher:
                             self._record_lesson(task, "review blocked", detail)
                             if expired:
                                 failure, cls = detail, "check"
-                except Exception as exc:
-                    self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500], job_id=job_ref)
                 finally:
                     remove = getattr(self.launcher, "remove_cloud_checkout", None)
                     if remove is not None and followup is None:
@@ -1401,6 +1403,10 @@ class Dispatcher:
                     review = self.launcher.independent_review(  # type: ignore[attr-defined]
                         cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
                     )
+            except Exception as exc:
+                self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
+                            job_id=str(job_ref))
+            else:
                 expired = self._expired_after_review(task, receipt)
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
@@ -1424,9 +1430,6 @@ class Dispatcher:
                                     f"verdict=blocking{' lease-expired' if expired else ''} "
                                     f"pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
                         self._record_lesson(task, "review blocked", detail)
-            except Exception as exc:
-                self._event("review-unavailable", task.task_id, " ".join(str(exc).split())[:500],
-                            job_id=str(job_ref))
         followup, resume_failed = None, False
         if not accepted:
             cls = cls if cls and cls != "flaky" else _error_class(failure_reason)
