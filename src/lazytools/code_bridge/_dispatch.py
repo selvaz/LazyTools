@@ -2064,10 +2064,15 @@ def _routers(
 
     def router(tier: str, busy: dict[Engine, str], preference: tuple[Engine, ...], fallback: Fallback,
                required_engine: Engine | None = None) -> RoutingDecision:
+        preferred_engines = frozenset(preference) if preference and fallback == "wait" else None
+        availability: dict[str, Any] = (
+            {"available_engines": preferred_engines} if preferred_engines is not None else {}
+        )
         selection = _routing.choose(
             tier, cwd=os.getcwd(), db_path=db_path, occupied_slots=busy,
             engine=_routing.bridge_engine(required_engine) if required_engine else None,
             engine_preference=preference, fallback=fallback, fallback_max_age_seconds=600.0,
+            **availability,
         )
         decision = selection.decision
         # An explicit engine enables the router's operator override for missing or stale telemetry;
@@ -2095,8 +2100,11 @@ def _routers(
             busy = {family: f"{_routing.bridge_engine(family)} cloud concurrency limit reached"
                     for family in environments if not cloud_free(family)}
         preference, fallback = _routing_options(task)
+        available_engines = frozenset(environments)
+        if preference and fallback == "wait":
+            available_engines &= frozenset(preference)
         decision = _routing.choose(
-            tier, cwd=os.getcwd(), db_path=db_path, respect_slots=False, available_engines=frozenset(environments),
+            tier, cwd=os.getcwd(), db_path=db_path, respect_slots=False, available_engines=available_engines,
             occupied_slots=busy, engine_preference=preference, fallback=fallback,
         ).decision
         return decision, environments[decision.provider] if decision.provider is not None else ""

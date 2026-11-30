@@ -67,10 +67,11 @@ An orchestrator can wait on several jobs without polling each one:
 lazytools-code-bridge wait-any JOB_ID JOB_ID --timeout 600 --json
 lazytools-code-bridge wait-any --all-active --events done,failed,approval,landed,interrupted --json
 lazytools-code-bridge wait-any JOB_ID JOB_ID --loop --json
+lazytools-code-bridge wait-any --project PROJECT --loop --follow --json
 ```
 
 `wait-any` snapshots the named jobs (or all jobs active at startup) and emits
-`{"event", "job_id", "state", "approval", "pr_url"}`. It exits 0 after the
+`{"event", "job_id", "state", "approval", "pr_url", "source"}`. It exits 0 after the
 first selected event, 3 on timeout, and 2 for invalid arguments or unknown
 jobs. Approval details contain `approval_id`, `command`, `summary`, and
 `reason`, and a pending ticket is emitted only once per invocation. `--loop`
@@ -79,6 +80,16 @@ waiter refreshes provider state, reports failures, and performs an owed
 `--land` operation just like `wait`, producing `landed` with its PR URL.
 Its output is always JSON lines; `--json` is accepted for consistency and does
 not change that default format.
+
+Pass repeatable `--project PROJECT` options to add each project's actionable
+dispatcher log records (including `published`, `land-failed`, and `blocked`) to
+the same stream. Project-only waits also watch that project's active jobs;
+`--project` can instead augment named jobs or `--all-active`. Both job and
+dispatcher records include `source` (`job` or `dispatcher`). The same combined
+stream is available through `bridge_events(..., projects=[...])`; its one cursor
+tracks job approvals/completions and every selected dispatcher log, so callers
+must pass the same project list with the returned cursor. `--loop` continues
+after events, and `--follow` is supported with `--loop` for project waits.
 
 `wait-any` is the single event stream for coordinating multiple jobs: consume
 its JSON lines for completion, failures, approvals, landings, and interruptions
@@ -89,7 +100,8 @@ The event computation lives in `lazytools.code_bridge._events.iter_events`.
 `wait-any` calls it in its polling loop. The `bridge_events` MCP tool calls the
 same function through `_events.poll(cursor)`, which keeps the stream state in a
 cursor between calls (see [mcp-server.md](mcp-server.md#fleet--read-only-code-bridge-views)).
-There is one implementation, so both channels report the same events.
+There is one implementation, so both channels report the same events. The
+dispatcher log reader is also shared with `dispatch-wait`.
 
 ## Dispatch task graphs
 

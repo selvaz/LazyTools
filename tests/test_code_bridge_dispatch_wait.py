@@ -67,7 +67,7 @@ def test_landed_event_wakes_wait(wait_tools: _mcp_dispatch.DispatchTools, monkey
     monkeypatch.setattr(_mcp_dispatch.time, "sleep", append_on_first_sleep)
     result = wait_tools.dispatch_wait("p", timeout_s=2)
 
-    assert result["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert result["events"] == [{"kind": "landed", "task_id": "p/todo", "source": "dispatcher"}]
 
 
 def test_timeout_advances_cursor_past_complete_log_lines(
@@ -101,7 +101,7 @@ def test_cursor_resumes_without_duplicates_and_cli_matches_mcp(
     second = wait_tools.dispatch_wait("p", timeout_s=0, cursor=first["cursor"])
     third = wait_tools.dispatch_wait("p", timeout_s=0, cursor=second["cursor"])
 
-    assert second["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert second["events"] == [{"kind": "landed", "task_id": "p/todo", "source": "dispatcher"}]
     assert third["events"] == []
     assert third["cursor"] == second["cursor"]
 
@@ -134,7 +134,7 @@ def test_snapshot_does_not_repeat_line_appended_during_read(
     repeated = wait_tools.dispatch_wait("p", timeout_s=0, cursor=landed["cursor"])
 
     assert snapshot["events"] == []
-    assert landed["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert landed["events"] == [{"kind": "landed", "task_id": "p/todo", "source": "dispatcher"}]
     assert repeated["events"] == []
 
 
@@ -152,7 +152,7 @@ def test_half_written_line_is_read_after_completion(
         stream.write(b'"task_id":"p/todo"}\n')
 
     complete = wait_tools.dispatch_wait("p", timeout_s=0, cursor=half["cursor"])
-    assert complete["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert complete["events"] == [{"kind": "landed", "task_id": "p/todo", "source": "dispatcher"}]
 
 
 def test_all_literal_failure_events_are_actionable() -> None:
@@ -174,7 +174,7 @@ def test_store_busy_returns_dispatcher_events_without_losing_them(
 
     result = wait_tools.dispatch_wait("p", timeout_s=0, cursor=initial["cursor"])
 
-    assert result["events"] == [{"kind": "landed", "task_id": "p/todo"}]
+    assert result["events"] == [{"kind": "landed", "task_id": "p/todo", "source": "dispatcher"}]
 
 
 def test_non_transient_store_error_is_not_hidden(
