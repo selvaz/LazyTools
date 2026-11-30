@@ -252,9 +252,16 @@ class CodeBridgeTools:
         if job is None:
             return {"ok": False, "exit_code": 1, "error": f"no job found matching {job_id!r}"}
         cwd = job.get("cwd")
-        if not cwd or not Path(cwd).resolve().is_relative_to(Path(self._root)):
+        if not cwd:
+            raise PolicyDenied(operation, "The job has no recorded working directory.")
+        outside_root = not Path(cwd).resolve().is_relative_to(Path(self._root))
+        if outside_root and verb != "result":
             raise PolicyDenied(operation, "The job is outside the code root.")
-        record_operation(operation, Path(cwd))
+        # Quick jobs deliberately use isolated clones under the system temp
+        # directory.  A persisted result is safe to read once its store record
+        # has been found; authorize against the provider root rather than
+        # treating that temporary clone as a new caller-selected path.
+        record_operation(operation, Path(self._root) if outside_root else Path(cwd))
         context = current_task()
         if parent is not None:
             if _cloud.is_cloud(job):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -140,6 +141,16 @@ def _checks(commands: list[str], clone: Path) -> tuple[bool, list[dict[str, Any]
     return all(item["ok"] for item in results), results
 
 
+def _writer_brief(brief: str) -> str:
+    """Tell the writer which Python runs the quick path's checks."""
+    return f"{brief}\n\nPython interpreter for required checks: {sys.executable}"
+
+
+def _branch_name() -> str:
+    """Return a publish ref unique even for simultaneous quick starts."""
+    return f"lazytools/quick-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+
+
 def _ready_head(clone: Path, base: str) -> str:
     head = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
     if head == base or _run(["git", "merge-base", "--is-ancestor", base, head], cwd=clone, check=False).returncode:
@@ -167,10 +178,12 @@ def execute(args: Any) -> QuickSummary:
     clone = Path(tempfile.mkdtemp(prefix="quick-", dir=root)) / source_path.name
     remote = _run(["git", "remote", "get-url", "origin"], cwd=source_path, check=False).stdout.strip()
     _run(["git", "clone", "--no-local", remote or str(source_path), str(clone)])
-    branch = f"lazytools/quick-{int(time.time())}"
+    # A timestamp alone collides when quick calls start together.  Each clone
+    # must publish to its own ref so concurrent runs cannot race on one branch.
+    branch = _branch_name()
     _run(["git", "switch", "-c", branch], cwd=clone)
     base = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
-    writer = _job(brief, clone, args.tier, args.where)
+    writer = _job(_writer_brief(brief), clone, args.tier, args.where)
     summary.writer_job = str(writer["job_id"])
     writer_engine = str(writer.get("engine") or "")
     reviewer = _review_choice.opposite_engine(writer_engine)
