@@ -9,6 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Combined project dispatcher events with job events in `wait-any --project` and `bridge_events(projects=...)`, using one resumable event cursor.
 - Add owner-issued merge cards and opt-in dispatcher automatic merging after current-head review, green CI, and owner-controlled repository gates.
 - Added opt-in opposite-engine reviews for dispatcher-landed pull requests, including bounded repair attempts and review status events.
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
