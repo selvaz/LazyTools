@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import inspect
 import os
 import shutil
 import sqlite3
@@ -3089,6 +3091,55 @@ def test_every_task_tier_below_critical_escalates() -> None:
     assert dispatch_module.NEXT_TIER["writing"] == "thinking"
     assert dispatch_module.NEXT_TIER["thinking"] == "critical"
     assert "critical" not in dispatch_module.NEXT_TIER
+
+
+def test_dispatch_approval_registry_uses_issuance_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge import _dispatch as dispatch_module
+    from lazytools.code_bridge import _registry
+
+    projects = tmp_path / "projects.sqlite"
+    custom_jobs = tmp_path / "jobs.sqlite"
+    args = argparse.Namespace(db=None, registry_db=None)
+    monkeypatch.delenv(_registry.DB_ENV_VAR, raising=False)
+    assert dispatch_module._approval_registry(args, str(projects)) == projects.resolve()
+
+    args.db = str(custom_jobs)
+    assert dispatch_module._approval_registry(args, str(projects)) == (tmp_path / "jobs.registry.sqlite").resolve()
+
+    override = tmp_path / "env-registry.sqlite"
+    monkeypatch.setenv(_registry.DB_ENV_VAR, str(override))
+    args.db = None
+    assert dispatch_module._approval_registry(args, str(projects)) == override.resolve()
+
+
+def test_all_successful_review_paths_use_shared_merge_handler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lazytools.code_bridge import _auto_merge
+
+    registry = tmp_path / "registry.sqlite"
+    launcher = type("Launcher", (), {"registry_db": str(registry)})()
+    events: list[str] = []
+    dispatch = Dispatcher(object(), TaskPrincipal(actor="d", role="orchestrator", projects=("p",)),
+                          launcher, "p", auto_merge=True, emit=events.append)  # type: ignore[arg-type]
+    task = Task("p/A", "1", "done", {}, None)
+    calls: list[tuple[Path, int, Path | None, str | None, str | None]] = []
+
+    def attempt(cwd: Path, pr: int, selected: Path | None, *, reviewed_head: str | None = None,
+                review_verdict: str | None = None) -> tuple[bool, str, str | None]:
+        calls.append((cwd, pr, selected, reviewed_head, review_verdict))
+        return True, "card-1", reviewed_head
+
+    monkeypatch.setattr(_auto_merge, "attempt", attempt)
+    dispatch._merge_reviewed_pr(task, tmp_path, "job", "https://github.com/o/r/pull/42", "head", "no-blocking")
+    assert calls == [(tmp_path, 42, registry, "head", "no-blocking")]
+    assert events == ["merged p/A pr=https://github.com/o/r/pull/42 sha=head card=card-1"]
+
+    assert "_merge_reviewed_pr" in inspect.getsource(Dispatcher._settle_cloud)
+    assert "_merge_reviewed_pr" in inspect.getsource(Dispatcher._settle)
+    assert "_merge_reviewed_pr" in inspect.getsource(Dispatcher._land_settled)
 
 
 def test_pinned_repair_over_pace_follows_the_fresh_attempt_route(

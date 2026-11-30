@@ -277,7 +277,8 @@ class DispatchTools:
 
     def dispatch_start(self, project: str, repo_roots: dict[str, str] | None = None,
                        worktree_root: str | None = None, land: bool = False,
-                       cwd: str | None = None, auto_review: bool = False) -> dict[str, Any]:
+                       cwd: str | None = None, auto_review: bool = False,
+                       auto_merge: bool = False) -> dict[str, Any]:
         """Start a detached dispatcher; confirm startup with dispatch_status's running field.
 
         cwd is the checkout for tasks without a repo.
@@ -303,6 +304,8 @@ class DispatchTools:
             argv.append("--land")
         if auto_review:
             argv.append("--auto-review")
+        if auto_merge:
+            argv.append("--auto-merge")
         # The child may run in another directory (cwd): pass every path as this server resolves it.
         env = self._dispatch_env()
         log = self._log(project)

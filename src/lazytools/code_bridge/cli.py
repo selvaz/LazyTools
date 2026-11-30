@@ -28,6 +28,7 @@ from lazybridge import Store
 from lazybridge.ext.approval import ApprovalTicket
 
 from lazytools.code_bridge import (
+    _auto_merge,
     _autonomy,
     _brief,
     _capabilities,
@@ -2142,6 +2143,25 @@ def _cmd_configure_autonomy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_issue_merge_card(args: argparse.Namespace) -> int:
+    try:
+        path = _selected_registry_db(args) or _registry._registry_path()
+        if path is None:
+            raise ValueError("A persistent approval registry is required")
+        expires = datetime.fromisoformat(args.expires.replace("Z", "+00:00")) if args.expires else None
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        card = _auto_merge.issue(path, repo=args.repo, base=args.base,
+                                 max_changed_lines=args.max_changed_lines,
+                                 forbidden_paths=tuple(args.forbid_path), expires_at=expires,
+                                 gate=tuple(args.gate or ()))
+    except (OSError, ValueError) as exc:
+        print(f"could not issue merge card: {exc}", file=sys.stderr)
+        return 1
+    print(card.card.card_id)
+    return 0
+
+
 def _cmd_autonomy(args: argparse.Namespace) -> int:
     try:
         if args.week:
@@ -2418,6 +2438,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Push each published task branch to origin and open its PR (or update an open one).")
     dispatch_p.add_argument("--auto-review", action="store_true",
                             help="After --land, request an opposite-engine review and comment on the PR.")
+    dispatch_p.add_argument("--auto-merge", action="store_true",
+                            help="Merge a reviewed, green PR when an owner-issued merge card permits it.")
     dispatch_p.set_defaults(func=_dispatch.dispatch)
 
     dispatch_status_p = sub.add_parser("dispatch-status", help="Show a project's dispatcher status.")
@@ -2905,6 +2927,17 @@ def build_parser() -> argparse.ArgumentParser:
     autonomy_config.add_argument("--preset", help="Setup preset. Defaults to the current preset or with-production.")
     _add_registry_option(autonomy_config)
     autonomy_config.set_defaults(func=_cmd_configure_autonomy)
+
+    merge_card = credential_sub.add_parser("issue-merge-card", help="Issue an automatic merge card.")
+    merge_card.add_argument("repo", help="Repository slug (OWNER/REPO).")
+    merge_card.add_argument("--base", help="Allowed base branch (default: repository default branch).")
+    merge_card.add_argument("--max-changed-lines", type=int)
+    merge_card.add_argument("--forbid-path", action="append", default=[], metavar="GLOB")
+    merge_card.add_argument("--expires", metavar="ISO_DATETIME")
+    merge_card.add_argument("--gate", nargs="+", metavar="COMMAND",
+                            help="Owner-controlled executable and arguments required before merging.")
+    _add_registry_option(merge_card)
+    merge_card.set_defaults(func=_cmd_issue_merge_card)
 
     approve_p = sub.add_parser("approve", help="Approve a pending ticket.")
     approve_p.add_argument("ticket_id")
