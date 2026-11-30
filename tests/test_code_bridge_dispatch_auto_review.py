@@ -3,9 +3,18 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from threading import Event
 from typing import Any
 
-from lazytools.code_bridge import _cloud, _cloud_land, _dispatch_launch, _dispatch_workspace, _gh, _installed
+from lazytools.code_bridge import (
+    _auto_merge,
+    _cloud,
+    _cloud_land,
+    _dispatch_launch,
+    _dispatch_workspace,
+    _gh,
+    _installed,
+)
 from lazytools.code_bridge._dispatch import Dispatcher, Task
 from lazytools.code_bridge._dispatch_launch import BridgeLauncher
 from lazytools.code_bridge._mcp_dispatch import DispatchTools
@@ -233,9 +242,98 @@ def test_cloud_repair_head_is_reviewed_after_push(tmp_path: Path, monkeypatch: A
     monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
 
     run.pass_once()
+    future = next(iter(run._review_futures.values()))
+    future.result(timeout=2)
+    run.pass_once()
 
     assert any(event.startswith("reviewed p/A verdict=no-blocking") and f"head={'n' * 40}" in event for event in events)
     assert review_calls[0][2] == "codex"
+
+
+def test_pending_cloud_repair_review_does_not_rerun_checks(tmp_path: Path, monkeypatch: Any) -> None:
+    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
+
+    service = FakeService()
+    service.rows["A"].update(
+        checks=["pytest"],
+        attempt_continuation={
+            "cloud_branch": "lazytools/task-A",
+            "cloud_pr_url": "https://github.com/o/r/pull/7",
+            "check_failures": ["original blocking review"],
+            "engine": "codex",
+            "original_author": "codex",
+            "fresh": True,
+        },
+    )
+    launcher = FakeLauncher(service)
+    run = runner(service, launcher, [])
+    run.auto_review = True
+    run.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
+    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
+    started, release = Event(), Event()
+
+    def review(*_args: Any) -> dict[str, str]:
+        started.set()
+        release.wait(2)
+        return {"status": "reviewed", "verdict": "no-blocking"}
+
+    launcher.independent_review = review  # type: ignore[attr-defined]
+    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
+    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
+    checks: list[str] = []
+    monkeypatch.setattr(run, "_run_checks", lambda *_args: (checks.append("run") or (None, None, ())))
+
+    run.pass_once()
+    assert started.wait(1)
+    run.pass_once()
+    release.set()
+    next(iter(run._review_futures.values())).result(timeout=2)
+    run.pass_once()
+
+    assert checks == ["run"]
+
+
+def test_expired_cloud_repair_review_applies_blocking_verdict(tmp_path: Path, monkeypatch: Any) -> None:
+    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
+
+    service, events = FakeService(), []
+    service.rows["A"].update(
+        max_check_retries=2,
+        attempt_continuation={
+            "cloud_branch": "lazytools/task-A",
+            "cloud_pr_url": "https://github.com/o/r/pull/7",
+            "check_failures": ["original blocking review"],
+            "engine": "codex",
+            "original_author": "codex",
+            "fresh": True,
+        },
+    )
+    launcher = FakeLauncher(service)
+    run = runner(service, launcher, events)
+    run.auto_review = True
+    run.pass_once()
+    launcher.finish("A")
+    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
+    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
+
+    def review(*_args: Any) -> dict[str, str]:
+        service.claims["A"]["receipt"]["lease_expires_at"] = 0
+        return {"status": "reviewed", "verdict": "blocking", "body": "still unsafe"}
+
+    launcher.independent_review = review  # type: ignore[attr-defined]
+    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
+    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
+
+    run.pass_once()
+    next(iter(run._review_futures.values())).result(timeout=2)
+    run.pass_once()
+
+    assert any(event.startswith("review-blocked p/A verdict=blocking lease-expired") for event in events)
+    assert not any(event.startswith("review-repair p/A") for event in events)
+    assert service.rows["A"]["status"] == "failed"
+    assert service.evidence[-1].failure_reason.startswith("still unsafe")
 
 
 def test_review_repair_is_pinned_to_sole_author() -> None:
@@ -451,6 +549,28 @@ def test_first_cloud_review_passes_and_removes_checkout(tmp_path: Path) -> None:
     assert any(event.startswith("reviewed p/A verdict=no-blocking") for event in events)
     assert prepared == []
     assert removed == [tmp_path]
+
+
+def test_expired_cloud_review_does_not_auto_merge(tmp_path: Path, monkeypatch: Any) -> None:
+    run, service, task, _events, _prepared, _removed = cloud_review_dispatch(
+        tmp_path,
+        {"status": "reviewed", "verdict": "no-blocking", "body": "good"},
+    )
+    run.auto_merge = True
+    calls: list[object] = []
+    monkeypatch.setattr(_auto_merge, "attempt", lambda *_args, **_kwargs: calls.append(object()))
+
+    original = run.launcher.independent_review
+
+    def expire_then_review(*args: Any) -> dict[str, str]:
+        task.dispatch["receipt"]["lease_expires_at"] = 0  # type: ignore[index]
+        return original(*args)
+
+    run.launcher.independent_review = expire_then_review
+
+    assert run._settle_cloud(task) is True
+    assert service.rows["A"]["status"] == "failed"
+    assert calls == []
 
 
 def test_first_cloud_review_block_queues_repair_and_keeps_checkout(tmp_path: Path) -> None:

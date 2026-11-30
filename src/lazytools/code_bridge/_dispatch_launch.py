@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 
 from lazytools.code_bridge import (
@@ -31,6 +32,7 @@ from lazytools.code_bridge._independent_review import verdict as review_verdict
 from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 CLOUD_POLL_SECONDS = 30.0  # minimum spacing of provider status polls for one cloud job
 # Stop adopting unreachable handles after two hours without a successful status poll.
 CLOUD_ADOPTION_MAX_AGE = 2 * 3600.0
@@ -126,6 +128,38 @@ class BridgeLauncher:
         self.repo_roots = repo_roots or {}
         self.worktree_root = worktree_root
         self.cloud_checkouts: set[Path] = set()  # acceptance clones this launcher allocated
+        self._review_processes: set[subprocess.Popen[str]] = set()
+        self._review_processes_lock = Lock()
+        self._reviews_cancelled = False
+
+    def _run_review_command(self, command: list[str]) -> subprocess.CompletedProcess[str]:
+        # Keep the subprocess seam used by embedders and tests, while normal
+        # operation retains a process handle that shutdown can terminate.
+        if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+            return subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+        with self._review_processes_lock:
+            if self._reviews_cancelled:
+                return subprocess.CompletedProcess(command, 1, "", "review cancelled during shutdown")
+            process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self._review_processes.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=45 * 60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        finally:
+            with self._review_processes_lock:
+                self._review_processes.discard(process)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+    def cancel_reviews(self) -> None:
+        """Terminate review subprocesses when dispatcher shutdown is requested."""
+        with self._review_processes_lock:
+            self._reviews_cancelled = True
+            processes = tuple(self._review_processes)
+        for process in processes:
+            process.kill()
 
     @staticmethod
     def _git(repo: Path, *args: str) -> str:
@@ -482,18 +516,36 @@ class BridgeLauncher:
                   f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
                   "`verdict: blocking`.")
-        command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(cwd),
-                   "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
-                   "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
-                   "--intentional-review", "--engine", reviewer]
-        if self.db:
-            command.extend(("--db", self.db))
-        if self.registry_db:
-            command.extend(("--registry-db", self.registry_db))
-        try:
-            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
-        except subprocess.TimeoutExpired:
-            return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+        with tempfile.TemporaryDirectory(prefix="dispatch-review-") as directory:
+            review_cwd = Path(directory) / "repo"
+            shutil.copytree(cwd, review_cwd, symlinks=True)
+            command = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(review_cwd),
+                       "--root", str(review_cwd), "--where", "local", "--tier", "thinking", "--json",
+                       "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
+                       "--intentional-review", "--engine", reviewer]
+            if self.db:
+                command.extend(("--db", self.db))
+            if self.registry_db:
+                command.extend(("--registry-db", self.registry_db))
+            try:
+                result = self._run_review_command(command)
+            except subprocess.TimeoutExpired:
+                return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+            # Result files normally live below the job cwd. Preserve their text
+            # before the disposable review copy is removed.
+            for line in reversed(result.stdout.splitlines()):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("event") == "result" and record.get("result_path"):
+                    path = Path(str(record["result_path"]))
+                    if path.is_file():
+                        record["result"] = path.read_text(encoding="utf-8")
+                        record["result_path"] = None
+                        old = line
+                        result.stdout = result.stdout.replace(old, json.dumps(record), 1)
+                    break
         records: list[dict[str, Any]] = []
         for line in result.stdout.splitlines():
             try:
