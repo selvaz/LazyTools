@@ -43,7 +43,7 @@ def _run(argv: list[str], *, cwd: Path | None = None, check: bool = True) -> sub
 
 
 def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None = None,
-         engine: str | None = None) -> dict[str, Any]:
+         engine: str | None = None, source: Path | None = None) -> dict[str, Any]:
     argv = [sys.executable, "-m", "lazytools.code_bridge", "run", "--cwd", str(clone),
             "--where", where, "--root", str(clone), "--tier", tier, "--json", "--wait-for-slot",
             "--task", task]
@@ -62,8 +62,13 @@ def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None
             records.append(value)
     identity = next((r for r in records if r.get("engine") and r.get("job_id")), None)
     terminal = next((r for r in records if r.get("event") == "result"), None)
+    job_id = (terminal or {}).get("job_id") or (identity or {}).get("job_id")
+    # The CLI persists metadata before it exits, including on failures.  Bind
+    # that record to its source before raising so MCP result access can return
+    # the persisted error for failed writer, repair, and reviewer jobs too.
+    if source is not None and job_id:
+        _mark_quick_job(str(job_id), source)
     if completed.returncode:
-        job_id = (terminal or {}).get("job_id") or (identity or {}).get("job_id")
         error = (terminal or {}).get("error")
         if not error and job_id:
             result = _run([sys.executable, "-m", "lazytools.code_bridge", "result", str(job_id), "--json"], check=False)
@@ -184,7 +189,11 @@ def _writer_brief(brief: str, commands: list[str], clone: Path) -> str:
         if path.is_absolute():
             resolved = path
         elif path.parent != Path("."):
-            resolved = (clone / path).resolve()
+            # Preserve a project interpreter's invocation path.  Virtualenv
+            # Python binaries are commonly symlinks to the system executable,
+            # but resolving that link would describe a materially different
+            # invocation without the virtualenv package environment.
+            resolved = clone / path
         else:
             resolved = Path(shutil.which(executable) or executable)
         runners.append(f"- `{command}` -> `{resolved}`")
@@ -230,18 +239,17 @@ def execute(args: Any) -> QuickSummary:
     branch = _branch_name()
     _run(["git", "switch", "-c", branch], cwd=clone)
     base = _run(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
-    writer = _job(_writer_brief(brief, args.check, clone), clone, args.tier, args.where)
+    writer = _job(_writer_brief(brief, args.check, clone), clone, args.tier, args.where,
+                  source=source_path)
     summary.writer_job = str(writer["job_id"])
-    _mark_quick_job(summary.writer_job, source_path)
     writer_engine = str(writer.get("engine") or "")
     reviewer = _review_choice.opposite_engine(writer_engine)
     passed, summary.checks = _checks(args.check, clone)
     if not passed:
         failures = "\n\n".join(f"$ {r['command']}\n{r['output']}" for r in summary.checks if not r["ok"])
         repair = _job(f"Repair the failed required checks once.\n\n{failures}", clone, args.tier, args.where,
-                      engine=writer_engine)
+                      engine=writer_engine, source=source_path)
         summary.repair_job = str(repair["job_id"])
-        _mark_quick_job(summary.repair_job, source_path)
         passed, summary.checks = _checks(args.check, clone)
     if not passed:
         summary.error = "required checks still fail after one repair attempt"
@@ -256,9 +264,9 @@ def execute(args: Any) -> QuickSummary:
                      f"Review `git diff {commit_range}`.\nCommits in this range:\n{commits}\n\n"
                      "Report findings and include exactly one line "
                      "'verdict: no-blocking' or 'verdict: blocking'.")
-    review = _job(review_prompt, clone, args.tier, args.where, review_of=summary.repair_job or summary.writer_job)
+    review = _job(review_prompt, clone, args.tier, args.where,
+                  review_of=summary.repair_job or summary.writer_job, source=source_path)
     summary.review_job = str(review["job_id"])
-    _mark_quick_job(summary.review_job, source_path)
     if review["engine"] != reviewer:
         raise RuntimeError("review job did not use the opposite engine")
     review_text = str(review.get("result") or review.get("output") or "")
