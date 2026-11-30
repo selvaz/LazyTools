@@ -15,6 +15,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Made task `engine_preference` a hard routing constraint unless the task explicitly allows fallback.
+- Isolated simultaneous quick-run branches, allowed stored quick-job results to be read, and told writers which Python interpreter runs required checks (#532).
 - Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 
