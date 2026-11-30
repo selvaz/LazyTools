@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -99,29 +100,63 @@ def read_meta(store: Any, job_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def record_usage(store: Any, job_id: str, usage: dict[str, int], cost_usd: float | None = None) -> None:
-    """Persist settled usage in bridge metadata and its project job, if any."""
+def record_usage(
+    store: Any,
+    job_id: str,
+    usage: dict[str, int],
+    cost_usd: float | None = None,
+    *,
+    project_store: Any | None = None,
+    project_id: str | None = None,
+    task_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    """Persist bridge usage and, for a claimed task, its Projects cost row."""
     meta = read_meta(store, job_id) or {"job_id": job_id}
     meta["usage"] = dict(usage)
     if cost_usd is not None:
         meta["cost_usd"] = cost_usd
     write_meta(store, job_id, meta)
 
-    # Dispatcher project jobs use the same id in the shared store. Preserve
-    # every field owned by the projects layer while attaching bridge results.
+    if project_store is None or project_id is None or task_id is None:
+        return
     key = f"ceo:codex-job:{job_id}"
     for _ in range(20):
-        raw = store.read(key)
-        if not isinstance(raw, dict):
-            return
-        updated = {**raw, "usage": dict(usage)}
+        raw = project_store.read(key)
+        if isinstance(raw, dict) and (
+            raw.get("plan_id") != f"project:{project_id}" or raw.get("task_id") != task_id
+        ):
+            raise ValueError(f"project usage row {job_id} is owned by another task")
+        now = datetime.now(UTC).isoformat()
+        current = raw if isinstance(raw, dict) else {
+            "job_id": job_id,
+            "plan_id": f"project:{project_id}",
+            "task_id": task_id,
+            "created_at": now,
+            "cost_unknown": True,
+        }
+        updated = {**current, "usage": dict(usage), "finished_at": now}
+        if status is not None:
+            updated["status"] = status
         if cost_usd is not None:
             updated["cost_usd"] = cost_usd
             updated.pop("cost_unknown", None)
-        if store.compare_and_swap(key, raw, updated):
+        if project_store.compare_and_swap(key, raw, updated):
             return
     raise RuntimeError(f"could not record usage for project job {job_id}: concurrent updates did not settle")
 
+
+def settle_session_cost(store: Any, engine: str, session_id: str, cumulative_usd: float) -> float:
+    """Return this job's increment and advance a session's cumulative cost."""
+    key = f"code-bridge:session-cost:{engine}:{session_id}"
+    for _ in range(20):
+        raw = store.read(key)
+        previous = raw.get("total_cost_usd", 0.0) if isinstance(raw, dict) else 0.0
+        previous = float(previous) if isinstance(previous, (int, float)) else 0.0
+        updated = {"total_cost_usd": max(previous, cumulative_usd)}
+        if store.compare_and_swap(key, raw, updated):
+            return max(cumulative_usd - previous, 0.0)
+    raise RuntimeError(f"could not settle cumulative cost for {engine} session {session_id}")
 
 def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int) -> None:
     """Hand off the queued launch unless the worker already updated it."""
@@ -211,6 +246,7 @@ __all__ = [
     "read_meta",
     "record_relaunch",
     "record_usage",
+    "settle_session_cost",
     "record_intervention",
     "results_dir",
     "write_meta",

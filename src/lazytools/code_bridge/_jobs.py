@@ -603,13 +603,16 @@ def run_job(
 
         last_heartbeat = [0.0]
         usage: dict[str, int] = {}
-        reported_cost: list[float | None] = [None]
+        claude_usage = _usage.ClaudeUsage()
+        settled_cost: list[float | None] = [None]
+
+        def record_codex_usage(tokens: dict[str, int]) -> None:
+            _usage.add_usage(usage, tokens)
 
         def record_claude_usage(message: Any) -> None:
-            tokens, cost = _usage.claude_message_usage(message)
-            _usage.add_usage(usage, tokens)
-            if cost is not None:
-                reported_cost[0] = cost
+            claude_usage.record(message)
+            usage.clear()
+            usage.update(claude_usage.tokens)
 
         def record_heartbeat(
             *,
@@ -646,7 +649,31 @@ def run_job(
         ) -> RunResult:
             approval_registry.revoke_coder_hand(job_id)
             if usage:
-                _store.record_usage(store, job_id, usage, reported_cost[0])
+                cost = claude_usage.total_cost_usd
+                session_id = getattr(engine, "session_id", None) if engine_name == "claude" else None
+                if cost is not None and session_id and settled_cost[0] is None:
+                    settled_cost[0] = _store.settle_session_cost(store, engine_name, session_id, cost)
+                project_store = None
+                try:
+                    if claim is not None and claim.service.path is not None:
+                        project_store = _store.build_store(Path(claim.service.path))
+                    _store.record_usage(
+                        store,
+                        job_id,
+                        usage,
+                        settled_cost[0] if session_id else cost,
+                        project_store=project_store,
+                        project_id=claim.principal.projects[0] if claim and len(claim.principal.projects) == 1 else None,
+                        task_id=claim.task_id if claim else None,
+                        status=status,
+                    )
+                except Exception as exc:
+                    # Usage is supplementary accounting. Never turn a completed
+                    # engine run into an unterminated job when its store is busy.
+                    print(f"warning: usage could not be recorded for job {job_id}: {exc}", file=sys.stderr)
+                finally:
+                    if project_store is not None:
+                        project_store.close()
             if status == "done":
                 final = final_snapshot if final_snapshot is not None else _progress.snapshot(lock.cwd)
                 meta = _store.read_meta(store, job_id) or {}
@@ -840,6 +867,7 @@ def run_job(
                 launch=launch,
                 state_dir=store_path.parent / "codex-policy-state",
                 on_activity=record_heartbeat,
+                on_usage=record_codex_usage,
             )
             agent_name = "code-bridge-codex"
         else:
@@ -916,8 +944,8 @@ def run_job(
                 # Codex exposes its final token-count totals on that envelope.
                 if engine_name == "codex" or not usage:
                     _usage.add_usage(usage, _usage.envelope_usage(engine_name, env.metadata))
-                if engine_name == "claude" and reported_cost[0] is None and env.metadata.cost_usd:
-                    reported_cost[0] = env.metadata.cost_usd
+                if engine_name == "claude" and claude_usage.total_cost_usd is None and env.metadata.cost_usd:
+                    claude_usage.total_cost_usd = env.metadata.cost_usd
                 if reported_model:
                     meta = _store.read_meta(store, job_id) or {}
                     if meta.get("model") is None:

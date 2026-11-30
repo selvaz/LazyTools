@@ -649,3 +649,23 @@ def test_normal_clone_adds_no_git_metadata_roots(tmp_path, repo, monkeypatch):
                   db_path=tmp_path / "store.sqlite")
 
     assert script.kwargs["config"].codex.writable_roots is None
+
+
+def test_usage_write_failure_does_not_prevent_terminal_result(tmp_path, repo, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    fakes.install(monkeypatch)
+    db_path = tmp_path / "store.sqlite"
+    monkeypatch.setattr(
+        _store,
+        "record_usage",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("usage store unavailable")),
+    )
+
+    result = _jobs.run_job(
+        engine_name="codex", cwd=str(repo), task="done", root=str(tmp_path), db_path=db_path,
+    )
+
+    assert result.status == "done"
+    assert result.result_path is not None and result.result_path.read_text(encoding="utf-8") == "done"
+    with _store.build_store(db_path) as store:
+        assert _jobs.find_job(store, _store.build_job_registry(store), result.job_id)["status"] == "done"
