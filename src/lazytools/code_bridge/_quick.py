@@ -86,8 +86,20 @@ def _job(task: str, clone: Path, tier: str, where: str, *, review_of: str | None
         raise RuntimeError("bridge job returned incomplete or mismatched JSON records")
     if terminal.get("status") != "done" or not terminal.get("result_path"):
         raise RuntimeError(str(terminal.get("error") or "bridge job has no persisted result"))
-    return {**terminal, "engine": identity["engine"],
+    return {**identity, **terminal, "engine": identity["engine"],
             "result": Path(terminal["result_path"]).read_text(encoding="utf-8")}
+
+
+def _promote_review_session(engine: str, clone: Path, source: Path, old_alias: str, new_alias: str) -> None:
+    """Make a pre-PR review conversation discoverable by the standard PR alias."""
+    from lazybridge.engines.sessions import default_session_registry
+
+    registry = default_session_registry()
+    native_id = registry.resolve(engine, clone, old_alias)
+    if not native_id:
+        raise RuntimeError("review completed without a registered session identity")
+    registry.bind(engine, clone, new_alias, native_id)
+    registry.bind(engine, source, new_alias, native_id)
 
 
 
@@ -199,7 +211,8 @@ def execute(args: Any) -> QuickSummary:
                      "'verdict: no-blocking' or 'verdict: blocking'.")
     use_memory = not bool(getattr(args, "no_reviewer_memory", False)) and _reviewer_memory.enabled()
     reviewer_session = _reviewer_memory.session(slug, task_ref) if use_memory else None
-    _reviewer_memory.assert_not_writer(reviewer_session or "fresh", None)
+    writer_session = str(writer.get("session_name") or "") or None
+    _reviewer_memory.assert_not_writer(reviewer_session or "fresh", writer_session)
     review = _job(review_prompt, clone, args.tier, args.where,
                   review_of=summary.repair_job or summary.writer_job, session=reviewer_session)
     summary.review_job = str(review["job_id"])
@@ -216,6 +229,11 @@ def execute(args: Any) -> QuickSummary:
     title = next((line.lstrip("# ").strip() for line in brief.splitlines() if line.strip()), "Quick change")
     pr = _run(["gh", "pr", "create", "--head", branch, "--title", title[:120], "--body", brief], cwd=clone)
     summary.pr_url = pr.stdout.strip().splitlines()[-1]
+    if reviewer_session:
+        pr_number = summary.pr_url.rstrip("/").rsplit("/", 1)[-1]
+        pr_session = _reviewer_memory.session(slug, pr_number)
+        _promote_review_session(reviewer, clone, source_path, reviewer_session, pr_session)
+        reviewer_session = pr_session
     findings = "\n".join(line for line in review_text.splitlines() if not re.match(r"(?i)^verdict:", line))
     comment = (f"{REVIEW_MARKER}\nauthor: {writer_engine}\nreviewer: {reviewer}\nbase: {base}\nhead: {head}\n"
                f"reviewer_session: {reviewer_session or 'fresh'}\n"

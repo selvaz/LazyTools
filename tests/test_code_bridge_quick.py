@@ -27,6 +27,8 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(_quick, "_record_task", lambda *a: (object(), "quick-repo/task-1"))
     monkeypatch.setattr(_quick, "_finish_task", lambda store, task, url: finished.append(url))
     monkeypatch.setattr(_quick._installed, "installed_engines", lambda: {"codex", "claude"})
+    promotions = []
+    monkeypatch.setattr(_quick, "_promote_review_session", lambda *values: promotions.append(values))
 
     heads = iter(["b" * 40, "a" * 40, "a" * 40])
     def run(argv, **kwargs):
@@ -36,7 +38,7 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             path = tmp_result_dir / (job["job_id"] + ".txt")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(job.get("result", "done"), encoding="utf-8")
-            records = [{"job_id": job["job_id"], "short_id": job["job_id"][:8], "where": "local",
+            records = [{**job, "job_id": job["job_id"], "short_id": job["job_id"][:8], "where": "local",
                         "engine": job.get("engine", "claude"), "cwd": str(path.parent)},
                        {"event": "result", "job_id": job["job_id"], "status": "done",
                         "result_path": str(path), "error": None}]
@@ -51,7 +53,7 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setattr(_quick, "_run", run)
     monkeypatch.setattr(_quick, "_test_jobs", jobs, raising=False)
-    return jobs, finished, calls
+    return jobs, finished, calls, promotions
 
 
 def install_jobs(monkeypatch: pytest.MonkeyPatch, values: list[dict[str, str]]) -> None:
@@ -71,11 +73,21 @@ def test_happy_path_opens_pr(monkeypatch, tmp_path, harness):
     assert push[-1].startswith("a" * 40 + ":refs/heads/")
     assert "head: " + "a" * 40 in comment[-1]
     assert "base: " + "b" * 40 in comment[-1]
+    assert "reviewer_session: review-app-1" in comment[-1]
     assert comment[-1].count("verdict:") == 1
     assert "safe_merge.sh" in result.merge_gate and "--ack" in result.merge_gate
     run_calls = [call for call in harness[2] if call[:4] == [sys.executable, "-m", "lazytools.code_bridge", "run"]]
     assert len(run_calls) == 2
     assert all("--wait-for-slot" in call for call in run_calls)
+    assert harness[3] and harness[3][0][-1] == "review-app-1"
+
+
+def test_quick_rejects_reviewer_alias_matching_writer(monkeypatch, tmp_path, harness):
+    alias = _quick._reviewer_memory.session("app", "quick-repo/task-1")
+    install_jobs(monkeypatch, [{"job_id": "writer", "engine": "codex", "session_name": alias}])
+    monkeypatch.setattr(_quick, "_checks", lambda *a: (True, []))
+    with pytest.raises(AssertionError, match="writer session"):
+        _quick.execute(args(tmp_path))
 
 
 def test_failing_check_is_repaired_once(monkeypatch, tmp_path, harness):

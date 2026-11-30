@@ -790,10 +790,10 @@ def run_job(
         native_id = session_registry.resolve(engine_name, resolved_cwd, session_name) if session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
-            if (session_name and intentional_review and legacy and launch.policy.profile == "read"
-                    and launch.policy.network == "off" and claim.receipt["review_of"]):
-                # The transcript spans review rounds. The new claim still fences the job and every tool call.
-                native_binding.update(task_id=claim.task_id, task_executor=claim.principal.actor,
+            if session_name and intentional_review and claim.receipt["review_of"]:
+                # Review jobs change on every round, so bind the transcript to its stable role and writer.
+                # The new claim still fences the job and every tool call independently.
+                native_binding.update(reviewer_role="independent-review",
                                       task_review_of=claim.receipt["review_of"],
                                       task_branch=claim.receipt["assigned_branch"])
             elif session_name and not intentional_review and not claim.receipt["review_of"]:
@@ -811,7 +811,10 @@ def run_job(
             refusal = independence_refusal(native_id)
             if refusal is not None:
                 raise PolicyError(refusal)
-        _launch.check_resume(store, engine_name, native_id, native_binding)
+        _launch.check_resume(
+            store, engine_name, native_id, native_binding,
+            require_bound=bool(intentional_review and session_name),
+        )
         if native_id and engine_name == "claude" and launch.mode == "governed":
             raise PolicyError("Governed Claude resume requires the original SDK client; use a new session alias")
 

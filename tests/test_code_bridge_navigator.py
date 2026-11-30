@@ -135,7 +135,8 @@ def test_configured_reviewer_command_passes_head_and_routing_evidence(tmp_path, 
     script.write_text(
         "import json, os\n"
         f"job_metadata = {job_metadata!r}\n"
-        "print(json.dumps({'reviewer_engine': 'claude', 'reviewer_model': 'sonnet', 'findings': "
+        "print(json.dumps({'reviewer_engine': 'claude', 'reviewer_model': 'sonnet', "
+        "'reviewer_session': os.environ['LAZYTOOLS_REVIEW_SESSION'], 'writer_session': 'writer-12', 'findings': "
         "[{'severity': 'P2', 'message': os.environ['LAZYTOOLS_REVIEW_HEAD'], 'file': 'example.py', 'line': 12}], "
         "**job_metadata}))\n",
         encoding="utf-8",
@@ -210,6 +211,17 @@ def test_reviewer_requires_explicit_findings_list(tmp_path):
         run_reviewer_command(f'"{sys.executable}" "{script}"', Head("abc", "codex", 1), cwd=tmp_path)
 
 
+def test_reviewer_must_attest_requested_session_and_writer_separation(tmp_path):
+    script = tmp_path / "reviewer.py"
+    script.write_text(
+        "import json; print(json.dumps({'reviewer_model': 'claude', 'findings': [], "
+        "'reviewer_session': 'ignored', 'writer_session': 'ignored'}))",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="requested review session"):
+        run_reviewer_command(f'"{sys.executable}" "{script}"', Head("abc", "codex", 1), cwd=tmp_path)
+
+
 def test_active_cloud_job_is_waited_for_before_landing(monkeypatch):
     job = {"job_id": "deadbeef", "where": "cloud", "status": "running", "engine": "codex"}
     calls = []
@@ -254,7 +266,12 @@ def test_navigate_cli_integration_with_fake_gh_and_reviewer(tmp_path, monkeypatc
         "if 'pulls/7/comments' in ' '.join(a): print('[]'); raise SystemExit\n"
         "raise SystemExit('unexpected gh '+repr(a))\n", encoding="utf-8")
     reviewer = bindir / "reviewer"
-    reviewer.write_text("#!/usr/bin/env python3\nprint('{\"reviewer_model\":\"claude\",\"findings\":[]}')\n", encoding="utf-8")
+    reviewer.write_text(
+        "#!/usr/bin/env python3\nimport json, os\n"
+        "print(json.dumps({'reviewer_model':'claude','findings':[],"
+        "'reviewer_session':os.environ['LAZYTOOLS_REVIEW_SESSION'],'writer_session':'writer'}))\n",
+        encoding="utf-8",
+    )
     gh.chmod(0o755)
     reviewer.chmod(0o755)
     monkeypatch.setenv("GH_BIN", str(gh))

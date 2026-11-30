@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from pathlib import Path
@@ -35,7 +36,11 @@ def enabled(path: Path | None = None) -> bool:
 def session(repo: str, identity: str | int) -> str:
     """Build the one portable session alias used for a PR or pre-PR task."""
     parts = re.sub(r"[^a-z0-9]+", "-", f"{repo}-{identity}".casefold()).strip("-")
-    return f"review-{parts}"[:120]
+    alias = f"review-{parts}"
+    if len(alias) <= 64:
+        return alias
+    digest = hashlib.sha256(alias.encode("utf-8")).hexdigest()[:12]
+    return f"{alias[:51]}-{digest}"
 
 
 def assert_not_writer(reviewer_session: str, writer_session: str | None) -> None:

@@ -224,8 +224,12 @@ def run_reviewer_command(command: str, head: Head, *, cwd: Path, repo: str | Non
         "LAZYTOOLS_AUTHOR_MODEL": head.author_model,
         "LAZYTOOLS_REVIEW_INSTRUCTIONS": _reviewer_memory.FOLLOW_UP,
     }
-    if _reviewer_memory.enabled():
-        env["LAZYTOOLS_REVIEW_SESSION"] = _reviewer_memory.session(repo or cwd.name, head.pr_number)
+    memory = _reviewer_memory.enabled()
+    expected_session = _reviewer_memory.session(repo or cwd.name, head.pr_number) if memory else None
+    if expected_session:
+        env["LAZYTOOLS_REVIEW_SESSION"] = expected_session
+    else:
+        env.pop("LAZYTOOLS_REVIEW_SESSION", None)
     completed = subprocess.run(
         argv, cwd=cwd, env=env, text=True, capture_output=True, check=False, timeout=3600
     )
@@ -239,6 +243,13 @@ def run_reviewer_command(command: str, head: Head, *, cwd: Path, repo: str | Non
         raise ValueError("reviewer command did not emit the required JSON object") from exc
     if "findings" not in payload or not isinstance(payload["findings"], list):
         raise ValueError("reviewer output must contain a findings list")
+    if expected_session:
+        actual_session = str(payload.get("reviewer_session") or "")
+        writer_session = str(payload.get("writer_session") or "")
+        if actual_session != expected_session:
+            raise ValueError("reviewer output does not prove use of the requested review session")
+        if not writer_session or writer_session == actual_session:
+            raise ValueError("reviewer output does not prove a conversation distinct from the writer")
     try:
         findings = tuple(
             Finding(str(item["severity"]).upper(), str(item["message"]), file=item.get("file"), line=item.get("line"))

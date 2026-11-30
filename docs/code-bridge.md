@@ -272,12 +272,16 @@ review-contract, independence, or check failure. The command never merges and
 never pushes the default branch.
 
 Reviewers remember their own findings between rounds by default. The bridge
-uses one `review-<repo>-<pr>` session (or a task/branch identity before a PR
+uses one `review-<repo>-<pr>` identity (or a task/branch identity before a PR
 exists), asserts that it is not the writer session, and tells every re-review
 to classify each earlier finding as fixed or still open before reviewing the
-whole current diff. Navigator reviewer wrappers receive the stable alias in
+whole current diff. When governed Claude cannot safely resume across SDK
+clients, the bridge starts a newly bound conversation and supplies the prior
+independent-review comment as context. Navigator reviewer wrappers receive the stable alias in
 `LAZYTOOLS_REVIEW_SESSION` and the re-review prompt in
-`LAZYTOOLS_REVIEW_INSTRUCTIONS`.
+`LAZYTOOLS_REVIEW_INSTRUCTIONS`. With memory enabled, their JSON response must
+echo that alias as `reviewer_session` and report the independently obtained
+`writer_session`; the bridge rejects a missing, mismatched, or shared identity.
 
 Set the default in `code-bridge.toml` (memory defaults to `true`):
 

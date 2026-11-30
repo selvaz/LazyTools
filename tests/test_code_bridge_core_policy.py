@@ -507,6 +507,13 @@ def test_governed_resume_refuses_unbound_handle(tmp_path):
         _launch.check_resume(store, "codex", "unbound", binding)
 
 
+def test_review_resume_refuses_unbound_legacy_transcript(tmp_path):
+    store = _store.build_store(tmp_path / "jobs.sqlite")
+    binding = {"launch_mode": "ungoverned-legacy", "reviewer_role": "independent-review"}
+    with pytest.raises(ValueError, match="No independent-review binding"):
+        _launch.check_resume(store, "codex", "unrelated", binding, require_bound=True)
+
+
 def test_release_receipt_matches_runtime_and_policy(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()

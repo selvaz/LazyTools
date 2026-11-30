@@ -480,8 +480,32 @@ class BridgeLauncher:
         if reviewer not in _installed.installed_engines():
             return {"status": "unavailable", "reviewer": reviewer,
                     "detail": f"opposite engine unavailable: {reviewer}"}
+        repo = _cloud.repo_slug(cwd)
+        try:
+            number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
+        except (ValueError, IndexError) as exc:
+            raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
+        reviewer_session = "fresh"
+        runtime_session: str | None = None
+        previous_review = ""
+        if self.reviewer_memory:
+            reviewer_session = _reviewer_memory.session(repo, number)
+            writer = self.job(writer_job)
+            writer_session = str(writer.get("session_name") or "") if writer else None
+            _reviewer_memory.assert_not_writer(reviewer_session, writer_session)
+            runtime_session = reviewer_session
+            if reviewer == "claude":
+                marker = f"reviewer_session: {reviewer_session}"
+                prior = [body for body in _gh.pr_comments(repo, number)
+                         if body.startswith("<!-- independent-review v1 -->") and marker in body]
+                if prior:
+                    previous_review = prior[-1]
+                    # Governed Claude sessions cannot be resumed by a new SDK client. Carry the
+                    # reviewed evidence into a fresh, policy-bound conversation instead.
+                    runtime_session = _reviewer_memory.session(repo, f"{number}-{head[:12]}")
         commits = self._git(cwd, "log", "--format=%H %s", f"{base}...{head}", "--right-only")
-        prompt = (f"{_reviewer_memory.FOLLOW_UP}\n\n"
+        history = f"\n\nPrevious independent review of this PR:\n{previous_review}" if previous_review else ""
+        prompt = (f"{_reviewer_memory.FOLLOW_UP}{history}\n\n"
                   f"Read-only independent review of the full PR change from base {base} to head {head}. "
                   f"Review `git diff {base}...{head}`.\nCommits in this range:\n{commits}\n\n"
                   "Report specific findings and include exactly one line `verdict: no-blocking` or "
@@ -490,15 +514,8 @@ class BridgeLauncher:
                    "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
                    "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
                    "--intentional-review", "--engine", reviewer]
-        reviewer_session = "fresh"
-        if self.reviewer_memory:
-            repo = _cloud.repo_slug(cwd)
-            number_text = pr_url.rstrip("/").rsplit("/", 1)[-1]
-            reviewer_session = _reviewer_memory.session(repo, number_text)
-            writer = self.job(writer_job)
-            writer_session = str(writer.get("session_name") or "") if writer else None
-            _reviewer_memory.assert_not_writer(reviewer_session, writer_session)
-            command.extend(("--session", reviewer_session))
+        if runtime_session:
+            command.extend(("--session", runtime_session))
         if self.db:
             command.extend(("--db", self.db))
         if self.registry_db:
@@ -531,11 +548,6 @@ class BridgeLauncher:
         body = "\n".join(line for line in text.splitlines() if not re.match(r"(?i)^verdict:", line)).strip()
         comment = _cloud_land.build_review_comment(author=author, reviewer=reviewer, verdict=outcome,
                                                    head=head, body=body, reviewer_session=reviewer_session)
-        repo = _cloud.repo_slug(cwd)
-        try:
-            number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
-        except (ValueError, IndexError) as exc:
-            raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
         _gh.pr_comment(repo, number, comment)
         return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body,
                 "reviewer_session": reviewer_session}
