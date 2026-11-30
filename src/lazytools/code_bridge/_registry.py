@@ -346,9 +346,8 @@ class ApprovalChannel:
         card_class = kind if selection else _coder.ACTION
         action = None
         policy = None
-        admitted = bool(hand and hand.admits(request, kind))
         # The job's own authority decides first; probes may reach the network.
-        if hand and admitted:
+        if hand and hand.admits(request, kind):
             scoped = hand.workspace.action(request, ticket_kind=kind if selection else None)
             if scoped is not None:
                 root, action = scoped
@@ -365,17 +364,6 @@ class ApprovalChannel:
                     )
                     policy = replace(policy, approval_cards=cards)
                     action = action.model_copy(update={"argv": prefix}) if cards else None
-                elif action.argv[:2] in {("python", "-c"), ("python3", "-c")}:
-                    # Workspace validates the complete, narrowly recognized
-                    # literal.  Match the owner-issued command card without
-                    # asking LazyBridge to interpret Python punctuation.
-                    action = action.model_copy(update={"argv": action.argv[:2]})
-        if admitted and action is None and kind in {"network_other", "checks_in_checkout"}:
-            # A class describes only requests that passed its workspace
-            # validator.  Do not retain delegated CEO authority when live
-            # path, credential, hook, or repository checks reject the action.
-            kind = "unknown"
-            card_class = kind
         target = ApprovalTarget(path=request.cwd if action is None else None)
         typed = TypedApprovalRequest.create(
             task_id=self.task_id or self.job_id, attempt=self.attempt, requested_by=self.actor,
@@ -413,7 +401,7 @@ class ApprovalChannel:
         if ticket_request is not None:
             if ticket is not None:
                 self.registry.close(ticket, "Compound command requires a single ticket")
-            ticket_kind = "unknown" if kind == "unknown" else self.registry.compound_ticket_class(segment_classes)
+            ticket_kind = self.registry.compound_ticket_class(segment_classes)
             target = ApprovalTarget(path=ticket_request.cwd)
             typed = TypedApprovalRequest.create(
                 task_id=self.task_id or self.job_id, attempt=self.attempt, requested_by=self.actor,

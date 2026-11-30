@@ -1195,6 +1195,12 @@ commands may end with `2>&1`, `> /dev/null` (Bash), or a `>`/`>>` redirection
 into the job directory they run in. The class also covers `rm` and
 `Remove-Item` when every target is inside the job temp directory. Any other
 redirection, removal, network command, or unrecognized command stays pending.
+The job's `python` (or an explicitly resolved checkout virtual-environment
+interpreter) also admits the exact `--version` form and direct `-m pytest`,
+`-m unittest`, or `-m compileall` invocations whose operands stay in the
+checkout. `compileall` additionally refuses an existing `__pycache__` link
+that resolves outside the checkout. This narrow grant does not include
+`python -c`, HTTP clients, shell wrappers, or new compound/redirection forms.
 The `checkout_local` class covers untracked-path deletion confined to the job
 checkout, `git rm --cached`, and explicit-path `git restore` or
 `git checkout --`. Resolved paths must remain outside `.git` and cannot cross
@@ -1202,7 +1208,7 @@ symlinks or reparse points; deleting tracked worktree files remains
 `delete_files`.
 `python -c` programs stay pending because a card's command cannot contain
 parentheses or quotes. The `git_local` class covers explicit-path `git add`,
-`git commit`, and `git merge origin/BRANCH` into the job branch when the
+the exact `git commit -m MESSAGE` form, and `git merge origin/BRANCH` into the job branch when the
 tracking ref and changed paths pass the checkout checks. Owners with an
 existing hand can rerun `approver-credential autonomy` with their current
 mode to issue the merge card for new jobs. The `edit_in_checkout` class covers
