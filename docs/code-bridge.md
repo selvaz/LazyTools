@@ -1012,6 +1012,13 @@ for the lead. Success uses `gh pr merge --merge --match-head-commit` and emits
 `merged` with the PR, reviewed SHA, and card ID. The merge attempt occurs on
 that landing pass; a held PR is not retried automatically.
 
+Auto-review runs synchronously in the dispatcher pass. A blocking verdict emits
+`review-repair` when another bounded repair can be opened, or `review-blocked`
+when it cannot; both outcomes record a durable lesson. If the claim expires
+during review, the dispatcher does not auto-merge, and a blocking re-review is
+reported as `review-blocked` with `lease-expired`. Asynchronous review execution
+is deferred to a follow-up change.
+
 ### Approval profiles
 
 Local jobs resolve and compile LazyBridge's `read`, `edit`, or

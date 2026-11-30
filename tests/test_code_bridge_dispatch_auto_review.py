@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from threading import Event
 from typing import Any
 
 from lazytools.code_bridge import (
@@ -215,35 +214,6 @@ def test_first_local_review_head_failure_is_unavailable(monkeypatch: Any) -> Non
     assert "review-unavailable p/A head lookup failed" in events
 
 
-def test_later_review_base_failure_discards_pending_future(monkeypatch: Any) -> None:
-    monkeypatch.setattr(
-        _dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None)
-    )
-    service, events = ReviewService(), []
-    launcher = ReviewLauncher([])
-    started, release = Event(), Event()
-
-    def review(*_args: Any) -> dict[str, str]:
-        started.set()
-        release.wait(2)
-        return {"status": "reviewed", "verdict": "no-blocking"}
-
-    launcher.independent_review = review  # type: ignore[method-assign]
-    task = landed_task(DispatcherOwner(instance_id="old", host="host", pid=1, started_at=None))
-    run = dispatcher(service, launcher, task, events)
-    run._in_pass = True
-
-    run._land_settled()
-    assert started.wait(1)
-    launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))  # type: ignore[method-assign]
-    run._land_settled()
-    release.set()
-
-    assert not run._review_futures
-    assert service.finished == 1
-    assert "review-unavailable p/A fetch failed" in events
-
-
 def test_exhausted_review_repairs_emit_review_blocked(monkeypatch: Any) -> None:
     monkeypatch.setattr(_dispatch_workspace, "_land", lambda *_args, **_kwargs: ("https://github.com/o/r/pull/7", None))
     service, events = ReviewService(), []
@@ -286,99 +256,9 @@ def test_cloud_repair_head_is_reviewed_after_push(tmp_path: Path, monkeypatch: A
     monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
 
     run.pass_once()
-    future = next(iter(run._review_futures.values()))
-    future.result(timeout=2)
-    run.pass_once()
 
     assert any(event.startswith("reviewed p/A verdict=no-blocking") and f"head={'n' * 40}" in event for event in events)
     assert review_calls[0][2] == "codex"
-
-
-def test_pending_cloud_repair_review_does_not_rerun_checks(tmp_path: Path, monkeypatch: Any) -> None:
-    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
-
-    service = FakeService()
-    service.rows["A"].update(
-        checks=["pytest"],
-        attempt_continuation={
-            "cloud_branch": "lazytools/task-A",
-            "cloud_pr_url": "https://github.com/o/r/pull/7",
-            "check_failures": ["original blocking review"],
-            "engine": "codex",
-            "original_author": "codex",
-            "fresh": True,
-        },
-    )
-    launcher = FakeLauncher(service)
-    run = runner(service, launcher, [])
-    run.auto_review = True
-    run.pass_once()
-    launcher.finish("A")
-    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
-    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
-    started, release = Event(), Event()
-
-    def review(*_args: Any) -> dict[str, str]:
-        started.set()
-        release.wait(2)
-        return {"status": "reviewed", "verdict": "no-blocking"}
-
-    launcher.independent_review = review  # type: ignore[attr-defined]
-    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
-    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
-    checks: list[str] = []
-    monkeypatch.setattr(run, "_run_checks", lambda *_args: (checks.append("run") or (None, None, ())))
-
-    run.pass_once()
-    assert started.wait(1)
-    run.pass_once()
-    release.set()
-    next(iter(run._review_futures.values())).result(timeout=2)
-    run.pass_once()
-
-    assert checks == ["run"]
-
-
-def test_later_cloud_repair_review_base_failure_discards_pending_future(
-    tmp_path: Path, monkeypatch: Any,
-) -> None:
-    from test_code_bridge_dispatch import FakeLauncher, FakeService, runner
-
-    service, events = FakeService(), []
-    service.rows["A"]["attempt_continuation"] = {
-        "cloud_branch": "lazytools/task-A",
-        "cloud_pr_url": "https://github.com/o/r/pull/7",
-        "check_failures": ["original blocking review"],
-        "engine": "codex",
-        "original_author": "codex",
-        "fresh": True,
-    }
-    launcher = FakeLauncher(service)
-    run = runner(service, launcher, events)
-    run.auto_review = True
-    run.pass_once()
-    launcher.finish("A")
-    launcher.jobs["job-A"]["cwd"] = str(tmp_path)
-    launcher._git = lambda *_args: "n" * 40  # type: ignore[attr-defined]
-    started, release = Event(), Event()
-
-    def review(*_args: Any) -> dict[str, str]:
-        started.set()
-        release.wait(2)
-        return {"status": "reviewed", "verdict": "no-blocking"}
-
-    launcher.independent_review = review  # type: ignore[attr-defined]
-    monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
-    monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
-
-    run.pass_once()
-    assert started.wait(1)
-    launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))
-    run.pass_once()
-    release.set()
-
-    assert not run._review_futures
-    assert "review-unavailable p/A fetch failed" in events
 
 
 def test_expired_cloud_repair_review_applies_blocking_verdict(tmp_path: Path, monkeypatch: Any) -> None:
@@ -412,8 +292,6 @@ def test_expired_cloud_repair_review_applies_blocking_verdict(tmp_path: Path, mo
     monkeypatch.setattr(_dispatch_workspace, "_publish", lambda _cwd: ("published", None))
     monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
 
-    run.pass_once()
-    next(iter(run._review_futures.values())).result(timeout=2)
     run.pass_once()
 
     assert any(event.startswith("review-blocked p/A verdict=blocking lease-expired") for event in events)
@@ -635,32 +513,6 @@ def test_first_cloud_review_passes_and_removes_checkout(tmp_path: Path) -> None:
     assert any(event.startswith("reviewed p/A verdict=no-blocking") for event in events)
     assert prepared == []
     assert removed == [tmp_path]
-
-
-def test_later_cloud_review_base_failure_discards_pending_future(tmp_path: Path) -> None:
-    run, service, task, events, _prepared, _removed = cloud_review_dispatch(
-        tmp_path,
-        {"status": "reviewed", "verdict": "no-blocking"},
-    )
-    started, release = Event(), Event()
-
-    def review(*_args: Any) -> dict[str, str]:
-        started.set()
-        release.wait(2)
-        return {"status": "reviewed", "verdict": "no-blocking"}
-
-    run.launcher.independent_review = review
-    run._in_pass = True
-
-    assert run._settle_cloud(task) is False
-    assert started.wait(1)
-    run.launcher.review_base = lambda *_args: (_ for _ in ()).throw(RuntimeError("fetch failed"))
-    assert run._settle_cloud(task) is True
-    release.set()
-
-    assert not run._review_futures
-    assert service.rows["A"]["status"] == "done"
-    assert "review-unavailable p/A fetch failed" in events
 
 
 def test_recorded_cloud_checks_preserve_flaky_checks(tmp_path: Path, monkeypatch: Any) -> None:

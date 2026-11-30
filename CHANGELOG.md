@@ -14,7 +14,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
-- Made dispatcher auto-reviews asynchronous and gave blocking reviews explicit repair outcomes and lessons.
+- Added explicit dispatcher `review-blocked` and `review-repair` outcomes and lessons; auto-reviews remain synchronous, with asynchronous review deferred to a follow-up.
 - Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
 
