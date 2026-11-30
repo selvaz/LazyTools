@@ -1520,6 +1520,20 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
             raise ValueError("provide JOB_ID(s) or --all-active, but not both")
         if not (args.all_active or args.job_ids or args.project):
             raise ValueError("provide JOB_ID(s), --all-active, or --project")
+        if args.cursor is not None:
+            unsupported = []
+            if args.job_ids:
+                unsupported.append("JOB_ID")
+            if args.all_active:
+                unsupported.append("--all-active")
+            if events != _events.WAIT_EVENTS:
+                unsupported.append("--events")
+            if args.loop:
+                unsupported.append("--loop")
+            if args.follow:
+                unsupported.append("--follow")
+            if unsupported:
+                raise ValueError(f"{', '.join(unsupported)} cannot be combined with --cursor")
         if args.follow and not (args.loop and (args.all_active or args.project)):
             if args.project:
                 raise ValueError("--follow needs --loop with --project")
@@ -1585,11 +1599,14 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
     # The event computation is shared with the `bridge_events` MCP tool (`_events.poll`).
     state = _events.WatchState(watched=watched, history=history,
                                follow=args.follow or bool(args.project and not args.job_ids and not args.all_active),
-                               started_at=started_at, projects=args.project,
+                               started_at=started_at,
+                               # --project adds dispatcher events to an --all-active
+                               # stream; it must not narrow that stream's job scope.
+                               projects=[] if args.all_active else args.project,
                                dispatch_offsets={project: _events.dispatch_log_offset(project)
                                                  for project in args.project})
     while True:
-        for project in state.projects:
+        for project in args.project:
             dispatch_events, state.dispatch_offsets[project] = _events.read_dispatch_events(
                 project, state.dispatch_offsets[project],
             )

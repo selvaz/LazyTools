@@ -111,6 +111,26 @@ def test_project_wait_does_not_pick_up_unrelated_new_job(project_env, monkeypatc
     assert capsys.readouterr().out == ""
 
 
+def test_all_active_project_follow_picks_up_new_job_in_other_project(project_env, monkeypatch, capsys):
+    db, _log = project_env
+    _job(db, "existing", task_id="p/existing")
+    created = False
+
+    def create_other_project_job(_seconds: float) -> None:
+        nonlocal created
+        if not created:
+            created = True
+            _job(db, "new-job", status="done", task_id="q/new")
+
+    monkeypatch.setattr(cli.time, "sleep", create_other_project_job)
+    assert cli.main([
+        "wait-any", "--all-active", "--project", "p", "--loop", "--follow",
+        "--timeout", "0.01", "--db", str(db),
+    ]) == 3
+    assert created
+    assert json.loads(capsys.readouterr().out)["job_id"] == "new-job"
+
+
 def test_explicit_follow_does_not_replay_existing_project_jobs(project_env, capsys):
     db, _log = project_env
     _job(db, "watched", task_id="p/watched")
@@ -143,6 +163,23 @@ def test_wait_any_cursor_resumes_combined_dispatch_stream(project_env, capsys):
         "wait-any", "--project", "p", "--cursor", payload["cursor"], "--timeout", "0", "--db", str(db),
     ]) == 3
     assert json.loads(capsys.readouterr().out)["events"] == []
+
+
+@pytest.mark.parametrize("unsupported", [
+    ["missing-job"],
+    ["--all-active"],
+    ["--events", "approval"],
+    ["--loop"],
+    ["--loop", "--follow"],
+])
+def test_wait_any_cursor_rejects_ignored_stream_options(project_env, capsys, unsupported):
+    db, _log = project_env
+    assert cli.main([
+        "wait-any", *unsupported, "--project", "p", "--cursor", "--timeout", "0", "--db", str(db),
+    ]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be combined with --cursor" in captured.err
 
 
 def test_bridge_events_attachment_retains_partial_dispatch_record(project_env):
