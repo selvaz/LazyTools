@@ -805,7 +805,9 @@ def run_job(
 
             engine_session_name = "job"
             engine_session_registry = JobSessionRegistry()  # type: ignore[assignment]
-        native_id = session_registry.resolve(engine_name, resolved_cwd, engine_session_name) if engine_session_name else None
+        native_id = engine_session_registry.resolve(
+            engine_name, resolved_cwd, engine_session_name,
+        ) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
             if (session_name and intentional_review and legacy and launch.policy.profile == "read"
