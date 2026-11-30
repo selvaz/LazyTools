@@ -233,6 +233,9 @@ def test_cloud_repair_head_is_reviewed_after_push(tmp_path: Path, monkeypatch: A
     monkeypatch.setattr(_cloud_land, "_push", lambda *_args: None)
 
     run.pass_once()
+    future = next(iter(run._review_futures.values()))
+    future.result(timeout=2)
+    run.pass_once()
 
     assert any(event.startswith("reviewed p/A verdict=no-blocking") and f"head={'n' * 40}" in event for event in events)
     assert review_calls[0][2] == "codex"

@@ -290,6 +290,8 @@ class Dispatcher:
                                                    thread_name_prefix="dispatch-review")
         self._review_futures: dict[str, Future[dict[str, str]]] = {}
         self._review_checkouts: dict[str, Path] = {}
+        self._review_checks: dict[str, tuple[str | None, FailureClass | None, tuple[str, ...]]] = {}
+        self._announced_reviews: set[str] = set()
         self._in_pass = False
 
     def _review_result(self, key: str, review: Callable[[], dict[str, str]]) -> dict[str, str] | None:
@@ -304,6 +306,12 @@ class Dispatcher:
             return None
         del self._review_futures[key]
         return future.result()
+
+    def _review_started(self, key: str, task_id: str, detail: str, job_id: str) -> None:
+        """Emit the start edge once, rather than once per pending poll."""
+        if key not in self._announced_reviews:
+            self._announced_reviews.add(key)
+            self._event("review-started", task_id, detail, job_id=job_id)
 
     def _event(self, kind: str, task_id: str, detail: str = "", *, job_id: str | None = None) -> None:
         """Emit one event: a text line, or with --json the same keys wait-any events carry."""
@@ -1039,10 +1047,17 @@ class Dispatcher:
         elif expired and f"cloud:{task.task_id}:{job.get('pushed_sha')}" not in self._review_futures:
             failure = "claim lease expired"
         elif checks:
-            cwd, failure = self._cloud_check_checkout(task, job, job_ref)
+            check_key = f"cloud:{task.task_id}:{job.get('pushed_sha')}"
+            cached_checks = self._review_checks.get(check_key)
+            cwd = self._review_checkouts.get(check_key)
+            if cached_checks is not None:
+                failure, cls, flaky = cached_checks
+            else:
+                cwd, failure = self._cloud_check_checkout(task, job, job_ref)
             if cwd is not None:
                 try:
-                    failure, cls, flaky = self._run_checks(task, job_ref, cwd, job.get("pushed_sha"))
+                    if cached_checks is None:
+                        failure, cls, flaky = self._run_checks(task, job_ref, cwd, job.get("pushed_sha"))
                     expired = self._expired(receipt)
                     if failure and cls == "budget" and not expired:
                         self._defer_check(task, job, failure)
@@ -1058,12 +1073,23 @@ class Dispatcher:
                                 "cloud_pr_url": job["pr_url"], "engine": _routing.bridge_engine(receipt["engine_family"]),
                                 "fresh": True, "wait_for_budget": False, "not_before": None,
                             })
+                    elif not failure and self.auto_review:
+                        # A pending review is polled over several passes.  Keep
+                        # both its checkout and the successful check result so
+                        # polling never clones or executes acceptance checks again.
+                        self._review_checks[check_key] = (failure, cls, flaky)
+                        self._review_checkouts[check_key] = cwd
                 finally:
                     remove = getattr(self.launcher, "remove_cloud_checkout", None)
-                    if remove is not None and followup is None:
+                    if (remove is not None and followup is None
+                            and check_key not in self._review_checkouts):
                         remove(cwd)
             expired = self._expired(receipt)
-            failure = failure or ("claim lease expired" if expired else None)
+            # Once submitted, collect the verdict even if the snapshot lease
+            # has expired.  Settlement will fence the stale claim afterwards.
+            failure = failure or (
+                "claim lease expired" if expired and check_key not in self._review_futures else None
+            )
         else:
             failure = None
         if failure is None and landed and self.auto_review and not recorded:
@@ -1089,10 +1115,12 @@ class Dispatcher:
                     if review is None:
                         review_pending = True
                         self._review_checkouts[review_key] = review_cwd
-                        self._event("review-started", task.task_id,
-                                    f"pr={job['pr_url']} head={head}", job_id=job_ref)
+                        self._review_started(review_key, task.task_id,
+                                             f"pr={job['pr_url']} head={head}", job_ref)
                         return False
                     self._review_checkouts.pop(review_key, None)
+                    self._review_checks.pop(review_key, None)
+                    self._announced_reviews.discard(review_key)
                     expired = self._expired(receipt)
                     if review["status"] == "unavailable":
                         self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
@@ -1368,7 +1396,8 @@ class Dispatcher:
             failure_reason = job_error
         # Publish only after the lease and evidence checks; a failed publish fails the task.
         published: str | None = None
-        if accepted and cwd is not None:
+        repair_review_pending = any(key.startswith(f"repair:{task.task_id}:") for key in self._review_futures)
+        if accepted and cwd is not None and not repair_review_pending:
             published, publish_error = _dispatch_workspace._publish(cwd)
             for retry in range(self.max_retries):
                 if not publish_error or _error_class(publish_error) != "infra":
@@ -1406,14 +1435,26 @@ class Dispatcher:
                 and previous.cloud_pr_url):
             try:
                 head = self.launcher._git(cwd, "rev-parse", "HEAD")  # type: ignore[attr-defined]
+                review_key = f"repair:{task.task_id}:{head}"
                 author = _review_author(task)
                 base = self.launcher.review_base(cwd, head)  # type: ignore[attr-defined]
+                review: dict[str, str] | None
                 if author is None:
                     review = {"status": "unavailable", "detail": "mixed authorship"}
                 else:
-                    review = self.launcher.independent_review(  # type: ignore[attr-defined]
-                        cwd, str(job_ref), author, base, head, previous.cloud_pr_url,
+                    reviewer = self.launcher.independent_review  # type: ignore[attr-defined]
+                    review = self._review_result(
+                        review_key,
+                        partial(reviewer, cwd, str(job_ref), author, base, head, previous.cloud_pr_url),
                     )
+                if review is None:
+                    self._review_started(review_key, task.task_id,
+                                         f"pr={previous.cloud_pr_url} head={head}", str(job_ref))
+                    return False
+                self._announced_reviews.discard(review_key)
+                # Re-read expiry after the potentially long review.  _conclude
+                # remains the authority that fences a stale completion.
+                expired = self._expired(receipt)
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=str(job_ref))
                 elif review.get("verdict") == "no-blocking":
@@ -1425,6 +1466,10 @@ class Dispatcher:
                     detail = review.get("body") or "independent review found blocking issues"
                     if self._repair_retry(task, previous, detail):
                         accepted, failure_reason, cls = False, detail, "check"
+                        self._event("review-repair", task.task_id,
+                                    f"verdict=blocking pr={previous.cloud_pr_url} head={head}",
+                                    job_id=str(job_ref))
+                        self._record_lesson(task, "review repair", detail)
                     else:
                         self._event("review-blocked", task.task_id,
                                     f"verdict=blocking pr={previous.cloud_pr_url} head={head}", job_id=str(job_ref))
@@ -1566,8 +1611,10 @@ class Dispatcher:
                 except Exception as exc:
                     review = {"status": "unavailable", "detail": " ".join(str(exc).split())[:500]}
                 if review is None:
-                    self._event("review-started", task.task_id, f"pr={pr_url} head={head}", job_id=job_ref)
+                    review_key = f"local:{task.task_id}:{head}"
+                    self._review_started(review_key, task.task_id, f"pr={pr_url} head={head}", job_ref)
                     continue
+                self._announced_reviews.discard(f"local:{task.task_id}:{head}")
                 if review["status"] == "unavailable":
                     self._event("review-unavailable", task.task_id, review.get("detail", ""), job_id=job_ref)
                 elif review.get("verdict") == "no-blocking":
@@ -1643,7 +1690,12 @@ class Dispatcher:
         active = [task for task in tasks if task.status in ("claimed", "running")]
         claims = [{**task.dispatch["receipt"], "job_ref": task.dispatch.get("job_ref")}
                   for task in active if task.dispatch and task.dispatch.get("receipt")]
-        status = {task.task_id.rsplit("/", 1)[1]: task.status for task in tasks}
+        status = {
+            task.task_id.rsplit("/", 1)[1]: (
+                "review-pending" if (task.dispatch or {}).get("pending_landing") else task.status
+            )
+            for task in tasks
+        }
         awaiting_submission = {
             task.task_id.rsplit("/", 1)[1] for task in active
             if (dispatch := task.dispatch) and dispatch.get("state") == "intent"
@@ -1780,6 +1832,12 @@ class Dispatcher:
 
     def shutdown(self) -> None:
         """Release owned claims which have no bridge job to continue."""
+        cancel_reviews = getattr(self.launcher, "cancel_reviews", None)
+        if cancel_reviews is not None:
+            cancel_reviews()
+        for future in self._review_futures.values():
+            future.cancel()
+        self._review_executor.shutdown(wait=False, cancel_futures=True)
         for task in self.task_reader(self.service, self.project_id):
             dispatch = task.dispatch or {}
             receipt = dispatch.get("receipt", {})
@@ -1833,8 +1891,8 @@ class Dispatcher:
                     and (task.data.get("attempt_continuation") or {}).get("wait_for_budget")
                     for task in self.task_reader(self.service, self.project_id)
                 )
-                if once or (not ready and not running and not budget_wait
-                            and not any(not reason.startswith("dependency ") for reason in self.waiting.values())):
+                if ((once and not self._review_futures) or (not once and not ready and not running and not budget_wait
+                            and not any(not reason.startswith("dependency ") for reason in self.waiting.values()))):
                     return int(any(task.status == "failed" for task in self.task_reader(self.service, self.project_id)))
             finally:
                 stop.set()
@@ -1860,6 +1918,8 @@ class Dispatcher:
                 self._event("deferred", self.project_id, str(exc))
             return 128 + int(signum)
         finally:
+            if not self._review_futures:
+                self._review_executor.shutdown(wait=True)
             if previous is not None:
                 signal.signal(signal.SIGTERM, previous)
 

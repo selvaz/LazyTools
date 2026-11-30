@@ -267,6 +267,11 @@ def _dependencies(task: BoardTask) -> list[dict[str, Any]]:
     for dependency in task.data.get("dependency_ids", []):
         entry = by_id.get(dependency, {})
         status = entry.get("status", "missing")
+        # A dispatcher marks the writer done before it performs the deferred
+        # landing/review step.  That is not dependency-ready: a blocking
+        # verdict can still reopen the writer for repair.
+        if status == "done" and entry.get("dispatches") and entry["dispatches"][-1].get("pending_landing"):
+            status = "review-pending"
         summary = {"task_id": f"{task.project_id}/{dependency}", "status": status}
         if (entry.get("dispatches") and status == "done"
                 and not (entry.get("landing_evidence", {}).get("revision") == entry.get("revision", "0")

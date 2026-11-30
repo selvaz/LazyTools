@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 
 from lazytools.code_bridge import (
@@ -31,6 +32,7 @@ from lazytools.code_bridge._independent_review import verdict as review_verdict
 from lazytools.code_bridge._jobs import UNKNOWN_OUTCOME_MARKER
 from lazytools.projects.task_service import TaskPrincipal
 
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 CLOUD_POLL_SECONDS = 30.0  # minimum spacing of provider status polls for one cloud job
 # Stop adopting unreachable handles after two hours without a successful status poll.
 CLOUD_ADOPTION_MAX_AGE = 2 * 3600.0
@@ -126,6 +128,34 @@ class BridgeLauncher:
         self.repo_roots = repo_roots or {}
         self.worktree_root = worktree_root
         self.cloud_checkouts: set[Path] = set()  # acceptance clones this launcher allocated
+        self._review_processes: set[subprocess.Popen[str]] = set()
+        self._review_processes_lock = Lock()
+
+    def _run_review_command(self, command: list[str]) -> subprocess.CompletedProcess[str]:
+        # Keep the subprocess seam used by embedders and tests, while normal
+        # operation retains a process handle that shutdown can terminate.
+        if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+            return subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with self._review_processes_lock:
+            self._review_processes.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=45 * 60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        finally:
+            with self._review_processes_lock:
+                self._review_processes.discard(process)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+    def cancel_reviews(self) -> None:
+        """Terminate review subprocesses when dispatcher shutdown is requested."""
+        with self._review_processes_lock:
+            processes = tuple(self._review_processes)
+        for process in processes:
+            process.kill()
 
     @staticmethod
     def _git(repo: Path, *args: str) -> str:
@@ -495,7 +525,7 @@ class BridgeLauncher:
             if self.registry_db:
                 command.extend(("--registry-db", self.registry_db))
             try:
-                result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+                result = self._run_review_command(command)
             except subprocess.TimeoutExpired:
                 return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
             # Result files normally live below the job cwd. Preserve their text

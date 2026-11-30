@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from lazytools.code_bridge._approvals import _tokenize
 _GIT_RULES = {"git-status", "git-diff", "git-log", "git-show", "git-rev-parse", "git-ls-files"}
 _GH_RULES = {"gh-pr-view", "gh-pr-diff"}
 _OUTPUT_LIMIT = 64_000
+_TEST_MODULES = {"pytest", "ruff", "mypy"}
 
 
 def _github_repository(remote: str) -> str | None:
@@ -91,4 +93,28 @@ def review_tools(cwd: Path, *, network: str, validate: Callable[[], None]) -> li
         with target.open(encoding="utf-8", errors="replace") as stream:
             return stream.read(_OUTPUT_LIMIT)
 
-    return [review_command, review_read_file]
+    def review_test(command: str) -> str:
+        """Run a scoped test/check command in the disposable review workspace."""
+        validate()
+        try:
+            words = shlex.split(command, posix=os.name != "nt")
+        except ValueError as exc:
+            raise ValueError("Invalid review test command") from exc
+        allowed = (
+            len(words) >= 3 and words[0] in {"python", "python3"} and words[1] == "-m"
+            and words[2] in _TEST_MODULES
+        ) or (bool(words) and words[0] in _TEST_MODULES) or (
+            words[:2] in (["npm", "test"], ["cargo", "test"])
+        ) or (len(words) >= 3 and words[:2] == ["npm", "run"] and words[2] in {"build", "lint", "test"})
+        if not allowed or any(not _readonly.operand_ok(word.replace("\\", "/"), git=False) for word in words[1:]):
+            raise ValueError("Command is outside the review test grant")
+        executable = shutil.which(words[0] + (".exe" if os.name == "nt" else ""))
+        if executable is None or Path(executable).resolve().is_relative_to(cwd):
+            raise ValueError("Review requires an installed test runner outside the workspace")
+        result = subprocess.run(
+            [str(Path(executable).resolve()), *words[1:]], cwd=cwd, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=15 * 60, check=False,
+        )
+        return f"Exit {result.returncode}\n{result.stdout}{result.stderr}"[:_OUTPUT_LIMIT]
+
+    return [review_command, review_read_file, review_test]
