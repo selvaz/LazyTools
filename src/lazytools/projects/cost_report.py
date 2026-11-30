@@ -214,8 +214,12 @@ def project_cost_report(
     unmeasured_today = 0
     unmeasured_seven_days = 0
     by_status: dict[str, int] = {}
+    usage: dict[str, int] = {}
 
     for record in records:
+        for name, value in (record.get("usage") or {}).items():
+            if isinstance(name, str) and type(value) is int and value >= 0:
+                usage[name] = usage.get(name, 0) + value
         status = str(record.get("status", "?"))
         by_status[status] = by_status.get(status, 0) + 1
         timestamp = _parse_timestamp(record.get("finished_at")) or _parse_timestamp(record.get("created_at"))
@@ -240,6 +244,7 @@ def project_cost_report(
         "last_7_days_usd": seven_day_usd,
         "job_count": len(records),
         "jobs_by_status": by_status,
+        "usage": usage,
         "unmeasured_cost_records": {"today": unmeasured_today, "last_7_days": unmeasured_seven_days},
     }
 

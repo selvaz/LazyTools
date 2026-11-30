@@ -99,6 +99,30 @@ def read_meta(store: Any, job_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def record_usage(store: Any, job_id: str, usage: dict[str, int], cost_usd: float | None = None) -> None:
+    """Persist settled usage in bridge metadata and its project job, if any."""
+    meta = read_meta(store, job_id) or {"job_id": job_id}
+    meta["usage"] = dict(usage)
+    if cost_usd is not None:
+        meta["cost_usd"] = cost_usd
+    write_meta(store, job_id, meta)
+
+    # Dispatcher project jobs use the same id in the shared store. Preserve
+    # every field owned by the projects layer while attaching bridge results.
+    key = f"ceo:codex-job:{job_id}"
+    for _ in range(20):
+        raw = store.read(key)
+        if not isinstance(raw, dict):
+            return
+        updated = {**raw, "usage": dict(usage)}
+        if cost_usd is not None:
+            updated["cost_usd"] = cost_usd
+            updated.pop("cost_unknown", None)
+        if store.compare_and_swap(key, raw, updated):
+            return
+    raise RuntimeError(f"could not record usage for project job {job_id}: concurrent updates did not settle")
+
+
 def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int) -> None:
     """Hand off the queued launch unless the worker already updated it."""
     key = f"{META_PREFIX}{job_id}"
@@ -186,6 +210,7 @@ __all__ = [
     "mark_completion",
     "read_meta",
     "record_relaunch",
+    "record_usage",
     "record_intervention",
     "results_dir",
     "write_meta",

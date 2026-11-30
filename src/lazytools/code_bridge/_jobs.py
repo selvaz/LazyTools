@@ -38,6 +38,7 @@ from lazytools.code_bridge import (
     _store,
     _task,
     _tempdir,
+    _usage,
 )
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
 from lazytools.code_bridge._lockfile import JobLock
@@ -601,6 +602,14 @@ def run_job(
             registry.write(job_id, task, tool_name=engine_name, status=status, result=result, error=error)
 
         last_heartbeat = [0.0]
+        usage: dict[str, int] = {}
+        reported_cost: list[float | None] = [None]
+
+        def record_claude_usage(message: Any) -> None:
+            tokens, cost = _usage.claude_message_usage(message)
+            _usage.add_usage(usage, tokens)
+            if cost is not None:
+                reported_cost[0] = cost
 
         def record_heartbeat(
             *,
@@ -636,6 +645,8 @@ def run_job(
             final_snapshot: dict[str, Any] | None = None,
         ) -> RunResult:
             approval_registry.revoke_coder_hand(job_id)
+            if usage:
+                _store.record_usage(store, job_id, usage, reported_cost[0])
             if status == "done":
                 final = final_snapshot if final_snapshot is not None else _progress.snapshot(lock.cwd)
                 meta = _store.read_meta(store, job_id) or {}
@@ -845,6 +856,7 @@ def run_job(
                 temp_dir=temp_arg,
                 launch=launch,
                 on_activity=record_heartbeat,
+                on_usage=record_claude_usage,
             )
             agent_name = "code-bridge-claude"
 
@@ -899,6 +911,13 @@ def run_job(
                         gate.accepting = channel.accepting = False
                         close_pending_tickets(store, job_id, "turn ended; approval no longer actionable")
                 reported_model = env.metadata.model if env.metadata.model_resolved else None
+                # Claude SDK assistant messages are additive and authoritative.
+                # Fall back to the result envelope when messages are unavailable;
+                # Codex exposes its final token-count totals on that envelope.
+                if engine_name == "codex" or not usage:
+                    _usage.add_usage(usage, _usage.envelope_usage(engine_name, env.metadata))
+                if engine_name == "claude" and reported_cost[0] is None and env.metadata.cost_usd:
+                    reported_cost[0] = env.metadata.cost_usd
                 if reported_model:
                     meta = _store.read_meta(store, job_id) or {}
                     if meta.get("model") is None:

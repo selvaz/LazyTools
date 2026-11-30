@@ -46,12 +46,16 @@ CLAUDE_NO_ATTRIBUTION_SETTINGS: dict[str, Any] = {
 }
 
 
-def _report_claude_activity(on_activity: Callable[..., None], message: Any) -> None:
+def _report_claude_activity(
+    on_activity: Callable[..., None], message: Any, on_usage: Callable[[Any], None] | None = None,
+) -> None:
     """Report one SDK message, with the tool calls it starts or finishes.
 
     Messages are recognised by the SDK's type names, not by importing them: the
     Claude Agent SDK is an optional extra, and this runs on every engine event.
     """
+    if on_usage is not None:
+        on_usage(message)
     kind = type(message).__name__
     content = getattr(message, "content", None)
     blocks = content if isinstance(content, list) else []
@@ -75,6 +79,7 @@ def _report_claude_activity(on_activity: Callable[..., None], message: Any) -> N
 
 def _claude_client(
     *, policy_release_report: Path | str | None = None, on_activity: Callable[..., None] | None = None,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> Any:
     """Agent SDK client which adds job-scoped no-attribution settings."""
     from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
@@ -83,7 +88,7 @@ def _claude_client(
         @staticmethod
         def _report_session_id(options: Any, message: Any) -> None:
             if on_activity is not None:
-                _report_claude_activity(on_activity, message)
+                _report_claude_activity(on_activity, message, on_usage)
             AgentSdkClient._report_session_id(options, message)
 
         @staticmethod
@@ -255,6 +260,7 @@ def build_claude_engine(
     max_turns: int = DEFAULT_CLAUDE_MAX_TURNS,
     temp_dir: str | None = None,
     on_activity: Callable[..., None] | None = None,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> Any:
     """A ``ClaudeCodeEngine`` for one foreground job: Write/Edit/Bash, every call gated.
 
@@ -285,7 +291,9 @@ def build_claude_engine(
     # Never inherit attribution behaviour from the operator's global Claude
     # settings. The client injects both legacy and current keys into this
     # job's SDK options, including policy-release jobs.
-    kwargs["client"] = _claude_client(policy_release_report=launch.report, on_activity=on_activity)
+    kwargs["client"] = _claude_client(
+        policy_release_report=launch.report, on_activity=on_activity, on_usage=on_usage
+    )
     return _make_claude_engine(
         **kwargs,
         reasoning_effort=effort,
