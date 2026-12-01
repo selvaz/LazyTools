@@ -162,12 +162,19 @@ def test_resumed_claude_session_records_only_incremental_cost() -> None:
     assert _store.settle_session_cost(store, "claude", "session-1", 0.50) == pytest.approx(0.10)
 
 
-def test_first_observation_of_preexisting_claude_session_establishes_baseline() -> None:
-    store = Store()
+def test_first_observation_of_preexisting_claude_session_keeps_job_cost_unknown() -> None:
+    store, project_store = Store(), Store()
 
-    assert _store.settle_session_cost(
+    first_cost = _store.settle_session_cost(
         store, "claude", "session-old", 2.50, prior_session_id="session-old"
-    ) == 0.0
+    )
+    _store.record_usage(
+        store, "first-job", {"input_tokens": 1}, first_cost, project_store=project_store,
+        project_id="alpha", task_id="first-task", status="done",
+    )
+
+    assert first_cost is None
+    assert cost_report.project_jobs(project_store, "alpha")[0]["cost_unknown"] is True
     assert _store.settle_session_cost(store, "claude", "session-old", 2.75) == pytest.approx(0.25)
 
 

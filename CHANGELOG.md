@@ -16,6 +16,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Preserved unknown project cost for the first job to resume a Claude session without a recorded cost baseline (#548).
 - Used the project task title for pull requests opened by cloud-dispatched jobs, with the brief's first line as a fallback.
 - Made task `engine_preference` a hard routing constraint unless the task explicitly allows fallback.
 - Kept unnamed Claude jobs on a durable internal session so turn-limit continuations resume the failed request's conversation.
