@@ -719,6 +719,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     refusal = _resolve_placement(args)
     if refusal is not None:
         return refusal
+    if args.review_pr is not None and (args.detach or args.where != _cloud.WHERE_LOCAL):
+        print("error: --review-pr requires a foreground local review", file=sys.stderr)
+        return 2
     if args.where == _cloud.WHERE_CLOUD:
         # A cloud job may carry --task-id as a label (dispatch records it); the claim
         # fence (--claim-token) is checked by local launches only.
@@ -857,6 +860,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             launch_mode=args.launch_mode,
             intentional_review=bool(args.review_of or args.intentional_review),
             review_of=args.review_of,
+            review_pr=args.review_pr,
             detached_binding=args.detached_binding,
             task_id=args.task_id,
             claim_token=args.claim_token,
@@ -2394,8 +2398,6 @@ def build_parser() -> argparse.ArgumentParser:
     quick_p.add_argument("--tier", choices=("basic", "writing"), default="basic")
     quick_p.add_argument("--where", choices=("local",), default="local")
     quick_p.add_argument("--project")
-    quick_p.add_argument("--no-reviewer-memory", action="store_true",
-                         help="Use a fresh reviewer session instead of remembering earlier rounds.")
     quick_p.add_argument("--json", action="store_true")
     quick_p.set_defaults(func=_quick.command)
 
@@ -2607,6 +2609,7 @@ def build_parser() -> argparse.ArgumentParser:
                        "a cloud job only records it.")
     run_p.add_argument("--claim-token", help="Fence token returned by the projects task claim.")
     run_p.add_argument("--intentional-review", action="store_true", help=argparse.SUPPRESS)
+    run_p.add_argument("--review-pr", help=argparse.SUPPRESS)
     run_p.add_argument("--detached-binding", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument(
         "--root",

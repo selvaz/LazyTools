@@ -281,7 +281,7 @@ class DispatchTools:
                        auto_merge: bool = False, reviewer_memory: bool = True) -> dict[str, Any]:
         """Start a detached dispatcher; confirm startup with dispatch_status's running field.
 
-        cwd is the checkout for tasks without a repo. reviewer_memory resumes one reviewer session per PR by default.
+        cwd is the checkout for tasks without a repo. reviewer_memory enables per-PR Codex auto-review history.
         """
         if not self.allow_write:
             raise PermissionError("dispatch_start requires --allow-unsafe")

@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- Added durable, per-PR reviewer memory for dispatcher, quick, and navigator review rounds, with CLI, MCP, and `[review] memory` opt-outs.
+- Added per-PR reviewer memory for Codex dispatcher auto-review, with CLI, MCP, and `[review] memory` opt-outs.
 - Add owner-issued merge cards and opt-in dispatcher automatic merging after current-head review, green CI, and owner-controlled repository gates.
 - Added opt-in opposite-engine reviews for dispatcher-landed pull requests, including bounded repair attempts and review status events.
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.

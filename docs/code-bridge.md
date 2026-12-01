@@ -271,31 +271,6 @@ temporary detached worktree. Exit 0 means merge-ready, 3 means owner escalation
 review-contract, independence, or check failure. The command never merges and
 never pushes the default branch.
 
-Reviewers remember their own findings between rounds by default. The bridge
-uses one `review-<repo>-<pr>` identity (or a task/branch identity before a PR
-exists), asserts that it is not the writer session, and tells every re-review
-to classify each earlier finding as fixed or still open before reviewing the
-whole current diff. When governed Claude cannot safely resume across SDK
-clients, the bridge starts a newly bound conversation and supplies the prior
-independent-review comment as context. Navigator reviewer wrappers receive the stable alias in
-`LAZYTOOLS_REVIEW_SESSION` and the re-review prompt in
-`LAZYTOOLS_REVIEW_INSTRUCTIONS`. With memory enabled, their JSON response must
-echo that alias as `reviewer_session` and report the independently obtained
-`writer_session`; the bridge rejects a missing, mismatched, or shared identity.
-
-Set the default in `code-bridge.toml` (memory defaults to `true`):
-
-```toml
-[review]
-memory = true
-```
-
-For a deliberately fresh reviewer on every round, pass
-`--no-reviewer-memory` to `dispatch` or `quick`. MCP callers pass
-`reviewer_memory=False` to `dispatch_start` or `bridge_quick`. Independent
-review comments record `reviewer_session: <name>` or
-`reviewer_session: fresh`, so the review provenance is visible on the PR.
-
 `lazytools.code_bridge._navigator.Navigator` is the provider-neutral state
 machine for taking a delegated cloud job to **merge-ready**. A backend first
 resyncs a legacy poll-failed job from provider truth and lands it on its pull
@@ -1026,6 +1001,21 @@ merging. The scope and optional `--gate COMMAND [ARG ...]` are cryptographically
 bound to the sensitive card stored in owner-controlled state; editing its side
 record invalidates it. Merge cards are standing grants until they expire or are
 revoked.
+
+Dispatcher auto-review resumes the same Codex conversation for later rounds
+of the same PR when the checkout and launch policy still match. The reviewer
+revisits its previous findings and reviews the full current diff. A missing
+or unreadable transcript starts a fresh review. Claude auto-review, Quick,
+and Navigator use their existing review paths without dispatcher memory.
+
+Memory is enabled by default. To run fresh dispatcher reviews, pass
+`dispatch --no-reviewer-memory`, call `dispatch_start(reviewer_memory=False)`,
+or set this in `code-bridge.toml`:
+
+```toml
+[review]
+memory = false
+```
 
 `dispatch --land --auto-review --auto-merge` requires a protocol no-blocking
 review naming the current head and at least one reported CI check, with every
@@ -2269,9 +2259,6 @@ when the selected engine is at its concurrency limit.
 lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \
   --check "pytest -q" --tier basic --where local
 ```
-
-Quick uses the same durable reviewer-memory default. Add
-`--no-reviewer-memory` when a fresh independent reviewer is required.
 
 Do **not** use the speed path for production operations, releases,
 multi-repository work, or multi-task projects. Use the full board, dispatcher,

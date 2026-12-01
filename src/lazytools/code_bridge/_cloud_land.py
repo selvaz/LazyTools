@@ -647,15 +647,12 @@ def review_text(job: dict[str, Any]) -> str:
         return ""
 
 
-def build_review_comment(*, author: str, reviewer: str, verdict: str, head: str, body: str,
-                         reviewer_session: str | None = None) -> str:
+def build_review_comment(*, author: str, reviewer: str, verdict: str, head: str, body: str) -> str:
     """The ONE PR comment: marker line, four header lines, then the findings. No footer."""
     body = body.strip()
     if len(body) > _MAX_COMMENT_BODY:
         body = body[:_MAX_COMMENT_BODY].rstrip() + "\n\n[review truncated]"
     head_block = f"{REVIEW_MARKER}\nauthor: {author}\nreviewer: {reviewer}\nverdict: {verdict}\nhead: {head}"
-    if reviewer_session is not None:
-        head_block += f"\nreviewer_session: {reviewer_session}"
     return redact(f"{head_block}\n\n{body}" if body else head_block)
 
 

@@ -1,8 +1,7 @@
-"""Stable reviewer sessions and follow-up instructions for review rounds."""
+"""Identity and settings for dispatcher reviewer memory."""
 
 from __future__ import annotations
 
-import hashlib
 import re
 import tomllib
 from pathlib import Path
@@ -33,17 +32,9 @@ def enabled(path: Path | None = None) -> bool:
     return value
 
 
-def session(repo: str, identity: str | int) -> str:
-    """Build the one portable session alias used for a PR or pre-PR task."""
-    parts = re.sub(r"[^a-z0-9]+", "-", f"{repo}-{identity}".casefold()).strip("-")
-    alias = f"review-{parts}"
-    if len(alias) <= 64:
-        return alias
-    digest = hashlib.sha256(alias.encode("utf-8")).hexdigest()[:12]
-    return f"{alias[:51]}-{digest}"
-
-
-def assert_not_writer(reviewer_session: str, writer_session: str | None) -> None:
-    """Refuse accidental writer/reviewer conversation reuse."""
-    if writer_session and reviewer_session == writer_session:
-        raise AssertionError("reviewer session must never be the writer session")
+def pr_number(repo: str, url: str) -> int:
+    """Identify a GitHub PR in the repository the dispatcher is reviewing."""
+    match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]*)/?", url, re.ASCII | re.I)
+    if not match or match[1].casefold() != repo.casefold():
+        raise ValueError(f"PR URL {url!r} does not identify a pull request in {repo}")
+    return int(match[2])

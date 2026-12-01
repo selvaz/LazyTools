@@ -138,25 +138,21 @@ def check_binding(expected: Any, observed: dict[str, Any]) -> None:
         raise PolicyError("Local launch binding changed (policy revision, grant, receipt, or launch inputs)")
 
 
-def check_resume(
-    store: Any,
-    engine: str,
-    native_id: str | None,
-    binding: dict[str, Any],
-    *,
-    require_bound: bool = False,
-) -> None:
+def check_resume(store: Any, engine: str, native_id: str | None, binding: dict[str, Any]) -> None:
     if native_id is None:
         return
     saved = store.read(f"{_NATIVE_PREFIX}{engine}:{native_id}")
     if saved is None:
-        if require_bound:
-            raise PolicyError("No independent-review binding for this native session; use a new session alias")
         if binding.get("launch_mode") != "ungoverned-legacy":
             raise PolicyError("No bridge policy binding for this native session; use a new session alias")
         bind_native(store, engine, native_id, binding)
         return
     check_binding(saved, binding)
+
+
+def has_native_binding(store: Any, engine: str, native_id: str, binding: dict[str, Any]) -> bool:
+    """Check provenance without adopting an unbound legacy conversation."""
+    return store.read(f"{_NATIVE_PREFIX}{engine}:{native_id}") == binding
 
 
 def bind_native(store: Any, engine: str, native_id: str, binding: dict[str, Any]) -> None:

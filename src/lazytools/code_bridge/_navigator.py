@@ -18,7 +18,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from lazytools.code_bridge import _reviewer_memory
 from lazytools.code_bridge._independent_review import REVIEW_MARKER
 from lazytools.code_bridge._review import (
     BLOCKING_SEVERITIES,
@@ -206,7 +205,7 @@ def _split_command(command: str) -> list[str]:
     return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] == '"' else t for t in tokens]
 
 
-def run_reviewer_command(command: str, head: Head, *, cwd: Path, repo: str | None = None) -> Review:
+def run_reviewer_command(command: str, head: Head, *, cwd: Path) -> Review:
     """Run a configured reviewer without a shell and parse its JSON contract.
 
     The command receives the immutable review target through environment
@@ -222,14 +221,7 @@ def run_reviewer_command(command: str, head: Head, *, cwd: Path, repo: str | Non
         "LAZYTOOLS_REVIEW_HEAD": head.sha,
         "LAZYTOOLS_REVIEW_PR": str(head.pr_number),
         "LAZYTOOLS_AUTHOR_MODEL": head.author_model,
-        "LAZYTOOLS_REVIEW_INSTRUCTIONS": _reviewer_memory.FOLLOW_UP,
     }
-    memory = _reviewer_memory.enabled()
-    expected_session = _reviewer_memory.session(repo or cwd.name, head.pr_number) if memory else None
-    if expected_session:
-        env["LAZYTOOLS_REVIEW_SESSION"] = expected_session
-    else:
-        env.pop("LAZYTOOLS_REVIEW_SESSION", None)
     completed = subprocess.run(
         argv, cwd=cwd, env=env, text=True, capture_output=True, check=False, timeout=3600
     )
@@ -243,13 +235,6 @@ def run_reviewer_command(command: str, head: Head, *, cwd: Path, repo: str | Non
         raise ValueError("reviewer command did not emit the required JSON object") from exc
     if "findings" not in payload or not isinstance(payload["findings"], list):
         raise ValueError("reviewer output must contain a findings list")
-    if expected_session:
-        actual_session = str(payload.get("reviewer_session") or "")
-        writer_session = str(payload.get("writer_session") or "")
-        if actual_session != expected_session:
-            raise ValueError("reviewer output does not prove use of the requested review session")
-        if not writer_session or writer_session == actual_session:
-            raise ValueError("reviewer output does not prove a conversation distinct from the writer")
     try:
         findings = tuple(
             Finding(str(item["severity"]).upper(), str(item["message"]), file=item.get("file"), line=item.get("line"))
@@ -331,7 +316,7 @@ class ProductionBackend:
 
     def review(self, head: Head) -> Review:
         from lazytools.code_bridge import _gh
-        review = run_reviewer_command(self.reviewer_cmd, head, cwd=self.root, repo=self.repo)
+        review = run_reviewer_command(self.reviewer_cmd, head, cwd=self.root)
         comments = _gh._json("api", f"repos/{self.repo}/issues/{self.pr_number}/comments")
         if not any(REVIEW_MARKER in str(c.get("body") or "") for c in comments if isinstance(c, dict)):
             raise RuntimeError(f"reviewer did not post {REVIEW_MARKER}")
