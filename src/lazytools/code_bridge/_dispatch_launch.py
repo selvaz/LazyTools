@@ -495,10 +495,25 @@ class BridgeLauncher:
             command.extend(("--db", self.db))
         if self.registry_db:
             command.extend(("--registry-db", self.registry_db))
+        authorization = None
+        run_env = None
+        if self.reviewer_memory and reviewer == "codex":
+            repo = _cloud.repo_slug(cwd)
+            number = _reviewer_memory.pr_number(repo, pr_url)
+            review_key = f"code-bridge:pr-review:{repo.casefold()}#{number}"
+            with _store.build_store(Path(self.db) if self.db else None) as store:
+                authorization = _reviewer_memory.authorize(store, review_key, writer_job, head)
+            run_env = {**os.environ, "LAZYTOOLS_REVIEW_AUTHORIZATION": authorization}
         try:
-            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+            result = subprocess.run(
+                command, text=True, capture_output=True, check=False, timeout=45 * 60, env=run_env,
+            )
         except subprocess.TimeoutExpired:
             return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+        finally:
+            if authorization:
+                with _store.build_store(Path(self.db) if self.db else None) as store:
+                    _reviewer_memory.revoke_authorization(store, authorization)
         records: list[dict[str, Any]] = []
         for line in result.stdout.splitlines():
             try:

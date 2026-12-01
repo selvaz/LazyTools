@@ -84,10 +84,17 @@ def native_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def review(task: str, *, pr: int = 7, writer: str = "writer-1", remember: bool = True,
                network: str | None = None) -> tuple[str, str]:
+        authorization = None
+        if remember:
+            with _store.build_store(db_path) as store:
+                authorization = _reviewer_memory.authorize(
+                    store, PR_KEY + str(pr), writer, _jobs._git_head(cwd),
+                )
         result = _jobs.run_job(
             engine_name="codex", cwd=str(cwd), task=task, db_path=db_path, root=str(cwd),
             profile="review", intentional_review=True, review_of=writer, network=network,
             review_pr=PR_URL + str(pr) if remember else None, timeout=10,
+            review_authorization=authorization,
         )
         assert result.status == "done", result.error
         with _store.build_store(db_path) as store:
@@ -168,6 +175,35 @@ def test_invalid_verdict_does_not_seed_a_later_round(native_review: Any) -> None
     assert "Earlier turns: none" in result
 
 
+def test_ordinary_run_cannot_seed_dispatcher_reviewer_memory(native_review: Any) -> None:
+    review, _, db_path = native_review
+    remembered_id, _ = review("authorized head")
+
+    with pytest.raises(ValueError, match="valid authorization"):
+        _jobs.run_job(
+            engine_name="codex", cwd=str(db_path.parent / "checkout"), task="unrelated prompt",
+            db_path=db_path, root=str(db_path.parent / "checkout"), profile="review",
+            intentional_review=True, review_of="writer-1", review_pr=PR_URL + "7", timeout=10,
+        )
+
+    with _store.build_store(db_path) as store:
+        assert store.read(PR_KEY + "7") == remembered_id
+
+
+def test_dispatcher_authorization_is_tied_to_reviewed_head(native_review: Any) -> None:
+    _, _, db_path = native_review
+    cwd = db_path.parent / "checkout"
+    with _store.build_store(db_path) as store:
+        authorization = _reviewer_memory.authorize(store, PR_KEY + "7", "writer-1", "different-head")
+
+    with pytest.raises(ValueError, match="valid authorization"):
+        _jobs.run_job(
+            engine_name="codex", cwd=str(cwd), task="review current head", db_path=db_path, root=str(cwd),
+            profile="review", intentional_review=True, review_of="writer-1", review_pr=PR_URL + "7",
+            review_authorization=authorization, timeout=10,
+        )
+
+
 def test_policy_change_starts_fresh(native_review: Any) -> None:
     review, _, _ = native_review
     first_id, _ = review("network on")
@@ -185,7 +221,8 @@ def test_dispatcher_passes_identity_only_for_enabled_codex_review(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, writer: str, memory: bool, expect_pr: bool,
 ) -> None:
     principal = TaskPrincipal(actor="dispatcher", role="orchestrator", projects=("p",))
-    launcher = _dispatch_launch.BridgeLauncher(None, principal, "p", reviewer_memory=memory)
+    db_path = tmp_path / "jobs.sqlite"
+    launcher = _dispatch_launch.BridgeLauncher(str(db_path), principal, "p", reviewer_memory=memory)
     monkeypatch.setattr(launcher, "_git", lambda *_args: "")
     monkeypatch.setattr(_dispatch_launch._installed, "installed_engines", lambda: {"codex", "claude"})
     monkeypatch.setattr(_dispatch_launch._cloud, "repo_slug", lambda _cwd: "owner/repo")
@@ -196,6 +233,11 @@ def test_dispatcher_passes_identity_only_for_enabled_codex_review(
         assert ("--review-pr" in command) == expect_pr
         if expect_pr:
             assert command[command.index("--review-pr") + 1] == PR_URL + "7"
+            token = _kwargs["env"]["LAZYTOOLS_REVIEW_AUTHORIZATION"]
+            with _store.build_store(db_path) as store:
+                evidence = store.read(_reviewer_memory.AUTH_PREFIX + token)
+            assert evidence["writer_job"] == "writer-job"
+            assert evidence["head"] == "head"
         return subprocess.CompletedProcess(
             command, 0, json.dumps({"event": "result", "status": "done", "result": "verdict: no-blocking"}), "",
         )

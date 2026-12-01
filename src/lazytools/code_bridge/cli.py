@@ -861,6 +861,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             intentional_review=bool(args.review_of or args.intentional_review),
             review_of=args.review_of,
             review_pr=args.review_pr,
+            review_authorization=os.environ.get("LAZYTOOLS_REVIEW_AUTHORIZATION"),
             detached_binding=args.detached_binding,
             task_id=args.task_id,
             claim_token=args.claim_token,

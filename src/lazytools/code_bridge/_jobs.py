@@ -471,6 +471,7 @@ def run_job(
     intentional_review: bool = False,
     review_of: str | None = None,
     review_pr: str | None = None,
+    review_authorization: str | None = None,
     detached_binding: bool = False,
     task_id: str | None = None,
     claim_token: str | None = None,
@@ -556,6 +557,11 @@ def run_job(
     writer_engine = str(writer_job.get("engine", writer_job.get("kind"))) if writer_job else None
     if review_key and writer_engine != "claude":
         raise ValueError("Dispatcher reviewer memory requires the opposite engine")
+    if review_key:
+        assert writer_job is not None  # review_key requires review_of, resolved above
+        _reviewer_memory.consume_authorization(
+            store, review_authorization, review_key, writer_job["job_id"], _git_head(resolved_cwd),
+        )
 
     def independence_refusal(native_id: str | None) -> str | None:
         """The reviewer rule for the engine this job launches (only the native-id row can refuse)."""
