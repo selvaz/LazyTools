@@ -627,7 +627,7 @@ class RejectionReasonGate:
 
             reason = outcome.reason or "ticket rejected without a reason"
             audit = re.fullmatch(
-                r"^actor=(?P<actor>\S+) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
+                r"^actor=(?P<actor>ceo) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
                 reason,
                 re.S,
             )

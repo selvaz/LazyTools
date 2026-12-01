@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from lazybridge import Store
+from lazybridge.ext.knowledge import DurableKnowledgeBase
 
 from lazytools.code_bridge import _cloud, _cloud_land, _concurrency, _dispatch, _jobs, _store
 from lazytools.code_bridge._dispatch import Dispatcher
@@ -52,6 +53,7 @@ class FakeCloudLauncher:
         self.free = True
         self.cancelled: list[str] = []
         self.rebase_landings: list[str] = []
+        self.submitted_tasks: list[dict[str, Any]] = []
 
     def launch(self, task: dict[str, Any], claim: dict[str, Any]) -> str:
         raise AssertionError("a cloud task must not take the local launch path")
@@ -66,6 +68,7 @@ class FakeCloudLauncher:
         return self.free
 
     def launch_cloud(self, task: dict[str, Any], claim: dict[str, Any], job_id: str) -> str:
+        self.submitted_tasks.append(task)
         self.launches.append((claim["task_id"], claim["engine_family"], job_id))
         self.jobs[job_id] = {"job_id": job_id, "where": "cloud", "status": "running", "land": True}
         return job_id
@@ -115,10 +118,10 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectTaskServi
     return ProjectTaskService(path, lease_seconds=600)
 
 
-def admit(service: ProjectTaskService, check: str | None) -> None:
+def admit(service: ProjectTaskService, check: str | None, *, first_task_text: str = "Produce A") -> None:
     projects = ProjectsTools(store_db=str(service.path), allow_write=True)
     fields: dict[str, Any] = {"checks": [check]} if check else {}
-    tasks = [{"text": "Produce A", "task_id": "A", "tier": "basic", "repo": "org/repo",
+    tasks = [{"text": first_task_text, "task_id": "A", "tier": "basic", "repo": "org/repo",
               "requested_placement": "cloud", "acceptance_criteria": ["A exists"], **fields},
              # A local follow-up; these dispatchers have no local router, so it is never placed.
              {"text": "Produce B", "task_id": "B", "tier": "basic", "dependency_ids": ["A"],
@@ -880,6 +883,37 @@ def test_cloud_launch_failure_without_a_job_fails_the_task(
     data = board_task(service)
     assert data["status"] == "failed"
     assert "does not exist on the 'origin' remote" in data["error"]
+
+
+@pytest.mark.parametrize(
+    ("brief", "expected_title"),
+    [("Produce A", "Produce A"), ("\n# Goal\nProduce A", "# Goal")],
+)
+def test_cloud_title_fallback_precedes_knowledge_lessons(
+    service: ProjectTaskService,
+    landed: tuple[Path, str],
+    tmp_path: Path,
+    brief: str,
+    expected_title: str,
+) -> None:
+    admit(service, None, first_task_text=brief)
+    launcher, events = FakeCloudLauncher(*landed), []  # type: FakeCloudLauncher, list[str]
+    with Store(db=str(tmp_path / "knowledge.sqlite")) as knowledge_store:
+        DurableKnowledgeBase(knowledge_store).save_lesson(topic="Produce A", what_worked="Use the board brief")
+        dispatch = Dispatcher(
+            service,
+            PRINCIPAL,
+            launcher,
+            PROJECT,
+            emit=events.append,
+            cloud_placer=codex_placement,
+            knowledge_store=knowledge_store,
+        )  # type: ignore[arg-type]
+        dispatch.pass_once()
+
+    submitted, = launcher.submitted_tasks
+    assert submitted["text"].startswith("Known lessons\n")
+    assert submitted["title"] == expected_title
 
 
 def test_bridge_launcher_reuses_the_cloud_run_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

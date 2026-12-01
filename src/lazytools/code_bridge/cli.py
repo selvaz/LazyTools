@@ -1520,9 +1520,27 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
             raise ValueError(f"unknown --events value(s): {', '.join(sorted(unknown_events))}")
         if not events:
             raise ValueError("--events must contain at least one event")
-        if args.all_active == bool(args.job_ids):
+        if args.all_active and args.job_ids:
             raise ValueError("provide JOB_ID(s) or --all-active, but not both")
-        if args.follow and not (args.all_active and args.loop):
+        if not (args.all_active or args.job_ids or args.project):
+            raise ValueError("provide JOB_ID(s), --all-active, or --project")
+        if args.cursor is not None:
+            unsupported = []
+            if args.job_ids:
+                unsupported.append("JOB_ID")
+            if args.all_active:
+                unsupported.append("--all-active")
+            if events != _events.WAIT_EVENTS:
+                unsupported.append("--events")
+            if args.loop:
+                unsupported.append("--loop")
+            if args.follow:
+                unsupported.append("--follow")
+            if unsupported:
+                raise ValueError(f"{', '.join(unsupported)} cannot be combined with --cursor")
+        if args.follow and not (args.loop and (args.all_active or args.project)):
+            if args.project:
+                raise ValueError("--follow needs --loop with --project")
             raise ValueError("--follow needs --all-active and --loop")
         if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout < 0):
             raise ValueError("--timeout must be a finite non-negative number")
@@ -1532,6 +1550,21 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
 
     store = _store.build_store(db_path)
     registry = _store.build_job_registry(store)
+    if args.cursor is not None:
+        deadline = None if args.timeout is None else time.monotonic() + args.timeout
+        cursor = args.cursor
+        while True:
+            try:
+                found, cursor = _events.poll(
+                    cursor, db_path=db_path, registry_db=args.registry_db, projects=args.project,
+                )
+            except _events.CursorError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            if found or deadline is None or time.monotonic() >= deadline:
+                _print_json({"events": found, "cursor": cursor})
+                return 0 if found else 3
+            time.sleep(args.interval)
     history: set[str] = set()
     if args.all_active and args.follow:
         # One snapshot: finished jobs are history, everything else is watched, so a job
@@ -1541,9 +1574,15 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
         watched = [str(job["job_id"]) for job in snapshot if str(job["job_id"]) not in history]
     elif args.all_active:
         watched = [str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=False)]
-        if not watched:
+        if not watched and not args.project:
             print("error: no active jobs", file=sys.stderr)
             return 2
+    elif not args.job_ids:
+        snapshot = _jobs.list_jobs(store, all_jobs=True)
+        watched = [str(job["job_id"]) for job in snapshot
+                   if any(str(job.get("task_id") or "").startswith(project + "/") for project in args.project)
+                   and str(job.get("status") or "") not in _TERMINAL]
+        history = {str(job["job_id"]) for job in snapshot if str(job["job_id"]) not in watched}
     else:
         watched = []
         for ref in args.job_ids:
@@ -1554,11 +1593,31 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
             job_id = str(job["job_id"])
             if job_id not in watched:
                 watched.append(job_id)
+        if args.follow:
+            history = {
+                str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=True)
+                if str(job["job_id"]) not in watched
+            }
 
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
     # The event computation is shared with the `bridge_events` MCP tool (`_events.poll`).
-    state = _events.WatchState(watched=watched, history=history, follow=args.follow, started_at=started_at)
+    state = _events.WatchState(watched=watched, history=history,
+                               follow=args.follow or bool(args.project and not args.job_ids and not args.all_active),
+                               started_at=started_at,
+                               # --project adds dispatcher events to an --all-active
+                               # stream; it must not narrow that stream's job scope.
+                               projects=[] if args.all_active else args.project,
+                               dispatch_offsets={project: _events.dispatch_log_offset(project)
+                                                 for project in args.project})
     while True:
+        for project in args.project:
+            dispatch_events, state.dispatch_offsets[project] = _events.read_dispatch_events(
+                project, state.dispatch_offsets[project],
+            )
+            for event in dispatch_events:
+                _print_json(event)
+                if not args.loop:
+                    return 0
         for event in _events.iter_events(
             state,
             db_path=db_path,
@@ -1571,7 +1630,7 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
             _print_json(event)
             if not args.loop:
                 return 0
-        if args.loop and not args.follow and len(state.seen_jobs) == len(state.watched):
+        if args.loop and not args.follow and not args.project and len(state.seen_jobs) == len(state.watched):
             return 0
         if deadline is not None and time.monotonic() >= deadline:
             return 3
@@ -2707,8 +2766,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     wait_any_p = sub.add_parser("wait-any", help="Block until an event occurs on any watched job.")
     wait_any_p.add_argument("job_ids", nargs="*", metavar="JOB_ID")
+    wait_any_p.add_argument("--project", action="append", default=[], metavar="PROJECT",
+                            help="Also watch a project's jobs and actionable dispatcher events (repeatable).")
     wait_any_p.add_argument("--all-active", action="store_true", help="Watch all active jobs (a snapshot; with --loop, also jobs started later).")
     wait_any_p.add_argument("--timeout", type=float, default=None, help="Give up after this many seconds (exit 3).")
+    wait_any_p.add_argument(
+        "--cursor", default=None, nargs="?", const="",
+        help="Return a resumable combined event payload; pass the prior cursor to resume (empty starts now).",
+    )
     wait_any_p.add_argument(
         "--events", default="done,failed,approval,landed,interrupted", help="Comma-separated events to return."
     )

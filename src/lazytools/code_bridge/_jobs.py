@@ -40,6 +40,7 @@ from lazytools.code_bridge import (
     _store,
     _task,
     _tempdir,
+    _usage,
 )
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
 from lazytools.code_bridge._independent_review import verdict as review_verdict
@@ -623,6 +624,17 @@ def run_job(
             registry.write(job_id, task, tool_name=engine_name, status=status, result=result, error=error)
 
         last_heartbeat = [0.0]
+        usage: dict[str, int] = {}
+        claude_usage = _usage.ClaudeUsage()
+        settled_cost: list[float | None] = [None]
+
+        def record_codex_usage(tokens: dict[str, int]) -> None:
+            _usage.add_usage(usage, tokens)
+
+        def record_claude_usage(message: Any) -> None:
+            claude_usage.record(message)
+            usage.clear()
+            usage.update(claude_usage.tokens)
 
         def record_heartbeat(
             *,
@@ -658,6 +670,34 @@ def run_job(
             final_snapshot: dict[str, Any] | None = None,
         ) -> RunResult:
             approval_registry.revoke_coder_hand(job_id)
+            if usage:
+                project_store = None
+                try:
+                    cost = claude_usage.total_cost_usd
+                    session_id = getattr(engine, "session_id", None) if engine_name == "claude" else None
+                    if cost is not None and session_id and settled_cost[0] is None:
+                        settled_cost[0] = _store.settle_session_cost(
+                            store, engine_name, session_id, cost, prior_session_id=native_id
+                        )
+                    if claim is not None and claim.service.path is not None:
+                        project_store = _store.build_store(Path(claim.service.path))
+                    _store.record_usage(
+                        store,
+                        job_id,
+                        usage,
+                        settled_cost[0] if session_id else cost,
+                        project_store=project_store,
+                        project_id=claim.principal.projects[0] if claim and len(claim.principal.projects) == 1 else None,
+                        task_id=claim.task_id if claim else None,
+                        status=status,
+                    )
+                except Exception as exc:
+                    # Usage is supplementary accounting. Never turn a completed
+                    # engine run into an unterminated job when its store is busy.
+                    print(f"warning: usage could not be recorded for job {job_id}: {exc}", file=sys.stderr)
+                finally:
+                    if project_store is not None:
+                        project_store.close()
             if status == "done":
                 final = final_snapshot if final_snapshot is not None else _progress.snapshot(lock.cwd)
                 meta = _store.read_meta(store, job_id) or {}
@@ -810,7 +850,27 @@ def run_job(
         from lazybridge.engines.sessions import default_session_registry
 
         session_registry = default_session_registry()
-        native_id = session_registry.resolve(engine_name, resolved_cwd, session_name) if session_name else None
+        # Keep unnamed jobs out of the shared alias registry.  A private,
+        # in-memory binding lets the Claude engine learn the id reported by its
+        # own SDK request (including a failed request) for continuation without
+        # ever resolving or retaining a user-visible alias.
+        engine_session_name = session_name
+        engine_session_registry = session_registry
+        if engine_name == "claude" and session_name is None:
+            class JobSessionRegistry:
+                native_id: str | None = None
+
+                def resolve(self, *_args: Any) -> str | None:
+                    return self.native_id
+
+                def bind(self, _kind: str, _scope: str, _alias: str, native_id: str, **_kwargs: Any) -> None:
+                    self.native_id = native_id
+
+            engine_session_name = "job"
+            engine_session_registry = JobSessionRegistry()  # type: ignore[assignment]
+        native_id = engine_session_registry.resolve(
+            engine_name, resolved_cwd, engine_session_name,
+        ) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
             if (session_name and intentional_review and legacy and launch.policy.profile == "read"
@@ -862,6 +922,7 @@ def run_job(
                 launch=launch,
                 state_dir=store_path.parent / "codex-policy-state",
                 on_activity=record_heartbeat,
+                on_usage=record_codex_usage,
             )
         if engine_name == "codex":
             engine = codex_engine(native_id)
@@ -873,13 +934,14 @@ def run_job(
                 model=model,
                 effort=effort,
                 session_id=native_id,
-                session_alias=session_name,
-                session_registry=session_registry,
+                session_alias=engine_session_name,
+                session_registry=engine_session_registry,
                 timeout=timeout,
                 max_turns=max_turns,
                 temp_dir=temp_arg,
                 launch=launch,
                 on_activity=record_heartbeat,
+                on_usage=record_claude_usage,
             )
             agent_name = "code-bridge-claude"
 
@@ -952,6 +1014,13 @@ def run_job(
                     engine = codex_engine(None)
                     prompt = task
                 reported_model = env.metadata.model if env.metadata.model_resolved else None
+                # Claude SDK assistant messages are additive and authoritative.
+                # Fall back to the result envelope when messages are unavailable;
+                # Codex exposes its final token-count totals on that envelope.
+                if engine_name == "codex" or not usage:
+                    _usage.add_usage(usage, _usage.envelope_usage(engine_name, env.metadata))
+                if engine_name == "claude" and claude_usage.total_cost_usd is None and env.metadata.cost_usd:
+                    claude_usage.total_cost_usd = env.metadata.cost_usd
                 if reported_model:
                     meta = _store.read_meta(store, job_id) or {}
                     if meta.get("model") is None:

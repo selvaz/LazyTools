@@ -114,28 +114,7 @@ def dispatch_wait(project: str, *, timeout_s: int = _EVENTS_MAX_WAIT, cursor: st
     delay = 0.1
     summary = "status temporarily unavailable"
     while True:
-        end_offset = log_path.stat().st_size if log_path.exists() else 0
-        dispatcher_events: list[dict[str, Any]] = []
-        if end_offset < offset:
-            offset = 0
-        try:
-            with log_path.open("rb") as log:
-                log.seek(offset)
-                chunk = log.read(max(0, end_offset - offset))
-                newline = chunk.rfind(b"\n")
-                complete = chunk[:newline + 1] if newline >= 0 else b""
-                next_offset = offset + len(complete)
-                for line in complete.splitlines():
-                    try:
-                        event = json.loads(line)
-                    except (UnicodeDecodeError, ValueError):
-                        continue
-                    if isinstance(event, dict) and event.get("kind") in _dispatch.ACTIONABLE_EVENT_KINDS:
-                        dispatcher_events.append(event)
-                offset = next_offset
-        except FileNotFoundError:
-            end_offset = 0
-            next_offset = 0
+        dispatcher_events, offset = _events.read_dispatch_events(project, offset, projects_db)
 
         try:
             tasks = _dispatch._tasks(ProjectTaskService(projects_db), project)
