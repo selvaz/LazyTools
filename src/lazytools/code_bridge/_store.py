@@ -153,8 +153,8 @@ def settle_session_cost(
     cumulative_usd: float,
     *,
     prior_session_id: str | None = None,
-) -> float:
-    """Return this job's increment and advance a session's cumulative cost."""
+) -> float | None:
+    """Return this job's known increment and advance a session's cumulative cost."""
     key = f"code-bridge:session-cost:{engine}:{session_id}"
     for _ in range(20):
         raw = store.read(key)
@@ -164,13 +164,14 @@ def settle_session_cost(
         # A resumed session first seen by this version has an unknowable
         # pre-job baseline. Anchor it at the observed cumulative total rather
         # than charging the current job for the session's lifetime spend.
+        baseline_known = isinstance(previous_raw, dict) or prior_session_id is None
         previous = previous_raw.get("total_cost_usd", cumulative_usd) if isinstance(previous_raw, dict) else (
             cumulative_usd if prior_session_id is not None else 0.0
         )
         previous = float(previous) if isinstance(previous, (int, float)) else 0.0
         updated = {"total_cost_usd": max(previous, cumulative_usd)}
         if store.compare_and_swap(key, raw, updated):
-            return max(cumulative_usd - previous, 0.0)
+            return max(cumulative_usd - previous, 0.0) if baseline_known else None
     raise RuntimeError(f"could not settle cumulative cost for {engine} session {session_id}")
 
 def publish_detached_pid(store: Any, job_id: str, pid: int, *, owner_pid: int) -> None:
