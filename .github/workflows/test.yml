@@ -24,10 +24,6 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[test]" "${{ matrix.mcp-spec }}"
       - name: Install lazyfin (optional, for portfolio-optimizer connector tests)
         # LazyFin is the one private sibling gating the portfolio-optimizer
         # connector tests (tests/test_portfolio_optimization_tools.py does
@@ -36,10 +32,10 @@ jobs:
         # ecosystem-source-head.yml already uses, so this job actually runs
         # them instead of a green check that never executed the assertions.
         #
-        # ECOSYSTEM_PAT is scoped to ONLY this step (a separate step from the
-        # editable install above) so it is never present in the environment
-        # while `pip install -e ".[test]"` runs the PR's own, potentially
-        # untrusted, build backend/setup hooks.
+        # ECOSYSTEM_PAT is scoped to ONLY this step, and this step runs BEFORE
+        # any PR code is installed or executed. A later step cannot protect a
+        # secret: an earlier `pip install -e .` could plant .pth/sitecustomize
+        # code that runs inside every later python/pip process on this runner.
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |
@@ -48,6 +44,10 @@ jobs:
           else
             echo "::notice::ECOSYSTEM_PAT not set: portfolio-optimizer connector tests will skip"
           fi
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]" "${{ matrix.mcp-spec }}"
       - name: Pytest
         # Coverage gate. The floor (70%) sits a few points below the
         # measured ``[test]``-only coverage (~74%) so it catches a real
