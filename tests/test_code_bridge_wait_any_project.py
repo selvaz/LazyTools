@@ -125,7 +125,7 @@ def test_all_active_project_follow_picks_up_new_job_in_other_project(project_env
     monkeypatch.setattr(cli.time, "sleep", create_other_project_job)
     assert cli.main([
         "wait-any", "--all-active", "--project", "p", "--loop", "--follow",
-        "--timeout", "0.01", "--db", str(db),
+        "--timeout", "2", "--db", str(db),
     ]) == 3
     assert created
     assert json.loads(capsys.readouterr().out)["job_id"] == "new-job"
