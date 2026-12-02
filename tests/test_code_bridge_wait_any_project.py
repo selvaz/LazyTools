@@ -115,17 +115,21 @@ def test_all_active_project_follow_picks_up_new_job_in_other_project(project_env
     db, _log = project_env
     _job(db, "existing", task_id="p/existing")
     created = False
+    now = 0.0  # simulated clock: the deadline stays open until the new job was seen
 
     def create_other_project_job(_seconds: float) -> None:
-        nonlocal created
+        nonlocal created, now
         if not created:
             created = True
             _job(db, "new-job", status="done", task_id="q/new")
+        else:
+            now += 60  # the job was reported on the previous pass: expire the deadline
 
     monkeypatch.setattr(cli.time, "sleep", create_other_project_job)
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now)
     assert cli.main([
         "wait-any", "--all-active", "--project", "p", "--loop", "--follow",
-        "--timeout", "0.01", "--db", str(db),
+        "--timeout", "1", "--db", str(db),
     ]) == 3
     assert created
     assert json.loads(capsys.readouterr().out)["job_id"] == "new-job"
