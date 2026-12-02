@@ -1980,8 +1980,37 @@ _JSON_STRING_FIELD_HEAD = r'"{name}":\s*"((?:[^"\\\n]|\\.)*)$'
 CUT_MARK = " [... cut by the approval gate]"
 
 
-def _salvage_detail(arguments: str) -> dict[str, str]:
-    """Pull ``command``/``reason`` out of an arguments payload TieredGate cut short.
+def _change_files(changes: list[object], *, incomplete: bool = False) -> list[str]:
+    """Format a change list without concealing entries that cannot be trusted."""
+    files: list[str] = []
+    malformed = 0
+    for change in changes:
+        if not isinstance(change, dict):
+            malformed += 1
+            continue
+        path = change.get("path")
+        change_type = change.get("type")
+        sha256 = change.get("sha256")
+        move_path = change.get("move_path")
+        if not (
+            isinstance(path, str)
+            and change_type in ("add", "update", "delete")
+            and isinstance(sha256, str)
+            and (move_path is None or isinstance(move_path, str))
+        ):
+            malformed += 1
+            continue
+        moved = f" -> {move_path}" if move_path is not None else ""
+        files.append(f"{change_type} {path}{moved} {sha256[:12]}")
+    if malformed:
+        files.append(f"[{malformed} malformed change entr{'y' if malformed == 1 else 'ies'} omitted]")
+    if incomplete:
+        files.append("[file list incomplete: approval payload was truncated]")
+    return files
+
+
+def _salvage_detail(arguments: str) -> dict[str, str | list[str]]:
+    """Pull useful fields out of an arguments payload TieredGate cut short.
 
     TieredGate elides long arguments by splicing a marker line into the
     middle of the JSON, which leaves it unparseable and spread over several
@@ -1992,8 +2021,8 @@ def _salvage_detail(arguments: str) -> dict[str, str]:
     as such -- the head of a command is still what a person needs to judge it."""
     import re
 
-    detail: dict[str, str] = {}
-    for name in ("command", "reason"):
+    detail: dict[str, str | list[str]] = {}
+    for name in ("command", "reason", "item", "item_cwd"):
         match = re.search(_JSON_STRING_FIELD.format(name=name), arguments)
         if match:
             try:
@@ -2009,11 +2038,31 @@ def _salvage_detail(arguments: str) -> dict[str, str]:
             except ValueError:
                 text = raw
             detail[name] = text + CUT_MARK
+    changes_head = re.search(r'"changes"\s*:\s*(\[.*)', arguments, flags=re.DOTALL)
+    if changes_head:
+        raw_changes = changes_head.group(1)
+        try:
+            changes, _ = json.JSONDecoder().raw_decode(raw_changes)
+        except ValueError:
+            # Preserve every complete object before the splice. There may be a
+            # partial object after these, so the explicit notice is essential.
+            changes = []
+            decoder = json.JSONDecoder()
+            for match in re.finditer(r"\{", raw_changes):
+                try:
+                    value, _ = decoder.raw_decode(raw_changes[match.start() :])
+                except ValueError:
+                    continue
+                changes.append(value)
+            detail["files"] = _change_files(changes, incomplete=True)
+        else:
+            if isinstance(changes, list):
+                detail["files"] = _change_files(changes)
     return {k: v for k, v in detail.items() if v}
 
 
-def _request_detail(prompt: str) -> dict[str, str]:
-    """The command and reason a Codex escalation actually carries.
+def _request_detail(prompt: str) -> dict[str, str | list[str]]:
+    """The announced item and reason a Codex escalation actually carries.
 
     A Codex sandbox escalation reaches TieredGate as the opaque tool name
     "codex-shell"; the real command line and Codex's own reason sit in the
@@ -2030,7 +2079,7 @@ def _request_detail(prompt: str) -> dict[str, str]:
             # Hand over the rest of the prompt, not this line alone: an elided
             # payload continues on the lines after the cut marker.
             rest = "\n".join([line[len("arguments:") :], *lines[index + 1 :]])
-            return _salvage_detail(rest)
+            return cast(dict[str, str | list[str]], _salvage_detail(rest))
         if not isinstance(payload, dict):
             return {}
         # "command" is what will actually run. "commandActions" is Codex's
@@ -2039,13 +2088,27 @@ def _request_detail(prompt: str) -> dict[str, str]:
         # Found by Codex review.
         actions = payload.get("commandActions") or []
         summary = " ; ".join(str(a["command"]) for a in actions if isinstance(a, dict) and a.get("command"))
-        detail = {
+        detail: dict[str, str | list[str]] = {
             "command": str(payload.get("command") or ""),
             "summary": summary,
             "reason": str(payload.get("reason") or ""),
         }
+        changes = payload.get("changes")
+        if isinstance(changes, list):
+            files = _change_files(changes)
+            if files:
+                detail["files"] = files
+        for name in ("item", "item_cwd"):
+            value = payload.get(name)
+            if isinstance(value, str) and value:
+                detail[name] = value
         return {k: v for k, v in detail.items() if v}
     return {}
+
+
+def _approval_display(value: object) -> str:
+    """Render one untrusted approval value without terminal control characters."""
+    return json.dumps(str(value), ensure_ascii=False)[1:-1]
 
 
 def _cmd_pending(args: argparse.Namespace) -> int:
@@ -2084,7 +2147,12 @@ def _cmd_pending(args: argparse.Namespace) -> int:
     for t in tickets:
         print(f"{t.approval_id}  job={_registry.job_ref(t)[:8]}  {ticket_gist(t.prompt, max_len=120)}")
         for key, value in _request_detail(t.prompt).items():
-            print(f"  {key}: {value}")
+            if isinstance(value, list):
+                print("  files:")
+                for file in value:
+                    print(f"    {_approval_display(file)}")
+            else:
+                print(f"  {key}: {_approval_display(value)}")
         print(f"  created {t.created_at.isoformat()}  expires {t.expires_at.isoformat()}")
     return 0
 

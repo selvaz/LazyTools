@@ -212,6 +212,76 @@ def test_request_detail_surfaces_the_real_codex_command_and_reason():
     assert _request_detail("no arguments line at all") == {}
 
 
+def test_request_detail_surfaces_command_item_cwd():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = "  arguments: " + json.dumps(
+        {"command": "git status", "item_cwd": "/workspace/repo/subdir"}
+    )
+
+    assert _request_detail(prompt) == {
+        "command": "git status",
+        "item_cwd": "/workspace/repo/subdir",
+    }
+
+
+def test_request_detail_surfaces_file_changes():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = "  arguments: " + json.dumps(
+        {
+            "changes": [
+                {"path": "new.txt", "type": "add", "sha256": "0123456789abcdef"},
+                {
+                    "path": "old.txt",
+                    "type": "update",
+                    "sha256": "fedcba9876543210",
+                    "move_path": "renamed.txt",
+                },
+            ]
+        }
+    )
+
+    assert _request_detail(prompt) == {
+        "files": [
+            "add new.txt 0123456789ab",
+            "update old.txt -> renamed.txt fedcba987654",
+        ]
+    }
+
+
+def test_request_detail_surfaces_unannounced_item():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = '  arguments: {"item": "item not announced"}'
+
+    assert _request_detail(prompt) == {"item": "item not announced"}
+
+
+def test_request_detail_reports_malformed_changes():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = "  arguments: " + json.dumps(
+        {
+            "changes": [
+                {"path": "ok", "type": "add", "sha256": "abc"},
+                None,
+                {"path": "hidden", "type": "mystery"},
+            ]
+        }
+    )
+
+    assert _request_detail(prompt) == {
+        "files": ["add ok abc", "[2 malformed change entries omitted]"]
+    }
+
+
+def test_approval_display_escapes_control_characters():
+    from lazytools.code_bridge.cli import _approval_display
+
+    assert _approval_display("name\n\x1b[2J.txt") == r"name\n\u001b[2J.txt"
+
+
 # --------------------------------------------------------------------------- #
 # run --detach / wait
 # --------------------------------------------------------------------------- #
@@ -343,6 +413,27 @@ def test_request_detail_survives_an_elided_arguments_payload():
         "  cwd: C:\\repo"
     )
     assert _request_detail(prompt) == {"command": "pytest -q tests", "reason": "Run the tests outside the sandbox?"}
+
+
+def test_request_detail_salvages_items_and_marks_a_cut_change_list():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = (
+        '  arguments: {"item": "apply patch", "item_cwd": "/repo", "changes": ['
+        '{"path": "kept.txt", "type": "update", "sha256": "0123456789abcdef"}, '
+        '{"path": "cut.txt", "type": "add",\n'
+        '  [...82 characters elided...]\n'
+        '  cwd: /repo'
+    )
+
+    assert _request_detail(prompt) == {
+        "item": "apply patch",
+        "item_cwd": "/repo",
+        "files": [
+            "update kept.txt 0123456789ab",
+            "[file list incomplete: approval payload was truncated]",
+        ],
+    }
 
 
 def test_request_detail_when_the_cut_goes_through_the_command_itself():
