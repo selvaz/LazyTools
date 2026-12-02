@@ -212,6 +212,60 @@ def test_request_detail_surfaces_the_real_codex_command_and_reason():
     assert _request_detail("no arguments line at all") == {}
 
 
+def test_request_detail_surfaces_command_item_cwd():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = "  arguments: " + json.dumps(
+        {"command": "git status", "item_cwd": "/workspace/repo/subdir"}
+    )
+
+    assert _request_detail(prompt) == {
+        "command": "git status",
+        "item_cwd": "/workspace/repo/subdir",
+    }
+
+
+def test_request_detail_surfaces_file_changes():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = "  arguments: " + json.dumps(
+        {
+            "changes": [
+                {"path": "new.txt", "type": "add", "sha256": "0123456789abcdef"},
+                {
+                    "path": "old.txt",
+                    "type": "update",
+                    "sha256": "fedcba9876543210",
+                    "move_path": "renamed.txt",
+                },
+            ]
+        }
+    )
+
+    assert _request_detail(prompt) == {
+        "files": [
+            "add new.txt 0123456789ab",
+            "update old.txt -> renamed.txt fedcba987654",
+        ]
+    }
+
+
+def test_request_detail_surfaces_unannounced_item():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = '  arguments: {"item": "item not announced"}'
+
+    assert _request_detail(prompt) == {"item": "item not announced"}
+
+
+def test_request_detail_ignores_malformed_changes():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = '  arguments: {"changes": "not a list", "item_cwd": 42}'
+
+    assert _request_detail(prompt) == {}
+
+
 # --------------------------------------------------------------------------- #
 # run --detach / wait
 # --------------------------------------------------------------------------- #

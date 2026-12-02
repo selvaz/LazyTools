@@ -2012,8 +2012,8 @@ def _salvage_detail(arguments: str) -> dict[str, str]:
     return {k: v for k, v in detail.items() if v}
 
 
-def _request_detail(prompt: str) -> dict[str, str]:
-    """The command and reason a Codex escalation actually carries.
+def _request_detail(prompt: str) -> dict[str, str | list[str]]:
+    """The announced item and reason a Codex escalation actually carries.
 
     A Codex sandbox escalation reaches TieredGate as the opaque tool name
     "codex-shell"; the real command line and Codex's own reason sit in the
@@ -2044,6 +2044,31 @@ def _request_detail(prompt: str) -> dict[str, str]:
             "summary": summary,
             "reason": str(payload.get("reason") or ""),
         }
+        changes = payload.get("changes")
+        if isinstance(changes, list):
+            files = []
+            for change in changes:
+                if not isinstance(change, dict):
+                    continue
+                path = change.get("path")
+                change_type = change.get("type")
+                sha256 = change.get("sha256")
+                move_path = change.get("move_path")
+                if not (
+                    isinstance(path, str)
+                    and change_type in ("add", "update", "delete")
+                    and isinstance(sha256, str)
+                    and (move_path is None or isinstance(move_path, str))
+                ):
+                    continue
+                moved = f" -> {move_path}" if move_path is not None else ""
+                files.append(f"{change_type} {path}{moved} {sha256[:12]}")
+            if files:
+                detail["files"] = files
+        for name in ("item", "item_cwd"):
+            value = payload.get(name)
+            if isinstance(value, str) and value:
+                detail[name] = value
         return {k: v for k, v in detail.items() if v}
     return {}
 
@@ -2084,7 +2109,12 @@ def _cmd_pending(args: argparse.Namespace) -> int:
     for t in tickets:
         print(f"{t.approval_id}  job={_registry.job_ref(t)[:8]}  {ticket_gist(t.prompt, max_len=120)}")
         for key, value in _request_detail(t.prompt).items():
-            print(f"  {key}: {value}")
+            if key == "files":
+                print("  files:")
+                for file in value:
+                    print(f"    {file}")
+            else:
+                print(f"  {key}: {value}")
         print(f"  created {t.created_at.isoformat()}  expires {t.expires_at.isoformat()}")
     return 0
 
