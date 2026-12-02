@@ -258,12 +258,28 @@ def test_request_detail_surfaces_unannounced_item():
     assert _request_detail(prompt) == {"item": "item not announced"}
 
 
-def test_request_detail_ignores_malformed_changes():
+def test_request_detail_reports_malformed_changes():
     from lazytools.code_bridge.cli import _request_detail
 
-    prompt = '  arguments: {"changes": "not a list", "item_cwd": 42}'
+    prompt = "  arguments: " + json.dumps(
+        {
+            "changes": [
+                {"path": "ok", "type": "add", "sha256": "abc"},
+                None,
+                {"path": "hidden", "type": "mystery"},
+            ]
+        }
+    )
 
-    assert _request_detail(prompt) == {}
+    assert _request_detail(prompt) == {
+        "files": ["add ok abc", "[2 malformed change entries omitted]"]
+    }
+
+
+def test_approval_display_escapes_control_characters():
+    from lazytools.code_bridge.cli import _approval_display
+
+    assert _approval_display("name\n\x1b[2J.txt") == r"name\n\u001b[2J.txt"
 
 
 # --------------------------------------------------------------------------- #
@@ -397,6 +413,27 @@ def test_request_detail_survives_an_elided_arguments_payload():
         "  cwd: C:\\repo"
     )
     assert _request_detail(prompt) == {"command": "pytest -q tests", "reason": "Run the tests outside the sandbox?"}
+
+
+def test_request_detail_salvages_items_and_marks_a_cut_change_list():
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = (
+        '  arguments: {"item": "apply patch", "item_cwd": "/repo", "changes": ['
+        '{"path": "kept.txt", "type": "update", "sha256": "0123456789abcdef"}, '
+        '{"path": "cut.txt", "type": "add",\n'
+        '  [...82 characters elided...]\n'
+        '  cwd: /repo'
+    )
+
+    assert _request_detail(prompt) == {
+        "item": "apply patch",
+        "item_cwd": "/repo",
+        "files": [
+            "update kept.txt 0123456789ab",
+            "[file list incomplete: approval payload was truncated]",
+        ],
+    }
 
 
 def test_request_detail_when_the_cut_goes_through_the_command_itself():
