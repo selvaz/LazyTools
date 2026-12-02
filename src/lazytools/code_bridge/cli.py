@@ -2030,7 +2030,7 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
             # Hand over the rest of the prompt, not this line alone: an elided
             # payload continues on the lines after the cut marker.
             rest = "\n".join([line[len("arguments:") :], *lines[index + 1 :]])
-            return _salvage_detail(rest)
+            return cast(dict[str, str | list[str]], _salvage_detail(rest))
         if not isinstance(payload, dict):
             return {}
         # "command" is what will actually run. "commandActions" is Codex's
@@ -2039,7 +2039,7 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
         # Found by Codex review.
         actions = payload.get("commandActions") or []
         summary = " ; ".join(str(a["command"]) for a in actions if isinstance(a, dict) and a.get("command"))
-        detail = {
+        detail: dict[str, str | list[str]] = {
             "command": str(payload.get("command") or ""),
             "summary": summary,
             "reason": str(payload.get("reason") or ""),
@@ -2109,7 +2109,7 @@ def _cmd_pending(args: argparse.Namespace) -> int:
     for t in tickets:
         print(f"{t.approval_id}  job={_registry.job_ref(t)[:8]}  {ticket_gist(t.prompt, max_len=120)}")
         for key, value in _request_detail(t.prompt).items():
-            if key == "files":
+            if isinstance(value, list):
                 print("  files:")
                 for file in value:
                     print(f"    {file}")
