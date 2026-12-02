@@ -34,11 +34,12 @@ jobs:
         # job still validates the public graph (hub + lazystats + bridge).
         #
         # The secret is never given to pull_request runs: PR code is untrusted
-        # until it is merged, and on push/schedule this job runs main only.
+        # until it is merged. Only runs on the main ref receive it (push to
+        # main, scheduled runs, a manual dispatch of main).
         # It is also scoped to ONLY this step, which runs BEFORE the checkout is
         # installed: code planted by an earlier `pip install -e .` would run
         # inside this step and could read it.
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |

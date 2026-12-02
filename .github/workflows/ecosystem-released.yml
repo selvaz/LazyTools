@@ -65,10 +65,10 @@ jobs:
         # GITHUB_TOKEN is scoped to this repo only, so cloning them needs a
         # PAT with repo read access (ECOSYSTEM_PAT secret) -- same
         # pattern test.yml/ecosystem-source-head.yml use. The secret is never
-        # given to pull_request runs: a PR controls requirements/verified.txt,
+        # given to runs outside the main ref: a PR controls requirements/verified.txt,
         # and the public installs above already ran build hooks that could
         # plant code into every later python/pip process on this runner.
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |
@@ -107,7 +107,7 @@ jobs:
           import lazyray
           import lazytools
 
-          # lazyfin is the one PRIVATE manifest component: without
+          # lazyfin is a PRIVATE manifest component (with lazyceo): without
           # ECOSYSTEM_PAT (a repo secret, not configured in every
           # environment this workflow runs in) the install step above skips
           # it gracefully -- match that here instead of hard-failing.

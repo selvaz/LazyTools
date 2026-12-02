@@ -33,13 +33,13 @@ jobs:
         # them instead of a green check that never executed the assertions.
         #
         # The secret is never given to pull_request runs: PR code is untrusted
-        # until it is merged, and on push/schedule this job runs main only.
+        # until it is merged. Only pushes to main receive it.
         # It is also scoped to ONLY this step, which runs BEFORE the checkout is
         # installed: an earlier `pip install -e .` could plant .pth/sitecustomize
         # code that runs inside every later python/pip process on this runner.
         # Agent-written PRs cannot drop this condition: the delegation pipeline
         # refuses changes under .github/workflows.
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |
