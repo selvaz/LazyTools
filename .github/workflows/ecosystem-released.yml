@@ -64,10 +64,11 @@ jobs:
         # Private siblings (LazyFin, LazyCEO): the workflow's default
         # GITHUB_TOKEN is scoped to this repo only, so cloning them needs a
         # PAT with repo read access (ECOSYSTEM_PAT secret) -- same
-        # pattern test.yml/ecosystem-source-head.yml already use (#72):
-        # scoped to ONLY this step, which runs after the PR's own code and
-        # every public sibling are already installed, so the PAT is never in
-        # scope while an untrusted build hook could read it.
+        # pattern test.yml/ecosystem-source-head.yml use. The secret is never
+        # given to pull_request runs: a PR controls requirements/verified.txt,
+        # and the public installs above already ran build hooks that could
+        # plant code into every later python/pip process on this runner.
+        if: github.event_name != 'pull_request'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |
@@ -81,7 +82,8 @@ jobs:
               echo "::warning::ECOSYSTEM_PAT not set -- skipping private $name install; released combination validated without it"
             fi
           done
-          pip check
+      - name: Check the resolved environment
+        run: pip check
       - name: Record the resolved environment
         run: |
           pip freeze > pip-freeze.txt
