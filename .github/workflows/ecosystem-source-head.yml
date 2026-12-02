@@ -33,9 +33,13 @@ jobs:
         # read access stored as the ECOSYSTEM_PAT secret. Without it the
         # job still validates the public graph (hub + lazystats + bridge).
         #
-        # ECOSYSTEM_PAT is scoped to ONLY this step, and this step runs BEFORE
-        # any PR code is installed or executed: code planted by an earlier
-        # `pip install -e .` would run inside this step and could read it.
+        # The secret is never given to pull_request runs: PR code is untrusted
+        # until it is merged. Only runs on the main ref receive it (push to
+        # main, scheduled runs, a manual dispatch of main).
+        # It is also scoped to ONLY this step, which runs BEFORE the checkout is
+        # installed: code planted by an earlier `pip install -e .` would run
+        # inside this step and could read it.
+        if: github.ref == 'refs/heads/main'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |

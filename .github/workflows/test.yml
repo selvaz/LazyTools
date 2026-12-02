@@ -32,10 +32,14 @@ jobs:
         # ecosystem-source-head.yml already uses, so this job actually runs
         # them instead of a green check that never executed the assertions.
         #
-        # ECOSYSTEM_PAT is scoped to ONLY this step, and this step runs BEFORE
-        # any PR code is installed or executed. A later step cannot protect a
-        # secret: an earlier `pip install -e .` could plant .pth/sitecustomize
+        # The secret is never given to pull_request runs: PR code is untrusted
+        # until it is merged. Only pushes to main receive it.
+        # It is also scoped to ONLY this step, which runs BEFORE the checkout is
+        # installed: an earlier `pip install -e .` could plant .pth/sitecustomize
         # code that runs inside every later python/pip process on this runner.
+        # Agent-written PRs cannot drop this condition: the delegation pipeline
+        # refuses changes under .github/workflows.
+        if: github.ref == 'refs/heads/main'
         env:
           ECOSYSTEM_PAT: ${{ secrets.ECOSYSTEM_PAT }}
         run: |
