@@ -24,6 +24,7 @@ from lazytools.code_bridge import (
     _jobs,
     _registry,
     _review_choice,
+    _reviewer_memory,
     _store,
     _task,
 )
@@ -112,10 +113,12 @@ class BridgeLauncher:
     """Launch the existing CLI and inspect its durable job records."""
     def __init__(self, db: str | None, principal: TaskPrincipal, project_id: str, *,
                  repo_roots: dict[str, Path] | None = None, worktree_root: Path | None = None,
-                 registry_db: str | None = None, launch_mode: str | None = None):
+                 registry_db: str | None = None, launch_mode: str | None = None,
+                 reviewer_memory: bool = True):
         self.db = db
         self.registry_db = registry_db
         self.launch_mode = launch_mode
+        self.reviewer_memory = reviewer_memory
         self.conflicts: dict[str, str] = {}
         self.base_commits: dict[str, str] = {}  # task -> commit its checkout started from
         self.replaced_checkouts: dict[str, str] = {}
@@ -486,14 +489,31 @@ class BridgeLauncher:
                    "--root", str(cwd), "--where", "local", "--tier", "thinking", "--json",
                    "--wait-for-slot", "--task", prompt, "--review-of", writer_job, "--profile", "review",
                    "--intentional-review", "--engine", reviewer]
+        if self.reviewer_memory and reviewer == "codex":
+            command.extend(("--review-pr", pr_url))
         if self.db:
             command.extend(("--db", self.db))
         if self.registry_db:
             command.extend(("--registry-db", self.registry_db))
+        authorization = None
+        run_env = None
+        if self.reviewer_memory and reviewer == "codex":
+            repo = _cloud.repo_slug(cwd)
+            number = _reviewer_memory.pr_number(repo, pr_url)
+            review_key = f"code-bridge:pr-review:{repo.casefold()}#{number}"
+            with _store.build_store(Path(self.db) if self.db else None) as store:
+                authorization = _reviewer_memory.authorize(store, review_key, writer_job, head)
+            run_env = {**os.environ, "LAZYTOOLS_REVIEW_AUTHORIZATION": authorization}
         try:
-            result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=45 * 60)
+            result = subprocess.run(
+                command, text=True, capture_output=True, check=False, timeout=45 * 60, env=run_env,
+            )
         except subprocess.TimeoutExpired:
             return {"status": "unavailable", "reviewer": reviewer, "detail": "review timed out"}
+        finally:
+            if authorization:
+                with _store.build_store(Path(self.db) if self.db else None) as store:
+                    _reviewer_memory.revoke_authorization(store, authorization)
         records: list[dict[str, Any]] = []
         for line in result.stdout.splitlines():
             try:
@@ -519,10 +539,7 @@ class BridgeLauncher:
         comment = _cloud_land.build_review_comment(author=author, reviewer=reviewer, verdict=outcome,
                                                    head=head, body=body)
         repo = _cloud.repo_slug(cwd)
-        try:
-            number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
-        except (ValueError, IndexError) as exc:
-            raise RuntimeError(f"cannot identify PR number from {pr_url}") from exc
+        number = _reviewer_memory.pr_number(repo, pr_url)
         _gh.pr_comment(repo, number, comment)
         return {"status": "reviewed", "reviewer": reviewer, "verdict": outcome, "body": body}
 

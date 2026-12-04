@@ -28,6 +28,7 @@ from typing import Any
 from lazybridge.policy import PolicyError, policy_scope
 
 from lazytools.code_bridge import (
+    _cloud,
     _concurrency,
     _credentials,
     _engines,
@@ -35,12 +36,14 @@ from lazytools.code_bridge import (
     _lockfile,
     _progress,
     _registry,
+    _reviewer_memory,
     _store,
     _task,
     _tempdir,
     _usage,
 )
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
+from lazytools.code_bridge._independent_review import verdict as review_verdict
 from lazytools.code_bridge._lockfile import JobLock
 from lazytools.code_bridge._policy import NATIVE_READ_RULES
 from lazytools.code_bridge._review_choice import choose_reviewer
@@ -467,6 +470,8 @@ def run_job(
     launch_mode: str = "auto",
     intentional_review: bool = False,
     review_of: str | None = None,
+    review_pr: str | None = None,
+    review_authorization: str | None = None,
     detached_binding: bool = False,
     task_id: str | None = None,
     claim_token: str | None = None,
@@ -501,6 +506,20 @@ def run_job(
     claim = _task.load(task_id, claim_token, state="intent")
     resolver = claim.launch if claim else _launch.resolve_launch
     launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode, review=intentional_review)
+    review_key = None
+    pr_lock = None
+    if review_pr is not None:
+        if (engine_name != "codex" or not intentional_review or not review_of or session_name is not None
+                or task_id is not None or claim is not None or detached_binding):
+            raise ValueError("--review-pr requires an unclaimed Codex review with --review-of and no --session")
+        try:
+            repo = _cloud.repo_slug(resolved_cwd).casefold()
+        except _cloud.CloudError as exc:
+            raise ValueError(str(exc)) from exc
+        number = _reviewer_memory.pr_number(repo, review_pr)
+        review_key = f"code-bridge:pr-review:{repo}#{number}"
+        pr_locks = _store.locks_dir(db_path).resolve() / "pr-review"
+        pr_lock = JobLock(pr_locks, pr_locks / repo / str(number))
     check_codex_worktree(engine_name, resolved_cwd, launch)
     legacy = launch.mode == "ungoverned-legacy"
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
@@ -535,13 +554,21 @@ def run_job(
     if review_of and writer_job is None:
         raise ValueError(f"no job found matching {review_of!r}")
     writer_native_id = _native_id(writer_job) if writer_job else None
+    writer_engine = str(writer_job.get("engine", writer_job.get("kind"))) if writer_job else None
+    if review_key and writer_engine != "claude":
+        raise ValueError("Dispatcher reviewer memory requires the opposite engine")
+    if review_key:
+        assert writer_job is not None  # review_key requires review_of, resolved above
+        _reviewer_memory.consume_authorization(
+            store, review_authorization, review_key, writer_job["job_id"], _git_head(resolved_cwd),
+        )
 
     def independence_refusal(native_id: str | None) -> str | None:
         """The reviewer rule for the engine this job launches (only the native-id row can refuse)."""
-        if writer_job is None:
+        if writer_engine is None:
             return None
         return choose_reviewer(
-            str(writer_job.get("engine", writer_job.get("kind"))), {engine_name}, engine_name,
+            writer_engine, {engine_name}, engine_name,
             writer_native_id=writer_native_id, reviewer_native_id=native_id,
         ).refusal_reason
 
@@ -586,6 +613,7 @@ def run_job(
     head_at_start = None
     head_at_start_error = None
     temp_dir: Path | None = None
+    pr_lock_acquired = False
     try:
         # Defined FIRST, before anything below that could itself raise:
         # the `except BaseException` handler further down calls this to
@@ -747,6 +775,7 @@ def run_job(
                 "engine": engine_name,
                 "cwd": str(resolved_cwd),
                 "session_name": session_name,
+                **({"review_pr": review_pr} if review_key else {}),
                 "native_id": None,
                 **({"review_of": writer_job["job_id"], "writer_native_id": writer_native_id} if writer_job else {}),
                 "model": model,
@@ -863,6 +892,16 @@ def run_job(
                                       task_branch=claim.receipt["assigned_branch"])
             else:
                 native_binding.update(claim.binding())
+        if pr_lock and review_key:
+            pr_lock.acquire(job_id)
+            pr_lock_acquired = True
+            native_binding.update(reviewer_role="independent-review", review_pr=review_key)
+            candidate = store.read(review_key)
+            # A process killed during a turn must leave no reusable pointer.
+            store.delete(review_key)
+            if (isinstance(candidate, str) and candidate and independence_refusal(candidate) is None
+                    and _launch.has_native_binding(store, engine_name, candidate, native_binding)):
+                native_id = candidate
         if native_id:
             meta = _store.read_meta(store, job_id) or {}
             meta["native_id"] = native_id
@@ -875,13 +914,13 @@ def run_job(
         if native_id and engine_name == "claude" and launch.mode == "governed":
             raise PolicyError("Governed Claude resume requires the original SDK client; use a new session alias")
 
-        if engine_name == "codex":
-            engine = _engines.build_codex_engine(
+        def codex_engine(thread_id: str | None) -> Any:
+            return _engines.build_codex_engine(
                 cwd=str(resolved_cwd),
                 gate=engine_gate,
                 model=model,
                 effort=effort,
-                thread_id=native_id,
+                thread_id=thread_id,
                 session_alias=session_name,
                 session_registry=session_registry,
                 timeout=timeout,
@@ -891,6 +930,8 @@ def run_job(
                 on_activity=record_heartbeat,
                 on_usage=record_codex_usage,
             )
+        if engine_name == "codex":
+            engine = codex_engine(native_id)
             agent_name = "code-bridge-codex"
         else:
             engine = _engines.build_claude_engine(
@@ -919,7 +960,8 @@ def run_job(
         async def run_turns() -> RunResult:
             from lazybridge import Envelope
 
-            prompt = task
+            nonlocal engine, native_id
+            prompt = f"{_reviewer_memory.FOLLOW_UP}\n\n{task}" if review_key and native_id else task
             turns: list[dict[str, Any]] = []
             commit_continuation = False
             original_report: str | None = None
@@ -942,24 +984,41 @@ def run_job(
                 started = time.time()
                 wall_expired = False
                 turn_limit = min(timeout, remaining) if remaining is not None else timeout
-                deadline = asyncio.timeout(turn_limit)
-                gate.accepting = channel.accepting = True
-                async with TurnCleanup() as cleanup:
-                    try:
-                        async with deadline, _watch_claim(claim, job_id):
-                            with policy_scope(launch.policy if launch.mode == "governed" else None):
-                                if scoped_reads:
-                                    env = await _run_agent(engine, prompt, agent_name, tools=scoped_reads)
-                                else:
-                                    env = await _run_agent(engine, prompt, agent_name)
-                    except TimeoutError as exc:
-                        wall_expired = deadline.expired() and remaining is not None and remaining <= timeout
-                        env = Envelope.error_envelope(exc)
-                    except Exception as exc:
-                        env = Envelope.error_envelope(exc)
-                    finally:
-                        gate.accepting = channel.accepting = False
-                        close_pending_tickets(store, job_id, "turn ended; approval no longer actionable")
+                deadline_at = asyncio.get_running_loop().time() + turn_limit
+                while True:
+                    deadline = asyncio.timeout_at(deadline_at)
+                    gate.accepting = channel.accepting = True
+                    async with TurnCleanup() as cleanup:
+                        try:
+                            async with deadline, _watch_claim(claim, job_id):
+                                with policy_scope(launch.policy if launch.mode == "governed" else None):
+                                    if scoped_reads:
+                                        env = await _run_agent(engine, prompt, agent_name, tools=scoped_reads)
+                                    else:
+                                        env = await _run_agent(engine, prompt, agent_name)
+                        except TimeoutError as exc:
+                            wall_expired = deadline.expired() and remaining is not None and remaining <= timeout
+                            env = Envelope.error_envelope(exc)
+                        except Exception as exc:
+                            env = Envelope.error_envelope(exc)
+                        finally:
+                            gate.accepting = channel.accepting = False
+                            close_pending_tickets(store, job_id, "turn ended; approval no longer actionable")
+                    # A callback can file a ticket after the first sweep. All producers are now quiescent.
+                    close_pending_tickets(store, job_id, "turn cleanup completed; approval no longer actionable")
+                    if pending_ticket_ids(store, job_id):
+                        raise RuntimeError("turn cleanup left pending approval tickets")
+                    if not (review_key and native_id and turn == 0 and not env.ok
+                            and not cleanup.error and not deadline.expired()):
+                        break
+                    print("reviewer memory: review with the previous Codex thread failed, starting fresh",
+                          file=sys.stderr)
+                    native_id = None
+                    meta = _store.read_meta(store, job_id) or {}
+                    meta["native_id"] = None
+                    _store.write_meta(store, job_id, meta)
+                    engine = codex_engine(None)
+                    prompt = task
                 reported_model = env.metadata.model if env.metadata.model_resolved else None
                 # Claude SDK assistant messages are additive and authoritative.
                 # Fall back to the result envelope when messages are unavailable;
@@ -973,11 +1032,6 @@ def run_job(
                     if meta.get("model") is None:
                         meta["model"] = reported_model
                         _store.write_meta(store, job_id, meta)
-                # A cancellation callback may have filed a ticket after the
-                # first sweep. All producers are now quiescent: sweep again.
-                close_pending_tickets(store, job_id, "turn cleanup completed; approval no longer actionable")
-                if pending_ticket_ids(store, job_id):
-                    raise RuntimeError("turn cleanup left pending approval tickets")
                 after = await asyncio.to_thread(_progress.snapshot, lock.cwd, job_branch)
                 evidence = await asyncio.to_thread(_progress.changes, lock.cwd, before, after)
                 turn_limited = (
@@ -990,6 +1044,8 @@ def run_job(
                 )
                 handle = getattr(engine, "thread_id", None) or getattr(engine, "session_id", None)
                 refusal = independence_refusal(handle)
+                if review_key and native_id and env.ok and handle != native_id:
+                    return _finish("failed", "", "Codex returned a different native thread on reviewer resume")
                 # The writer's conversation keeps its own policy binding.
                 if handle and refusal is None:
                     _launch.bind_native(store, engine_name, handle, native_binding)
@@ -1064,7 +1120,17 @@ def run_job(
             raise AssertionError("unreachable")
 
         with _tempdir.temp_env(temp_dir):
-            return asyncio.run(run_turns())
+            result = asyncio.run(run_turns())
+        if review_key and result.status == "done" and result.result_path:
+            handle = getattr(engine, "thread_id", None)
+            if handle:
+                try:
+                    review_verdict(result.text)
+                except RuntimeError:
+                    pass  # The dispatcher rejects the invalid verdict. It cannot seed another review.
+                else:
+                    store.write(review_key, handle)
+        return result
     except BaseException as exc:
         # BaseException, not Exception: Ctrl+C (KeyboardInterrupt) and a
         # cancelled asyncio task (CancelledError) both derive from
@@ -1087,6 +1153,8 @@ def run_job(
             approval_registry.revoke_coder_hand(job_id)
         finally:
             _tempdir.remove_job_temp_dir(temp_dir)
+            if pr_lock is not None and pr_lock_acquired:
+                pr_lock.release()
             slot.release()
             lock.release()
 

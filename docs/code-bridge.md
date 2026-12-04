@@ -1014,6 +1014,21 @@ bound to the sensitive card stored in owner-controlled state; editing its side
 record invalidates it. Merge cards are standing grants until they expire or are
 revoked.
 
+Dispatcher auto-review resumes the same Codex conversation for later rounds
+of the same PR when the checkout and launch policy still match. The reviewer
+revisits its previous findings and reviews the full current diff. A missing
+or unreadable transcript starts a fresh review. Claude auto-review, Quick,
+and Navigator use their existing review paths without dispatcher memory.
+
+Memory is enabled by default. To run fresh dispatcher reviews, pass
+`dispatch --no-reviewer-memory`, call `dispatch_start(reviewer_memory=False)`,
+or set this in `code-bridge.toml`:
+
+```toml
+[review]
+memory = false
+```
+
 `dispatch --land --auto-review --auto-merge` requires a protocol no-blocking
 review naming the current head and at least one reported CI check, with every
 check green. The dispatcher enumerates every changed file through GitHub's

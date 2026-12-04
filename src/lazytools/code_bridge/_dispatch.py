@@ -31,6 +31,7 @@ from lazytools.code_bridge import (
     _launch,
     _lockfile,
     _registry,
+    _reviewer_memory,
     _routing,
     _store,
 )
@@ -1976,6 +1977,8 @@ def _dispatch_main(args: argparse.Namespace, *, lock: _lockfile.JobLock | None =
         args.db, principal, args.project, repo_roots=repo_roots,
         worktree_root=Path(args.worktree_root).resolve() if args.worktree_root else None,
         registry_db=registry_db, launch_mode=getattr(args, "launch_mode", None),
+        reviewer_memory=(not bool(getattr(args, "no_reviewer_memory", False))
+                         and _reviewer_memory.enabled()),
     )
     router, cloud_placer = _routers(
         Path(args.db) if args.db else None, repo_roots, launcher.cloud_free,

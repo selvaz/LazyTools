@@ -150,6 +150,11 @@ def check_resume(store: Any, engine: str, native_id: str | None, binding: dict[s
     check_binding(saved, binding)
 
 
+def has_native_binding(store: Any, engine: str, native_id: str, binding: dict[str, Any]) -> bool:
+    """Check provenance without adopting an unbound legacy conversation."""
+    return store.read(f"{_NATIVE_PREFIX}{engine}:{native_id}") == binding
+
+
 def bind_native(store: Any, engine: str, native_id: str, binding: dict[str, Any]) -> None:
     key = f"{_NATIVE_PREFIX}{engine}:{native_id}"
     if not store.compare_and_swap(key, None, binding):

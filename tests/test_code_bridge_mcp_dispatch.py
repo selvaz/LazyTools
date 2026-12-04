@@ -240,14 +240,18 @@ def test_resync_reports_recovered_job_and_reason(monkeypatch: pytest.MonkeyPatch
     assert calls == [(None, "failed", "provider returned HTTP 429")]
 
 
-def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("reviewer_memory", [True, False])
+def test_start_detaches_and_stop_requests_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reviewer_memory: bool,
+) -> None:
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     tools = _mcp_dispatch.DispatchTools(allow_write=True, projects_db=str(tmp_path / "projects.db"))
     calls = []
     monkeypatch.setattr(_mcp_dispatch.cli, "_spawn_detached", lambda argv, path, **kw: calls.append((argv, path, kw)) or 123)
     owners = iter([None, {"pid": 456, "instance_id": "abc"}])
     monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))
-    result = tools.dispatch_start("p", {"repo": "checkout"}, "worktrees", True)
+    result = tools.dispatch_start("p", {"repo": "checkout"}, "worktrees", True,
+                                  reviewer_memory=reviewer_memory)
     assert result["ok"]
     assert result["pid"] == 456
     assert result["launcher_pid"] == 123
@@ -255,7 +259,7 @@ def test_start_detaches_and_stop_requests_owner(tmp_path: Path, monkeypatch: pyt
     assert calls[0][2]["cwd"] is None
     assert calls[0][0][3:] == ["dispatch", "--project", "p", "--supervise", "--json", "--repo-root",
                               f"repo={Path('checkout').resolve()}", "--worktree-root", str(Path("worktrees").resolve()),
-                              "--land"]
+                              "--land"] + ([] if reviewer_memory else ["--no-reviewer-memory"])
     owner = {"pid": 456, "instance_id": "abc"}
     owners = iter([owner, None])
     monkeypatch.setattr(_dispatch, "live_owner", lambda lock: next(owners))

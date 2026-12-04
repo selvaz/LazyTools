@@ -9,6 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Added per-PR reviewer memory for Codex dispatcher auto-review, with CLI, MCP, and `[review] memory` opt-outs.
 - Recorded engine-reported token usage and available cost on settled code-bridge jobs, and exposed it in JSON job views and project cost reports (#531).
 - Combined project dispatcher events with job events in `wait-any --project` and `bridge_events(projects=...)`, using one resumable event cursor.
 - Add owner-issued merge cards and opt-in dispatcher automatic merging after current-head review, green CI, and owner-controlled repository gates.
