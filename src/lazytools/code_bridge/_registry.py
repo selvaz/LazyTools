@@ -35,7 +35,7 @@ from lazytools.projects.task_store import transaction
 _SOURCE = "code-bridge"
 DB_ENV_VAR = "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"
 _CARD_AUDIT = "code-bridge:card-request:"
-_CEO_DECISION = "code-bridge:ceo-decision:"
+_CEO_DECIDED = "ceo_decided"
 _request: ContextVar[ApprovalRequest] = ContextVar("bridge_approval_request")
 
 
@@ -195,7 +195,16 @@ class Registry:
                     ticket.approval_id, credential=credential, verdict=verdict, reason=reason,
                 )
                 if decided and ceo:
-                    self.job_store.write(_CEO_DECISION + ticket.approval_id, True)
+                    key = queue._key(ticket.approval_id)
+                    current = ApprovalTicket.model_validate(store.read(key))
+                    assert current.request is not None
+                    request = current.request.model_copy(
+                        update={"payload": {**current.request.payload, _CEO_DECIDED: True}}
+                    )
+                    store.write(
+                        key,
+                        current.model_copy(update={"request": request}).model_dump(mode="json"),
+                    )
                 return decided
         if ceo:
             # Legacy tickets live in the job store and carry no class, so the CEO can only reject them.
@@ -207,7 +216,12 @@ class Registry:
 
     def ceo_decided(self, approval_id: str) -> bool:
         """Return whether a typed ticket was resolved through CEO delegation."""
-        return self.job_store.read(_CEO_DECISION + approval_id, False) is True
+        ticket = self.queue.get_ticket(approval_id)
+        return bool(
+            ticket is not None
+            and ticket.request is not None
+            and ticket.request.payload.get(_CEO_DECIDED) is True
+        )
 
     def initialize_credential(self, *, replace: bool = False) -> bool:
         if self.path is None:
