@@ -1978,6 +1978,8 @@ _JSON_STRING_FIELD = r'"{name}":\s*("(?:[^"\\]|\\.)*")'
 #: where TieredGate spliced in its "[... elided ...]" marker.
 _JSON_STRING_FIELD_HEAD = r'"{name}":\s*"((?:[^"\\\n]|\\.)*)$'
 CUT_MARK = " [... cut by the approval gate]"
+#: The line TieredGate (lazybridge's elide) splices in where it cut a payload.
+_ELIDED_LINE = r"^\s*\[(?:\u2026|\.\.\.)\s*\d+ characters elided"
 
 
 def _change_files(changes: list[object], *, incomplete: bool = False) -> list[str]:
@@ -2046,11 +2048,15 @@ def _salvage_detail(arguments: str) -> dict[str, str | list[str]]:
         except ValueError:
             # Preserve every complete object before the splice. There may be a
             # partial object after these, so the explicit notice is essential.
+            # Scan only up to the cut: what follows is the payload's tail, and
+            # an object there is not part of the change list.
+            cut = re.search(_ELIDED_LINE, raw_changes, flags=re.MULTILINE)
+            before_cut = raw_changes[: cut.start()] if cut else raw_changes
             changes = []
             decoder = json.JSONDecoder()
-            for match in re.finditer(r"\{", raw_changes):
+            for match in re.finditer(r"\{", before_cut):
                 try:
-                    value, _ = decoder.raw_decode(raw_changes[match.start() :])
+                    value, _ = decoder.raw_decode(before_cut[match.start() :])
                 except ValueError:
                     continue
                 changes.append(value)
@@ -2079,7 +2085,7 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
             # Hand over the rest of the prompt, not this line alone: an elided
             # payload continues on the lines after the cut marker.
             rest = "\n".join([line[len("arguments:") :], *lines[index + 1 :]])
-            return cast(dict[str, str | list[str]], _salvage_detail(rest))
+            return _salvage_detail(rest)
         if not isinstance(payload, dict):
             return {}
         # "command" is what will actually run. "commandActions" is Codex's
@@ -2107,8 +2113,32 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
 
 
 def _approval_display(value: object) -> str:
-    """Render one untrusted approval value without terminal control characters."""
-    return json.dumps(str(value), ensure_ascii=False)[1:-1]
+    """Render one untrusted approval value safely for a terminal.
+
+    Printable text (quotes and backslashes included) is kept as is, so a
+    Windows path stays readable. Anything a terminal could act on or that
+    could hide or reorder text -- controls (C0 and C1), format characters
+    such as bidi overrides and zero-width marks, line/paragraph separators,
+    surrogates, private-use and unassigned code points -- is shown as an
+    escape: \\xNN, \\uNNNN or \\UNNNNNNNN."""
+    import unicodedata
+
+    out: list[str] = []
+    for char in str(value):
+        if unicodedata.category(char) not in _UNSAFE_CATEGORIES:
+            out.append(char)
+        elif ord(char) <= 0xFF:
+            out.append(f"\\x{ord(char):02x}")
+        elif ord(char) <= 0xFFFF:
+            out.append(f"\\u{ord(char):04x}")
+        else:
+            out.append(f"\\U{ord(char):08x}")
+    return "".join(out)
+
+
+#: Unicode categories never printed raw: Cc control, Cf format, Cs surrogate,
+#: Co private use, Cn unassigned, Zl line separator, Zp paragraph separator.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
 def _cmd_pending(args: argparse.Namespace) -> int:
