@@ -110,6 +110,11 @@ credential values are never included in the failure finding.
 
 ## Release-train consumer pins
 
+In the version-bump PR, preview and then assemble the changelog with
+`python tools/changelog_assemble.py --release X.Y.Z --date YYYY-MM-DD`
+(add `--preview` to write nothing), and commit `CHANGELOG.md` together with the
+deleted `changelog.d/` fragments before tagging.
+
 `ecosystem/compatibility.toml` is the single authority for the promoted set.
 Every release must run `tools/render_compatibility.py`, regenerate the
 lazy-installer manifest from that set, and bump the Git references and

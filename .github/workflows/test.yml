@@ -66,6 +66,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+      - name: Changelog fragments
+        run: python tools/changelog_assemble.py --check
       - name: Install
         # Type-check against SDK 2, which is what an unpinned `[mcp]` extra
         # resolves to. The test job's matrix covers SDK 1 as well.
