@@ -15,8 +15,10 @@ of a one-shot CLI process instead.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -156,6 +158,53 @@ def claude_writer_instructions(temp_dir: str | None) -> str:
     return "\n".join(lines)
 
 
+def _codex_publishing_env(cwd: str, env: dict[str, str]) -> dict[str, str]:
+    """Build read-only, job-scoped Git and GitHub publishing overrides."""
+    disabled_url = "lazytools-push-disabled:"
+    git = ["git", "-C", cwd]
+    remote_config = subprocess.run(
+        [*git, "config", "--null", "--get-regexp", r"^remote\..*\.(push)?url$"],
+        env=env, encoding="utf-8", capture_output=True, timeout=15, check=False,
+    )
+    if remote_config.returncode != 1:  # Git returns 1 when no keys match.
+        remote_config.check_returncode()
+    remote_keys = {entry.partition("\n")[0] for entry in remote_config.stdout.split("\0") if entry}
+    remotes = {key.rsplit(".", 1)[0] for key in remote_keys}
+    git_config = [
+        (f"url.{disabled_url}.pushInsteadOf", ""),
+        ("credential.helper", ""),
+        ("core.sshCommand", "false"),
+    ]
+    for remote in sorted(remotes):
+        pushurl = f"{remote}.pushurl"
+        if pushurl in remote_keys:
+            # Git keeps all push URLs unless an empty entry clears the list.
+            git_config.append((pushurl, ""))
+        git_config.append((pushurl, disabled_url))
+
+    start = int(env.get("GIT_CONFIG_COUNT") or "0")
+    publishing_env = {
+        "GH_TOKEN": "lazytools-disabled",
+        "GH_ENTERPRISE_TOKEN": "lazytools-disabled",
+        "GH_HOST": "lazytools-disabled.invalid",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": str(start + len(git_config)),
+    }
+    for index, (key, value) in enumerate(git_config, start):
+        publishing_env[f"GIT_CONFIG_KEY_{index}"] = key
+        publishing_env[f"GIT_CONFIG_VALUE_{index}"] = value
+    for key in sorted(remote_keys):
+        if key.endswith(".pushurl"):
+            # Older Git releases do not support clearing an existing push URL.
+            resolved = subprocess.check_output(
+                [*git, "remote", "get-url", "--push", "--all", "--", key[len("remote."):-len(".pushurl")]],
+                env={**env, **publishing_env}, encoding="utf-8", timeout=15,
+            )
+            if resolved.splitlines() != [disabled_url]:
+                raise RuntimeError("Git could not disable the configured push URLs for this Codex job.")
+    return publishing_env
+
+
 def build_codex_engine(
     *,
     cwd: str,
@@ -197,21 +246,34 @@ def build_codex_engine(
             if launch.auto:
                 process_options = kwargs.get("process_options") or {}
                 env = dict(process_options.get("env", os.environ))
-                index = max(0, int(env.get("GIT_CONFIG_COUNT") or "0"))
-                publishing_env = {
-                    "GIT_CONFIG_COUNT": str(index + 1),
-                    f"GIT_CONFIG_KEY_{index}": "url.lazytools-push-disabled:.pushInsteadOf",
-                    f"GIT_CONFIG_VALUE_{index}": "",
-                    "GH_TOKEN": "lazytools-disabled",
-                }
+                publishing_env = await asyncio.to_thread(_codex_publishing_env, cwd, env)
                 kwargs["process_options"] = {**process_options, "env": {**env, **publishing_env}}
-                if launch.report is None:
-                    # Preserve the overrides even when Codex filters inherited shell variables.
+                # Restore inherited key names if Codex drops *KEY*. Their
+                # values stay in the inherited environment, off the command line.
+                shell_env = {
+                    **{f"GIT_CONFIG_KEY_{index}": env[f"GIT_CONFIG_KEY_{index}"]
+                       for index in range(int(env.get("GIT_CONFIG_COUNT") or "0"))},
+                    **publishing_env,
+                }
+                if (admitted := kwargs.get("policy_launch")) is None:
                     kwargs["config_overrides"] = (
                         *kwargs["config_overrides"],
-                        *(f"shell_environment_policy.set.{key}={json.dumps(value)}"
-                          for key, value in publishing_env.items()),
+                        *(f"shell_environment_policy.set.{key}={json.dumps(value, ensure_ascii=False)}"
+                          for key, value in shell_env.items()),
                     )
+                else:
+                    # The governed transport passes thread config instead of CLI overrides.
+                    shell_policy = admitted.config["shell_environment_policy"]
+                    admitted.config = {
+                        **admitted.config,
+                        "shell_environment_policy": {
+                            **shell_policy,
+                            "set": {**shell_policy.get("set", {}), **shell_env},
+                            "filters": {
+                                **shell_policy["filters"], **dict.fromkeys(shell_env, "include"),
+                            },
+                        },
+                    }
             return await super()._run_with_startup_retry(**kwargs)
 
         async def run(self, *, progress: dict[str, Any] | None = None, **kwargs: Any) -> Any:
@@ -325,7 +387,7 @@ def build_claude_engine(
             if TIERS.get(kind) == "sensitive"
             for command in commands
         )
-        ask = tuple(dict.fromkeys((*ask, *sensitive)))
+        ask = tuple(dict.fromkeys((*ask, *sensitive, "Bash(Remove-Item:*)")))
     config = CodingAgentConfig(
         claude=replace(
             claude,
