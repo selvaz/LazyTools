@@ -78,6 +78,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1725,10 +1726,14 @@ def apply_job(
     if hasattr(prov, "apply_job"):
         if worktree.exists():
             if managed_worktree:
-                _remove_clean_unmarked_worktree(root, worktree, branch, job_id)
+                _remove_clean_unmarked_worktree(
+                    root, worktree, branch, job_id, str(job.get("base_commit") or "")
+                )
             if worktree.exists():
                 raise CloudError(f"{worktree} already exists: remove it or pass --worktree")
-        return _apply_from_branch(store, registry, prov, job, worktree=worktree, branch=branch, source=source)
+        return _apply_from_branch(
+            store, registry, prov, job, root=root, worktree=worktree, branch=branch, source=source
+        )
     if source is not None:
         raise CloudError("--source is only for Claude cloud jobs (their result is a claude/ branch)")
     base_branch = str(job.get("branch") or "HEAD")
@@ -1839,8 +1844,14 @@ def _git_at_command(directory: Path, command: str) -> str:
     return f"git -C {quoted} {command}"
 
 
+@cache
+def _git_version() -> str:
+    """Return the Git version once per bridge process."""
+    return _git(Path.cwd(), "--version")
+
+
 def _worktree_records(root: Path) -> list[tuple[Path, list[str]]]:
-    version_text = _git(root, "--version")
+    version_text = _git_version()
     match = re.search(r"\bgit version (\d+)\.(\d+)", version_text, re.IGNORECASE)
     if not match or tuple(map(int, match.groups())) < MIN_WORKTREE_Z_GIT:
         found = version_text.removeprefix("git version ").strip() or "unknown"
@@ -1942,34 +1953,42 @@ def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: st
         _git(root, "branch", "-D", branch)
 
 
-def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job_id: str) -> None:
-    """Remove the safe remnant of a managed branch-provider apply.
-
-    The path is derived from ``job_id`` by the caller.  A missing marker is
-    accepted only for an otherwise clean linked worktree on the exact branch;
-    any operator change or ambiguous checkout is left untouched.
-    """
+def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job_id: str, base: str) -> None:
+    """Remove an unmarked remnant only when it is still at the job's base."""
     branch_ref = f"refs/heads/{branch}"
     records = _worktree_records(root)
     linked = any(path == worktree for path, _fields in records[1:])
     clean = not _git(worktree, "status", "--porcelain", check=False)
     checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False)
-    if linked and clean and checked_out == branch_ref and _apply_owner(worktree) is None:
+    branch_tip = _git(root, "rev-parse", "--verify", "--quiet", branch_ref, check=False)
+    if base and linked and clean and checked_out == branch_ref and branch_tip == base and _apply_owner(worktree) is None:
         _git(root, "worktree", "remove", "--force", str(worktree))
         _git(root, "branch", "-D", branch, check=False)
         return
+    manual = _git_at_command(root, f"worktree remove {shlex.quote(str(worktree))}")
+    if branch_tip and base and branch_tip != base:
+        reason = f"branch {branch} contains commits beyond base {base[:12]}; "
+    else:
+        reason = ""
     raise CloudError(
-        f"{worktree} already exists without verified ownership for job {job_id}; "
-        "refusing to discard it: remove it or pass --worktree"
+        f"{worktree} already exists without verified ownership for job {job_id}; {reason}"
+        f"refusing to discard it. To remove it manually, run {manual}"
     )
 
 
-def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any], *, worktree: Path, branch: str,
-                       source: str | None) -> dict[str, Any]:
+def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any], *, root: Path,
+                       worktree: Path, branch: str, source: str | None) -> dict[str, Any]:
     """Apply a job whose result is a pushed branch (Claude): check it out in a new worktree; never push."""
     job_id = str(job["job_id"])
     outcome = prov.apply_job(store, registry, job, worktree=worktree, branch=branch, source=source)
-    _record_apply_owner(worktree, job_id)
+    try:
+        _record_apply_owner(worktree, job_id)
+    except BaseException as exc:
+        _after_failed_apply(
+            store, registry, root, job_id, worktree, branch, exc,
+            expected_base=str(outcome.get("base") or ""), allow_unmarked=True,
+        )
+        raise
     meta = _store.read_meta(store, job_id) or {}
     meta.update(applied_worktree=str(worktree), applied_branch=branch, applied_base=outcome["base"],
                 applied_source_branch=outcome["source_branch"], applied_at=time.time())
@@ -1989,7 +2008,7 @@ def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any]
 
 
 def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, worktree: Path, branch: str | None,
-                        exc: BaseException) -> None:
+                        exc: BaseException, *, expected_base: str = "", allow_unmarked: bool = False) -> None:
     """Make a failed apply retryable without losing anything it changed.
 
     Untouched worktree (no changes at all): remove it and its branch, so the
@@ -1997,7 +2016,15 @@ def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, work
     record where they are, and say so -- they are never deleted blindly.
     """
     dirty = _git(worktree, "status", "--porcelain", check=False) if worktree.exists() else ""
-    if not dirty:
+    owner = _apply_owner(worktree) if worktree.exists() else None
+    head = _git(worktree, "rev-parse", "HEAD", check=False) if worktree.exists() else ""
+    branch_ref = f"refs/heads/{branch}" if branch else ""
+    checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False) if worktree.exists() else ""
+    ownership_proven = owner == job_id or (
+        allow_unmarked and owner is None and bool(expected_base) and head == expected_base
+        and (not branch or checked_out == branch_ref)
+    )
+    if not dirty and ownership_proven:
         _git(root, "worktree", "remove", "--force", str(worktree), check=False)
         if branch:
             _git(root, "branch", "-D", branch, check=False)

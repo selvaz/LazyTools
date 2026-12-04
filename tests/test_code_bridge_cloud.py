@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import textwrap
 import time
@@ -821,7 +822,50 @@ def test_apply_retry_recovers_clean_worktree_created_before_owner_marker(cloud, 
     assert (worktree / "cloud_change.txt").is_file()
 
 
-def test_worktree_listing_clearly_refuses_git_older_than_2_36(tmp_path, monkeypatch):
+def test_clean_unmarked_worktree_with_operator_commit_is_kept(cloud):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+    (worktree / "operator.txt").write_text("keep me\n", encoding="utf-8")
+    _git(worktree, "add", "operator.txt")
+    _git(worktree, "commit", "-qm", "Operator work")
+
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {worktree}")
+    with pytest.raises(_cloud.CloudError, match="contains commits beyond.*" + re.escape(manual)):
+        _cloud._remove_clean_unmarked_worktree(cloud.repo, worktree, branch, job_id, base)
+
+    assert worktree.is_dir()
+    assert _git(worktree, "show", "--format=", "--name-only", "HEAD") == "operator.txt"
+    assert _git(cloud.repo, "rev-parse", branch)
+
+
+def test_branch_apply_marker_failure_removes_only_new_clean_worktree(cloud):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+
+    class Provider:
+        def apply_job(self, _store_arg, _registry, _job, **_kwargs):
+            worktree.parent.mkdir(parents=True)
+            _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+            git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
+            (git_dir / _cloud.APPLY_OWNER_FILE).mkdir()
+            return {"base": base, "source_branch": "claude/result", "output": ""}
+
+    job = {"job_id": job_id, "status": "done", "branch": "main"}
+    with pytest.raises(_cloud.CloudError, match="could not record ownership"):
+        _cloud._apply_from_branch(None, None, Provider(), job, root=cloud.repo,
+                                  worktree=worktree, branch=branch, source=None)
+
+    assert not worktree.exists()
+    assert _git(cloud.repo, "branch", "--list", branch) == ""
+
+
+def test_worktree_listing_clearly_refuses_git_older_than_2_36(cloud, tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     write_python_executable(
         tools,
@@ -835,9 +879,12 @@ raise SystemExit(129)
 """,
     )
     monkeypatch.setenv("PATH", os.pathsep.join((str(tools), os.environ["PATH"])))
-
-    with pytest.raises(_cloud.CloudError, match=r"Git 2\.36 or newer.*2\.35\.9"):
-        _cloud._worktree_records(tmp_path)
+    _cloud._git_version.cache_clear()
+    try:
+        with pytest.raises(_cloud.CloudError, match=r"Git 2\.36 or newer.*2\.35\.9"):
+            _cloud._worktree_records(cloud.repo)
+    finally:
+        _cloud._git_version.cache_clear()
 
 
 def test_fake_exec_rejects_unknown_options(cloud):
