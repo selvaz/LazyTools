@@ -57,7 +57,10 @@ def test_run_uses_explicit_writer_mode(local_job, monkeypatch, capsys, engine, f
     assert isinstance(config.approval_gate.gate, TieredGate)
     if engine == "claude":
         assert config.claude.permission_mode == ("auto" if auto else "default")
-        assert config.claude.ask_tools == (AUTO_ASK if auto else ())
+        if auto:
+            assert {*AUTO_ASK, "Bash(git rm:*)", "Bash(gh api:*)"} <= set(config.claude.ask_tools)
+        else:
+            assert config.claude.ask_tools == ()
         assert set(AUTO_DENY).intersection(config.claude.disallowed_tools) == (set(AUTO_DENY) if auto else set())
         assert script.kwargs["file_roots"][0] == str(repo.resolve())
         assert ("Bash" in config.claude.extra_tools) == ("review" not in flags)
@@ -139,6 +142,8 @@ def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys)
     assert env["GIT_CONFIG_KEY_1"] == "url.lazytools-push-disabled:.pushInsteadOf"
     assert env["GIT_CONFIG_VALUE_1"] == ""
     assert env["GH_TOKEN"] == "lazytools-disabled"
+    assert 'shell_environment_policy.set.GH_TOKEN="lazytools-disabled"' in requests[0]["config_overrides"]
+    assert 'shell_environment_policy.set.GIT_CONFIG_VALUE_1=""' in requests[0]["config_overrides"]
     assert git("config", "test.inherited", env=env) == "preserved"
     assert git("remote", "get-url", "origin", env=env) == remote
     assert git("remote", "get-url", "--push", "origin", env=env) == f"lazytools-push-disabled:{remote}"
@@ -194,3 +199,26 @@ def test_governed_codex_preserves_admission_with_job_environment(local_job, tmp_
     assert env["CODEX_HOME"] == admitted_env["CODEX_HOME"]
     assert env["GH_TOKEN"] == "lazytools-disabled"
     assert "GH_TOKEN" not in admitted_env
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_governed_claude_sdk_keeps_compiled_confinement(tmp_path, auto):
+    pytest.importorskip("claude_agent_sdk")
+    from lazybridge.engines.claude_code.protocol import ClaudeSdkOptions
+
+    from lazytools.code_bridge import _engines
+
+    policy = _launch.resolve("edit", _launch.TaskGrant(tmp_path, {"tool_classes": ("read", "edit")}, "off", "local"),
+                             _launch.load_profiles())
+    gate = object()
+    options = ClaudeSdkOptions(effective_policy=policy, ask_tools=AUTO_ASK if auto else (), approval_gate=gate)
+    sdk = _engines._claude_client(auto=auto)._sdk_options(options)
+
+    assert sdk.permission_mode == ("auto" if auto else "dontAsk")
+    assert ("Bash" in sdk.disallowed_tools) and "Bash" not in sdk.tools
+    assert "Write" in sdk.allowed_tools
+    assert any(hook.matcher and "Write" in hook.matcher for hook in sdk.hooks["PreToolUse"])
+    assert (sdk.can_use_tool is not None) == auto
+    settings = json.loads(sdk.settings)["permissions"]
+    assert settings.get("ask", []) == (list(AUTO_ASK) if auto else [])
+    assert set(AUTO_DENY).intersection(sdk.disallowed_tools) == (set(AUTO_DENY) if auto else set())
