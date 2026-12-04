@@ -279,7 +279,67 @@ def test_request_detail_reports_malformed_changes():
 def test_approval_display_escapes_control_characters():
     from lazytools.code_bridge.cli import _approval_display
 
-    assert _approval_display("name\n\x1b[2J.txt") == r"name\n\u001b[2J.txt"
+    assert _approval_display("name\n\x1b[2J.txt") == r"name\x0a\x1b[2J.txt"
+
+
+def test_approval_display_escapes_c1_controls_and_bidi_overrides():
+    from lazytools.code_bridge.cli import _approval_display
+
+    assert _approval_display("a\x9bb") == r"a\x9bb"  # C1 CSI
+    assert _approval_display("evil\u202etxt.exe") == r"evil\u202etxt.exe"  # right-to-left override
+    assert _approval_display("zero\u200bwidth") == r"zero\u200bwidth"
+    assert _approval_display("line\u2028sep") == r"line\u2028sep"
+
+
+def test_approval_display_keeps_printable_text_as_is():
+    from lazytools.code_bridge.cli import _approval_display
+
+    text = 'C:\\repo\\a "quoted" naïve 日本 file.txt'
+    assert _approval_display(text) == text
+
+
+def _pending_prompt(payload: str) -> str:
+    return f"[TieredGate] agent asks to run command 'codex-shell'\n  arguments: {payload}\n  cwd: /repo"
+
+
+def test_pending_prints_the_item_context_escaped(tmp_path, monkeypatch, capsys):
+    _env(monkeypatch, tmp_path)
+    db_path = tmp_path / "store.sqlite"
+    queue = _store.build_approval_queue(_store.build_store(db_path))
+    payload = {
+        "item": 'apply "patch"\x9b',
+        "item_cwd": "C:\\repo",
+        "changes": [{"path": "evil\u202etxt.exe", "type": "add", "sha256": "0123456789abcdef"}],
+    }
+    queue.create_ticket(task_id="job-xyz", prompt=_pending_prompt(json.dumps(payload)))
+
+    assert main(["pending", "--db", str(db_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+
+    assert '  item: apply "patch"\\x9b' in lines
+    assert "  item_cwd: C:\\repo" in lines
+    files = lines.index("  files:")
+    assert lines[files + 1] == "    add evil\\u202etxt.exe 0123456789ab"
+
+
+def test_pending_json_carries_the_raw_item_context(tmp_path, monkeypatch, capsys):
+    _env(monkeypatch, tmp_path)
+    db_path = tmp_path / "store.sqlite"
+    queue = _store.build_approval_queue(_store.build_store(db_path))
+    payload = {
+        "item": "apply patch\x9b",
+        "item_cwd": "/repo",
+        "changes": [{"path": "new.txt", "type": "add", "sha256": "0123456789abcdef"}],
+    }
+    ticket = queue.create_ticket(task_id="job-xyz", prompt=_pending_prompt(json.dumps(payload)))
+
+    assert main(["pending", "--json", "--db", str(db_path)]) == 0
+    [row] = json.loads(capsys.readouterr().out)
+
+    assert row["approval_id"] == ticket.approval_id
+    assert row["item"] == "apply patch\x9b"  # JSON output is data: escaped by json, not by display
+    assert row["item_cwd"] == "/repo"
+    assert row["files"] == ["add new.txt 0123456789ab"]
 
 
 # --------------------------------------------------------------------------- #
@@ -429,6 +489,28 @@ def test_request_detail_salvages_items_and_marks_a_cut_change_list():
     assert _request_detail(prompt) == {
         "item": "apply patch",
         "item_cwd": "/repo",
+        "files": [
+            "update kept.txt 0123456789ab",
+            "[file list incomplete: approval payload was truncated]",
+        ],
+    }
+
+
+def test_request_detail_ignores_objects_after_the_cut_marker():
+    """The tail kept after the cut is the end of the payload, not part of the
+    change list: an object there must not be counted as a change entry."""
+    from lazytools.code_bridge.cli import _request_detail
+
+    prompt = (
+        '  arguments: {"changes": ['
+        '{"path": "kept.txt", "type": "update", "sha256": "0123456789abcdef"}, '
+        '{"path": "cut.txt", "type": "add",\n'
+        "  […82 characters elided…]\n"
+        '"extra": {"not": "a change"}}\n'
+        "  cwd: /repo"
+    )
+
+    assert _request_detail(prompt) == {
         "files": [
             "update kept.txt 0123456789ab",
             "[file list incomplete: approval payload was truncated]",
