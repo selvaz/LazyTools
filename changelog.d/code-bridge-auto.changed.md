@@ -1,0 +1,1 @@
+- Default local code-bridge writers to native auto approvals and retain the previous profiles with `--strict`. Keep Claude's sensitive requests on the bridge approval gate, apply per-job Git and GitHub publishing overrides to Codex, and show Codex auto-review decisions in job results.
