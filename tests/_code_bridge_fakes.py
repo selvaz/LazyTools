@@ -37,6 +37,7 @@ class Script:
         self.mode = "ok"  # "ok" | "error" | "raise"
         self.text = "done"
         self.reported_model: str | None = None
+        self.usage: dict[str, int] = {}
         #: Exception type/message "raise" mode uses -- lets a test simulate
         #: Ctrl+C / task cancellation, not just an ordinary engine error.
         self.exception_cls: type[BaseException] = RuntimeError
@@ -137,7 +138,11 @@ class FakeAgent:
             raise script.exception_cls(script.exception_message)
         if script.mode == "error":
             return Envelope.error_envelope(RuntimeError("turn failed"))
-        metadata = {"model": script.reported_model, "model_resolved": bool(script.reported_model)}
+        metadata = {
+            "model": script.reported_model,
+            "model_resolved": bool(script.reported_model),
+            **script.usage,
+        }
         return Envelope(task=prompt, payload=script.text, metadata=metadata)
 
 

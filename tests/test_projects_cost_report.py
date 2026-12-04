@@ -89,3 +89,23 @@ def test_project_cost_report_jobs_by_status() -> None:
     # the running job's created_at IS countable (it is not in the future) -- confirms
     # job_count/status are unconditional while spend buckets stay timestamp-gated.
     assert report["job_count"] == 2
+
+
+def test_project_cost_report_keeps_lifetime_usage_separate_by_engine() -> None:
+    store = Store()
+    now = datetime(2026, 10, 7, 12, 0, tzinfo=UTC)
+    for job_id, engine, usage in (
+        ("codex", "codex", {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 5}),
+        ("claude", "claude", {"input_tokens": 20, "cache_read_input_tokens": 15, "output_tokens": 7}),
+    ):
+        _write_job(store, job_id, plan_id="project:alpha", status="done", cost_usd=0.1, finished_at=now)
+        row = store.read(f"{JOB_PREFIX}{job_id}")
+        store.write(f"{JOB_PREFIX}{job_id}", {**row, "engine": engine, "usage": usage})
+
+    report = cost_report.project_cost_report(store, "alpha", now=now)
+
+    assert report["usage_scope"] == "lifetime"
+    assert report["usage_by_engine"] == {
+        "claude": {"input_tokens": 20, "cache_read_input_tokens": 15, "output_tokens": 7},
+        "codex": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 5},
+    }
