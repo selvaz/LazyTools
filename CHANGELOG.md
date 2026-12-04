@@ -16,6 +16,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Made cloud apply release branches held by verified bridge worktrees and print the exact detach command when another checkout holds the branch (#337).
 - Preserved unknown project cost for the first job to resume a Claude session without a recorded cost baseline (#548).
 - Used the project task title for pull requests opened by cloud-dispatched jobs, with the brief's first line as a fallback.
 - Made task `engine_preference` a hard routing constraint unless the task explicitly allows fallback.

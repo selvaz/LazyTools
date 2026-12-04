@@ -570,16 +570,15 @@ def test_land_refuses_an_unexpected_untracked_file(cloud, gh, capsys, monkeypatc
     assert _tip(cloud, f"cloud/{job_id[:8]}") is None and gh.calls("pr", "create") == []
 
 
-def test_land_retry_cleans_safe_unrecorded_branch_and_worktree(cloud, gh, capsys):
+def test_land_retry_cleans_safe_recorded_branch_and_worktree(cloud, gh, capsys, monkeypatch):
     job_id = _submit_json(cloud, capsys, "--open-pr")["job_id"]
     cloud.set_status(READY)
-    job = _job(cloud, job_id)
-    branch = f"cloud/{job_id[:8]}"
+    monkeypatch.setenv("FAKE_CODEX_PARTIAL", "1")
+    assert _main(cloud, "apply", job_id, "--land") == 1
+    assert "partial changes kept" in capsys.readouterr().err
+    monkeypatch.delenv("FAKE_CODEX_PARTIAL")
     worktree = cloud.db.parent / "cloud-worktrees" / job_id
-    worktree.parent.mkdir(parents=True)
-    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), job["base_commit"])
-    # This is the provider-owned path from an interrupted first attempt, not
-    # unrelated local work.  The retry may reset it and apply the result again.
+    (worktree / "half_applied.txt").unlink()
     (worktree / "cloud_change.txt").write_text("partial first attempt\n", encoding="utf-8")
 
     assert _main(cloud, "apply", job_id, "--land", "--json") == 0
@@ -590,22 +589,75 @@ def test_land_retry_cleans_safe_unrecorded_branch_and_worktree(cloud, gh, capsys
 
 
 def test_land_detaches_bridge_worktree_holding_requested_branch(cloud, gh, capsys, tmp_path):
-    assert "field" not in _cloud._detach_recorded_branch_checkout.__code__.co_varnames
     first = _submit_json(cloud, capsys, "--open-pr")["job_id"]
     cloud.set_status(READY)
-    old_worktree = tmp_path / "previous-apply"
+    old_worktree = tmp_path / "previous apply café"
     assert _main(cloud, "apply", first, "--branch", "feature", "--worktree", str(old_worktree)) == 0
     assert _git(old_worktree, "symbolic-ref", "--short", "HEAD") == "feature"
+    old_head = _git(old_worktree, "rev-parse", "HEAD")
+    _git(old_worktree, "add", "cloud_change.txt")
+    old_status = _git(old_worktree, "status", "--porcelain")
+    # Git can abbreviate the symbolic ref to heads/feature when the tag exists.
+    _git(cloud.repo, "tag", "feature", old_head)
+    capsys.readouterr()
 
     second = _submit_json(cloud, capsys, "--open-pr")["job_id"]
     cloud.set_status(READY)
     new_worktree = tmp_path / "new-apply"
-    assert _main(
-        cloud, "apply", second, "--branch", "feature", "--worktree", str(new_worktree), "--land"
-    ) == 0
+    result = _main(cloud, "apply", second, "--branch", "feature", "--worktree", str(new_worktree), "--land", "--json")
+    captured = capsys.readouterr()
+    assert result == 0, captured.err
+    outcome = json.loads(captured.out)
+    assert outcome["landed"] and outcome["pushed_sha"] == _tip(cloud, "feature")
+    assert _git(new_worktree, "symbolic-ref", "HEAD") == "refs/heads/feature"
 
     assert _git(old_worktree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert _git(old_worktree, "rev-parse", "HEAD") == old_head
+    assert _git(old_worktree, "status", "--porcelain") == old_status
     assert (old_worktree / "cloud_change.txt").is_file()
+
+
+@pytest.mark.parametrize("replaces_recorded_worktree", [False, True])
+def test_land_reports_detach_command_for_foreign_worktree(cloud, gh, capsys, tmp_path, replaces_recorded_worktree):
+    old_worktree = tmp_path / "operator checkout"
+    if replaces_recorded_worktree:
+        first = _submit_json(cloud, capsys, "--open-pr")["job_id"]
+        cloud.set_status(READY)
+        assert _main(cloud, "apply", first, "--branch", "feature", "--worktree", str(old_worktree)) == 0
+        _git(cloud.repo, "worktree", "remove", "--force", str(old_worktree))
+        _git(cloud.repo, "branch", "-D", "feature")
+    job_id = _submit_json(cloud, capsys, "--open-pr")["job_id"]
+    cloud.set_status(READY)
+    _git(cloud.repo, "worktree", "add", "-b", "feature", str(old_worktree))
+    notes = old_worktree / "operator-notes.txt"
+    notes.write_text("keep me\n", encoding="utf-8")
+    new_worktree = tmp_path / "new-apply"
+
+    result = _main(cloud, "apply", job_id, "--branch", "feature", "--worktree", str(new_worktree), "--land")
+    captured = capsys.readouterr()
+    assert result == 1, captured.out
+    assert f"git -C '{old_worktree.as_posix()}' checkout --detach" in captured.err
+    assert _git(old_worktree, "symbolic-ref", "--short", "HEAD") == "feature"
+    assert notes.read_text(encoding="utf-8") == "keep me\n"
+    assert not new_worktree.exists()
+    assert _tip(cloud, "feature") is None and gh.calls("pr", "create") == []
+
+
+def test_land_leaves_foreign_worktree_at_requested_path(cloud, gh, capsys, tmp_path):
+    job_id = _submit_json(cloud, capsys, "--open-pr")["job_id"]
+    cloud.set_status(READY)
+    worktree = tmp_path / "operator checkout"
+    _git(cloud.repo, "worktree", "add", "-b", "feature", str(worktree))
+    change = worktree / "cloud_change.txt"
+    change.write_text("operator's version\n", encoding="utf-8")
+
+    result = _main(cloud, "apply", job_id, "--branch", "feature", "--worktree", str(worktree), "--land")
+    captured = capsys.readouterr()
+    assert result == 1, captured.out
+    assert "--worktree" in captured.err and str(worktree) in captured.err
+    assert _git(worktree, "symbolic-ref", "--short", "HEAD") == "feature"
+    assert change.read_text(encoding="utf-8") == "operator's version\n"
+    assert _tip(cloud, "feature") is None and gh.calls("pr", "create") == []
 
 
 def test_land_retry_refuses_unexpected_work_in_unrecorded_worktree(cloud, gh, capsys):
