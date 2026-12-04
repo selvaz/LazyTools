@@ -80,7 +80,8 @@ def _report_claude_activity(
 
 
 def _claude_client(
-    *, policy_release_report: Path | str | None = None, on_activity: Callable[..., None] | None = None,
+    *, policy_release_report: Path | str | None = None, auto: bool = False,
+    on_activity: Callable[..., None] | None = None,
     on_usage: Callable[[Any], None] | None = None,
 ) -> Any:
     """Agent SDK client which adds job-scoped no-attribution settings."""
@@ -98,6 +99,14 @@ def _claude_client(
             sdk_options = AgentSdkClient._sdk_options(options)
             settings = json.loads(sdk_options.settings) if sdk_options.settings else {}
             settings.update(CLAUDE_NO_ATTRIBUTION_SETTINGS)
+            if auto and options.effective_policy is not None:
+                # The SDK adapter rebuilds the governed options. Keep its tools and hooks.
+                from lazybridge.engines.coding import AUTO_DENY
+
+                sdk_options = replace(
+                    sdk_options, permission_mode="auto",
+                    disallowed_tools=sorted(set(sdk_options.disallowed_tools) | set(AUTO_DENY)),
+                )
             return replace(sdk_options, settings=json.dumps(settings))
 
     # No custom transport: governed launches with a release report refuse one.
@@ -163,18 +172,16 @@ def build_codex_engine(
     on_activity: Callable[[], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
 ) -> Any:
-    """A ``CodexEngine`` for one foreground job: workspace-write, on-request escalations gated.
+    """A ``CodexEngine`` for one foreground bridge job.
 
     Live web search is set explicitly rather than inherited from the user's
     ``~/.codex/config.toml``, so a job can research what it is building
     whatever that file says.
 
     ``temp_dir`` -- the job's own temp directory (``_tempdir``), already
-    vetted -- is an extra writable root. Sandbox NETWORK access is deliberately
-    left off: with no network inside the sandbox, every ``git push`` and ``gh``
-    write has to escalate, and the
-    escalation is what the approval gate sees. (Live web search is Codex's
-    own tool, not shell network access.)"""
+    vetted -- is an extra writable root. Sandbox network access stays off for
+    legacy jobs. In auto mode, the native reviewer handles escalation, and
+    the app-server gets its own Git and GitHub publishing overrides."""
     from lazybridge.engines.codex.app_server import CodexAppServerClient
     from lazybridge.engines.coding import CodingAgentConfig
 
@@ -185,6 +192,27 @@ def build_codex_engine(
             if launch.report is None and not shell:
                 config_overrides = (*config_overrides, "features.shell_tool=false")
             return super()._spawn_command(config_overrides)
+
+        async def _run_with_startup_retry(self, **kwargs: Any) -> Any:
+            if launch.auto:
+                process_options = kwargs.get("process_options") or {}
+                env = dict(process_options.get("env", os.environ))
+                index = max(0, int(env.get("GIT_CONFIG_COUNT") or "0"))
+                publishing_env = {
+                    "GIT_CONFIG_COUNT": str(index + 1),
+                    f"GIT_CONFIG_KEY_{index}": "url.lazytools-push-disabled:.pushInsteadOf",
+                    f"GIT_CONFIG_VALUE_{index}": "",
+                    "GH_TOKEN": "lazytools-disabled",
+                }
+                kwargs["process_options"] = {**process_options, "env": {**env, **publishing_env}}
+                if launch.report is None:
+                    # Preserve the overrides even when Codex filters inherited shell variables.
+                    kwargs["config_overrides"] = (
+                        *kwargs["config_overrides"],
+                        *(f"shell_environment_policy.set.{key}={json.dumps(value)}"
+                          for key, value in publishing_env.items()),
+                    )
+            return await super()._run_with_startup_retry(**kwargs)
 
         async def run(self, *, progress: dict[str, Any] | None = None, **kwargs: Any) -> Any:
             engine_activity = progress.get("on_activity") if progress is not None else None
@@ -218,9 +246,9 @@ def build_codex_engine(
     writable_roots: tuple[str, ...] | None = ()
     if writable:
         writable_roots = (temp_dir,) if temp_dir else None
-    config = CodingAgentConfig.writer(gate)
+    config = CodingAgentConfig.writer(gate, auto=launch.auto)
     config = replace(config, codex=replace(
-        config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell else "never",
+        config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell or launch.auto else "never",
         web_search=native["web_search"], writable_roots=writable_roots,
         preapprove_dynamic_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
     ))
@@ -271,12 +299,12 @@ def build_claude_engine(
     on_activity: Callable[..., None] | None = None,
     on_usage: Callable[[Any], None] | None = None,
 ) -> Any:
-    """A ``ClaudeCodeEngine`` for one foreground job: Write/Edit/Bash, every call gated.
+    """A ``ClaudeCodeEngine`` for one foreground bridge job with confined file tools.
 
     ``temp_dir`` (the job's own, vetted temp directory) becomes a second file
     root, so helper files can be created there with Write as the
     instructions ask (:func:`claude_writer_instructions`)."""
-    from lazybridge.engines.coding import ClaudeCodePolicy, CodingAgentConfig
+    from lazybridge.engines.coding import CodingAgentConfig
 
     permissions = launch.compiled["settings"]["permissions"]
     extra = [name for name in permissions["allow"] if name in {"Write", "Edit"}]
@@ -285,12 +313,26 @@ def build_claude_engine(
         extra.append("Bash")
         denied.remove("Bash")
     writable = "edit" in launch.policy.tool_classes
+    claude = CodingAgentConfig.writer(gate, auto=launch.auto, web="web" in launch.policy.tools).claude
+    ask = claude.ask_tools
+    if launch.auto:
+        from lazytools.code_bridge._coder import TIERS
+        from lazytools.code_bridge._coder_actions import TICKET_COMMANDS
+
+        sensitive = (
+            f"Bash({' '.join(command)}:*)"
+            for kind, commands in TICKET_COMMANDS.items()
+            if TIERS.get(kind) == "sensitive"
+            for command in commands
+        )
+        ask = tuple(dict.fromkeys((*ask, *sensitive)))
     config = CodingAgentConfig(
-        claude=ClaudeCodePolicy(
-            permission_mode="default",
+        claude=replace(
+            claude,
             preapprove_application_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
             extra_tools=tuple(extra),
-            disallowed_tools=tuple(sorted(denied)),
+            disallowed_tools=tuple(sorted(denied.union(claude.disallowed_tools))),
+            ask_tools=ask,
         ),
         approval_gate=gate,
     )
@@ -301,7 +343,7 @@ def build_claude_engine(
     # settings. The client injects both legacy and current keys into this
     # job's SDK options, including policy-release jobs.
     kwargs["client"] = _claude_client(
-        policy_release_report=launch.report, on_activity=on_activity, on_usage=on_usage
+        policy_release_report=launch.report, auto=launch.auto, on_activity=on_activity, on_usage=on_usage
     )
     return _make_claude_engine(
         **kwargs,

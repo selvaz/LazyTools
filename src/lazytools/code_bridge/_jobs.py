@@ -10,6 +10,7 @@ result -- to the job record and to a result file -- before returning.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import re
@@ -18,7 +19,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -113,7 +114,7 @@ def detach_binding(
     *, registry_db: Path | None = None,
 ) -> dict[str, Any]:
     return {
-        **launch.binding(), "engine": engine, "cwd": str(cwd),
+        **launch.binding(), "approval_mode": launch.approval_mode, "engine": engine, "cwd": str(cwd),
         "brief_hash": _store.brief_hash(task), "session": session,
         **(claim.binding() if claim else {}),
         **({"registry_db": str(registry_db)} if registry_db is not None else {}),
@@ -144,7 +145,7 @@ def record_detached_refusal(db_path: Path | None, job_id: str | None, task: str,
 
 
 def record_queued(
-    db_path: Path | None, job_id: str, task: str, engine: str, cwd: Path, *, pid: int
+    db_path: Path | None, job_id: str, task: str, engine: str, cwd: Path, *, pid: int, approval_mode: str | None = None,
 ) -> None:
     """Persist a launch before its process starts waiting for an engine slot."""
     store = _store.build_store(db_path)
@@ -157,6 +158,7 @@ def record_queued(
     existing = _store.read_meta(store, job_id) or {}
     _store.write_meta(store, job_id, {
         **existing, "job_id": job_id, "engine": engine, "cwd": str(cwd),
+        **({"approval_mode": approval_mode} if approval_mode is not None else {}),
         "pid": pid, "started_at": started_at,
         "created_at": existing.get("created_at", now), "updated_at": now,
     })
@@ -391,10 +393,16 @@ def close_pending_tickets(store: Any, job_id: str, reason: str, *, registry_db: 
 
 async def _run_agent(
     engine: Any, task: str, agent_name: str, *, tools: list[Callable[[str], str]] | None = None,
+    session: Any | None = None,
 ) -> Any:
     from lazybridge import Agent
 
-    return await Agent(engine, name=agent_name, tools=list(tools) if tools else None).run(task)
+    options = {"session": session} if session is not None else {}
+    return await Agent(engine, name=agent_name, tools=list(tools) if tools else None, **options).run(task)
+
+
+def auto_review_history(reviews: list[dict[str, Any]]) -> str:
+    return "\n".join(["Codex auto-review decisions", *(json.dumps(event, sort_keys=True) for event in reviews)])
 
 
 @asynccontextmanager
@@ -465,6 +473,7 @@ def run_job(
     profile: str = "default",
     network: str | None = None,
     launch_mode: str = "auto",
+    strict: bool = False,
     intentional_review: bool = False,
     review_of: str | None = None,
     detached_binding: bool = False,
@@ -500,7 +509,8 @@ def run_job(
     resolved_cwd = _engines.resolve_cwd(cwd, root)
     claim = _task.load(task_id, claim_token, state="intent")
     resolver = claim.launch if claim else _launch.resolve_launch
-    launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode, review=intentional_review)
+    launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode,
+                      review=intentional_review, strict=strict)
     check_codex_worktree(engine_name, resolved_cwd, launch)
     legacy = launch.mode == "ungoverned-legacy"
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
@@ -549,7 +559,7 @@ def run_job(
     stale_job_id = lock.acquire(job_id)  # raises LockHeld -- job_id was reported but nothing else is recorded
 
     if wait_for_slot:
-        record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid())
+        record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid(), approval_mode=launch.approval_mode)
 
     # Engine slot AFTER the repo lock: the repo lock never waits (it raises),
     # so a job queued here cannot deadlock against one holding a slot. Taken
@@ -613,6 +623,15 @@ def run_job(
             claude_usage.record(message)
             usage.clear()
             usage.update(claude_usage.tokens)
+
+        def record_auto_review(event: dict[str, Any]) -> None:
+            from lazytools.code_bridge._cloud import redact_obj
+
+            event = redact_obj(event)
+            meta = _store.read_meta(store, job_id) or {}
+            meta.setdefault("codex_auto_reviews", []).append(event)
+            _store.write_meta(store, job_id, meta)
+            print(json.dumps(event, sort_keys=True), file=sys.stderr, flush=True)
 
         def record_heartbeat(
             *,
@@ -700,10 +719,13 @@ def run_job(
             # whole contract is "never raises for an engine-side failure").
             # Found by Codex review.
             body = text if status == "done" else f"[{status}] {error}"
-            turns = (_store.read_meta(store, job_id) or {}).get("turns", [])
+            meta = _store.read_meta(store, job_id) or {}
+            turns = meta.get("turns", [])
             history = _progress.history_text(turns) if len(turns) > 1 or any(t["progress"] for t in turns) or status != "done" else ""
             if history:
                 body += f"\n\n{history}"
+            if reviews := meta.get("codex_auto_reviews"):
+                body += f"\n\n{auto_review_history(reviews)}"
             try:
                 result_path: Path | None = _write_result(db_path, job_id, body)
             except OSError as exc:
@@ -781,13 +803,15 @@ def run_job(
         except Exception as exc:
             print(f"warning: job started but its relaunch intervention could not be recorded: {exc}", file=sys.stderr)
         temp_arg = str(temp_dir) if temp_dir is not None else None
-        print(f"local launch: {launch.mode}; profile={launch.policy.profile}; network={launch.policy.network}",
+        print(f"local launch: {launch.mode}, mode={launch.approval_mode}, profile={launch.policy.profile}, "
+              f"network={launch.policy.network}",
               file=sys.stderr)
 
         def validate_policy() -> None:
             if claim:
                 claim.recheck(job_id)
-            current = resolver(engine_name, resolved_cwd, profile, network, launch_mode, review=intentional_review)
+            current = resolver(engine_name, resolved_cwd, profile, network, launch_mode,
+                               review=intentional_review, strict=strict)
             _launch.check_binding(launch.binding(), current.binding())
 
         scoped_reads = (
@@ -916,7 +940,7 @@ def run_job(
 
         # The engine subprocess inherits this process's environment: point its
         # TEMP/TMP/TMPDIR at the job's own temp dir for exactly this run.
-        async def run_turns() -> RunResult:
+        async def run_turns(agent_options: dict[str, Any]) -> RunResult:
             from lazybridge import Envelope
 
             prompt = task
@@ -948,10 +972,7 @@ def run_job(
                     try:
                         async with deadline, _watch_claim(claim, job_id):
                             with policy_scope(launch.policy if launch.mode == "governed" else None):
-                                if scoped_reads:
-                                    env = await _run_agent(engine, prompt, agent_name, tools=scoped_reads)
-                                else:
-                                    env = await _run_agent(engine, prompt, agent_name)
+                                env = await _run_agent(engine, prompt, agent_name, **agent_options)
                     except TimeoutError as exc:
                         wall_expired = deadline.expired() and remaining is not None and remaining <= timeout
                         env = Envelope.error_envelope(exc)
@@ -1063,8 +1084,18 @@ def run_job(
                 prompt = CONTINUATION_PROMPT
             raise AssertionError("unreachable")
 
-        with _tempdir.temp_env(temp_dir):
-            return asyncio.run(run_turns())
+        session_context = nullcontext()
+        if engine_name == "codex" and launch.auto:
+            from lazybridge import CallbackExporter, EventType, FilteredExporter, Session
+
+            session_context = Session(exporters=[FilteredExporter(
+                inner=CallbackExporter(fn=record_auto_review), event_types={EventType.CODEX_AUTO_APPROVAL_REVIEW.value},
+            )])
+        options = {"tools": scoped_reads} if scoped_reads else {}
+        with session_context as session, _tempdir.temp_env(temp_dir):
+            if session is not None:
+                options["session"] = session
+            return asyncio.run(run_turns(options))
     except BaseException as exc:
         # BaseException, not Exception: Ctrl+C (KeyboardInterrupt) and a
         # cancelled asyncio task (CancelledError) both derive from

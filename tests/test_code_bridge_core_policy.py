@@ -66,7 +66,8 @@ def subprocess_bridge(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     tests = Path(__file__).resolve().parent
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(map(str, (tmp_path, tests, tests.parent / "src"))))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(map(str, (tmp_path, tests, tests.parent / "src"))),
+                       prepend=os.pathsep)
     monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_POLL_SECONDS", "0.025")
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_TICKET_TTL", "30")
@@ -280,7 +281,7 @@ def test_job_environment_scrubs_owner_credential(tmp_path, monkeypatch):
     fakes.install(monkeypatch)
     monkeypatch.setenv(_credentials.CREDENTIAL_ENV, "worker-must-not-inherit-this")
 
-    async def turn(*args):
+    async def turn(*args, **_options):
         child = subprocess.run(
             [sys.executable, "-c", "import os, sys; sys.exit(sys.argv[1] in os.environ)", _credentials.CREDENTIAL_ENV],
             check=False,
@@ -467,7 +468,7 @@ def test_revision_change_refuses_continuation_and_native_resume(tmp_path, monkey
     git(repo, "commit", "--allow-empty", "-m", "Initial")
     calls = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         calls.append(prompt)
         engine.finish_turn()
         git(repo, "commit", "--allow-empty", "-m", "Progress")
@@ -543,7 +544,7 @@ def test_release_receipt_matches_runtime_and_policy(tmp_path, monkeypatch):
     monkeypatch.setattr(app_server.PolicyLaunch, "admit", admit)
     monkeypatch.setattr(app_server.CodexAppServerClient, "_run_policy_launch", run_admitted)
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         from lazybridge import Envelope
 
         assert current_policy_context().effective_policy.profile == "read"

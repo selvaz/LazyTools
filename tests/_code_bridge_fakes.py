@@ -99,8 +99,11 @@ class FakeEngine:
 class FakeAgent:
     script: Script
 
-    def __init__(self, engine: FakeEngine, name: str | None = None, tools: list[Any] | None = None) -> None:
+    def __init__(
+        self, engine: FakeEngine, name: str | None = None, tools: list[Any] | None = None, *, session: Any = None,
+    ) -> None:
         self.engine, self.name, self.tools = engine, name, list(tools or [])
+        self.session = session
 
     async def run(self, prompt: str) -> Any:
         from lazybridge import Envelope

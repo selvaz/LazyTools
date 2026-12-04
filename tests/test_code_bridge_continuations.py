@@ -59,7 +59,7 @@ def test_commit_then_timeout_resumes_same_thread_and_finishes(workspace, monkeyp
     calls = []
     commits = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         engine.finish_turn()
         calls.append((engine, prompt, engine.handle))
         git(workspace, "commit", "--allow-empty", "-m", f"step {len(calls)}")
@@ -91,7 +91,7 @@ def test_commit_then_timeout_resumes_same_thread_and_finishes(workspace, monkeyp
 
 
 def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         (workspace / "dirty.txt").write_text("uncommitted")
         raise TimeoutError("turn deadline")
@@ -106,7 +106,7 @@ def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
 def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatch):
     calls = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         engine.finish_turn()
         calls.append((prompt, engine.handle))
         if len(calls) == 1:
@@ -126,7 +126,7 @@ def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatc
 
 
 def test_claude_max_turns_without_commit_fails_no_progress(workspace, monkeypatch):
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         return Envelope.error_envelope(RuntimeError("Reached maximum number of turns (60)"))
 
@@ -144,7 +144,7 @@ def test_claude_max_turns_without_commit_fails_no_progress(workspace, monkeypatc
 def test_done_with_uncommitted_file_gets_one_commit_continuation(workspace, monkeypatch):
     calls = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         engine.finish_turn()
         calls.append(prompt)
         (workspace / "dirty.txt").write_text("still uncommitted", encoding="utf-8")
@@ -174,7 +174,7 @@ def test_governed_edit_job_gets_commit_continuation(workspace, monkeypatch):
         args = (*args[:4], "legacy", *args[5:])
         return replace(resolve_launch(*args, **kwargs), mode="governed")
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         engine.finish_turn()
         calls.append(prompt)
         (workspace / "dirty.txt").write_text("still uncommitted", encoding="utf-8")
@@ -199,7 +199,7 @@ def test_governed_edit_job_gets_commit_continuation(workspace, monkeypatch):
 def test_failed_commit_continuation_preserves_original_done_report(workspace, monkeypatch):
     calls = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         engine.finish_turn()
         calls.append(prompt)
         (workspace / "dirty.txt").write_text("still uncommitted", encoding="utf-8")
@@ -243,7 +243,7 @@ def test_read_only_job_preserves_findings_with_dirty_checkout(workspace, monkeyp
 
 @pytest.mark.parametrize("budget", [0, 2, 10])
 def test_progress_each_turn_exhausts_budget_as_partial(workspace, monkeypatch, budget):
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         git(workspace, "commit", "--allow-empty", "-m", "step")
         raise TimeoutError("turn deadline")
@@ -264,7 +264,7 @@ def test_push_only_progress_resumes(workspace, monkeypatch):
     git(workspace, "remote", "add", "origin", str(remote))
     calls = []
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         calls.append(1)
         if len(calls) == 1:
@@ -281,7 +281,7 @@ def test_push_only_progress_resumes(workspace, monkeypatch):
 
 
 def test_wall_cap_cancels_turn_after_progress(workspace, monkeypatch, wall_clock):
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         git(workspace, "commit", "--allow-empty", "-m", "step")
         await asyncio.sleep(20)
@@ -296,7 +296,7 @@ def test_wall_cap_cancels_turn_after_progress(workspace, monkeypatch, wall_clock
 def test_wall_cap_keeps_earlier_checkpoint_when_latest_turn_has_no_commit(workspace, monkeypatch, wall_clock):
     calls = []
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         calls.append(1)
         if len(calls) == 1:
@@ -313,7 +313,7 @@ def test_wall_cap_keeps_earlier_checkpoint_when_latest_turn_has_no_commit(worksp
 
 
 def test_wall_cap_during_approval_closes_ticket(workspace, monkeypatch, wall_clock):
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         store = _store.build_store(workspace.parent / "jobs.sqlite")
         job = _jobs.list_jobs(store)[0]
@@ -377,7 +377,7 @@ def test_unrelated_remote_commits_do_not_count_as_job_progress(workspace, monkey
     git(workspace, "remote", "add", "origin", str(remote))
     git(workspace, "push", "origin", "HEAD:refs/heads/feat/own")
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         tree = git(workspace, "rev-parse", "HEAD^{tree}")
         commit = git(workspace, "commit-tree", tree, "-p", "HEAD", "-m", "unrelated")
@@ -412,7 +412,7 @@ def test_timed_out_engine_subprocess_is_dead_before_continuation(workspace, monk
     processes = []
     calls = []
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         calls.append(1)
         if len(calls) == 1:
@@ -443,7 +443,7 @@ def test_late_cancellation_ticket_is_closed_before_continuation(workspace, monke
         sweeps.append(1)
         closed(*args)
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         calls.append(1)
         if len(calls) == 1:
@@ -484,7 +484,7 @@ def test_cleanup_failure_prevents_automatic_continuation(workspace, monkeypatch)
             await super().__aexit__(*args)
             self.error = "subprocess termination could not be verified"
 
-    async def turn(engine, *args):
+    async def turn(engine, *args, **_options):
         engine.finish_turn()
         calls.append(1)
         git(workspace, "commit", "--allow-empty", "-m", "step")

@@ -272,6 +272,8 @@ def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
         argv += ["--routing-record", json.dumps(args.routing)]
     if getattr(args, "wait_for_slot", False):
         argv += ["--wait-for-slot"]
+    if args.strict:
+        argv += ["--strict"]
     if args.profile != "default":
         argv += ["--profile", args.profile]
     for flag, value in (("--network", args.network), ("--launch-mode", args.launch_mode)):
@@ -358,6 +360,7 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
             args.network,
             args.launch_mode,
             review=bool(args.review_of or args.intentional_review),
+            strict=args.strict,
         )
         _jobs.check_codex_worktree(args.engine, resolved_cwd, launch)
     except (OSError, ValueError, ImportError) as exc:
@@ -398,7 +401,9 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
     )
     launcher_pid = os.getpid()
     if args.wait_for_slot:
-        _jobs.record_queued(_db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid)
+        _jobs.record_queued(
+            _db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid, approval_mode=launch.approval_mode,
+        )
     try:
         pid = _spawn_detached(_child_argv(args, job_id), log_path)
     except BaseException as exc:
@@ -429,7 +434,7 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
         )
     else:
         print(job_id)
-        print(f"detached: pid {pid}, log {log_path} ({launch.mode}, {launch.policy.profile})")
+        print(f"detached: pid {pid}, log {log_path} ({launch.mode}, {launch.policy.profile}, {launch.approval_mode})")
         if registry_db is not None:
             print(f"approval registry: {registry_db}")
         db_flag = f' --db "{args.db}"' if args.db else ""
@@ -855,6 +860,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             profile=args.profile,
             network=args.network,
             launch_mode=args.launch_mode,
+            strict=args.strict,
             intentional_review=bool(args.review_of or args.intentional_review),
             review_of=args.review_of,
             detached_binding=args.detached_binding,
@@ -909,6 +915,8 @@ def _job_line(job: dict[str, Any]) -> str:
     if _cloud.is_cloud(job):
         details = f"where=cloud task={job.get('cloud_url') or job.get('cloud_handle') or '-'} branch={job.get('branch') or '-'}"
         return _cloud.redact(f"{short_id}  {engine:<6}  {status:<16}  {details}  {cwd}  {objective}")
+    if job.get("approval_mode"):
+        details += f" mode={job['approval_mode']}"
     return f"{short_id}  {engine:<6}  {status:<16}  {details}  {cwd}  {objective}"
 
 
@@ -1089,6 +1097,8 @@ def _cmd_result(args: argparse.Namespace) -> int:
         return exit_code
     print(f"[{status}] job {job.get('job_id')}")
     _print_card_audit(job)
+    if reviews := job.get("codex_auto_reviews"):
+        print(_jobs.auto_review_history(reviews))
     if job.get("turns"):
         print(_progress.history_text(job["turns"]))
     if job.get("result"):
@@ -2782,8 +2792,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--strict",
         action="store_true",
-        help="Refuse to launch (exit 2, no job record) when the brief check finds an error. "
-        "Without it, findings are printed and the job still launches.",
+        help="Use the previous local writer approval behavior and refuse to launch if the brief check finds an error.",
     )
     run_p.add_argument(
         "--no-brief-check", action="store_true", help="Skip the pre-launch brief check (a note is printed)."

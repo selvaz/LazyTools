@@ -900,7 +900,7 @@ def test_engine_subprocess_env_carries_the_job_temp_dir(env, os_temp, monkeypatc
     seen: dict = {}
     before = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
 
-    async def recording_agent(engine, task, agent_name):
+    async def recording_agent(engine, task, agent_name, **_options):
         from lazybridge import Envelope
 
         seen["env"] = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
@@ -932,7 +932,7 @@ def test_temp_env_is_restored_when_the_engine_raises_or_is_cancelled(env, os_tem
     before = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
     inside: dict = {}
 
-    async def failing_agent(engine, task, agent_name):
+    async def failing_agent(engine, task, agent_name, **_options):
         inside["TEMP"] = os.environ["TEMP"]
         if failure == "cancelled":
             raise asyncio.CancelledError()
