@@ -1,0 +1,196 @@
+"""Writer approval modes through the local CLI and the native client seams."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+from lazybridge.engines.codex import app_server
+from lazybridge.engines.coding import AUTO_ASK, AUTO_DENY, CodingAgentConfig
+from lazybridge.ext.approval import TieredGate
+
+import _code_bridge_fakes as fakes
+from lazytools.code_bridge import _launch, cli
+from lazytools.code_bridge._mcp import CodeBridgeTools
+
+
+@pytest.fixture
+def local_job(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
+    db = ["--db", str(tmp_path / "jobs.sqlite")]
+
+    def run(engine, *flags):
+        code = cli.main([
+            "run", "--engine", engine, "--where", "local", "--cwd", str(repo), "--root", str(tmp_path),
+            "--task", "Check the workspace", "--no-brief-check", "--json", *db, *flags,
+        ])
+        output = capsys.readouterr()
+        assert code == 0, output
+        job = json.loads(output.out.splitlines()[0])
+        return job["job_id"], output.err
+
+    return repo, db, run
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex"])
+@pytest.mark.parametrize(("flags", "auto"), [((), True), (("--strict",), False), (("--profile", "review"), False)])
+def test_run_uses_explicit_writer_mode(local_job, monkeypatch, capsys, engine, flags, auto):
+    repo, db, run = local_job
+    script = fakes.install(monkeypatch)
+    modes = []
+    writer = CodingAgentConfig.writer
+
+    def explicit_writer(cls, gate, *, auto, **kwargs):
+        modes.append(auto)
+        return writer(gate, auto=auto, **kwargs)
+
+    monkeypatch.setattr(CodingAgentConfig, "writer", classmethod(explicit_writer))
+    job_id, _ = run(engine, *flags)
+    assert modes == [auto]
+    config = script.kwargs["config"]
+    assert isinstance(config.approval_gate.gate, TieredGate)
+    if engine == "claude":
+        assert config.claude.permission_mode == ("auto" if auto else "default")
+        assert config.claude.ask_tools == (AUTO_ASK if auto else ())
+        assert set(AUTO_DENY).intersection(config.claude.disallowed_tools) == (set(AUTO_DENY) if auto else set())
+        assert script.kwargs["file_roots"][0] == str(repo.resolve())
+        assert ("Bash" in config.claude.extra_tools) == ("review" not in flags)
+    else:
+        assert config.codex.approvals_reviewer == ("auto_review" if auto else "user")
+        assert config.codex.approval_policy == ("never" if "review" in flags else "on-request")
+    mode = "auto" if auto else "strict"
+    for args in (["status", job_id], ["jobs", "--all"]):
+        assert cli.main([*args, *db]) == 0
+        assert f"mode={mode}" in capsys.readouterr().out
+        assert cli.main([*args, *db, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["approval_mode"] == mode
+
+
+def test_detach_keeps_strict_mode_in_worker(local_job, monkeypatch, capsys):
+    _repo, db, run = local_job
+    script = fakes.install(monkeypatch)
+    calls = []
+
+    def spawn(argv, _log):
+        calls.append(argv)
+        return os.getpid()
+
+    monkeypatch.setattr(cli, "_spawn_detached", spawn)
+    job_id, _ = run("claude", "--detach", "--strict")
+    assert "--strict" in calls[0]
+    assert cli.main(calls[0][3:]) == 0
+    assert script.kwargs["config"].claude.permission_mode == "default"
+    capsys.readouterr()
+    assert cli.main(["status", job_id, *db, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["approval_mode"] == "strict"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_mcp_submit_forwards_strict(tmp_path, monkeypatch, strict):
+    bridge = CodeBridgeTools(root=str(tmp_path))
+
+    def call(argv, _timeout):
+        assert ("--strict" in argv) == strict
+        return {"ok": True, "job_id": "test-job"}
+
+    monkeypatch.setattr(bridge, "_call", call)
+    options = {"strict": True} if strict else {}
+    assert bridge.code_bridge_submit("Check the workspace", cwd=str(tmp_path), engine="codex", where="local", **options)["ok"]
+
+
+def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys):
+    repo, db, run = local_job
+
+    def git(*args, env=None):
+        return subprocess.check_output(["git", "-C", str(repo), *args], env=env, text=True).strip()
+
+    git("init")
+    remote = "https://example.invalid/repo.git"
+    git("remote", "add", "origin", remote)
+    config_before = (repo / ".git" / "config").read_bytes()
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "test.inherited")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "preserved")
+    monkeypatch.setenv("GH_TOKEN", "parent-token")
+    requests = []
+
+    async def transport(_client, _state, **kwargs):
+        requests.append(kwargs)
+        if kwargs["approvals_reviewer"] == "auto_review":
+            observe = kwargs["progress"]["on_auto_approval_review"]
+            for status, command in [("approved", "pytest"), ("denied", "git push")]:
+                observe({
+                    "review_id": status, "status": status, "action": {"type": "command", "command": command},
+                    "rationale": f"test {status}",
+                })
+        return app_server.CodexRunResult(text="done")
+
+    monkeypatch.setattr(app_server.CodexAppServerClient, "_run_once", transport)
+    job_id, log = run("codex")
+    assert requests[0]["approvals_reviewer"] == "auto_review"
+    env = requests[0]["process_options"]["env"]
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_KEY_1"] == "url.lazytools-push-disabled:.pushInsteadOf"
+    assert env["GIT_CONFIG_VALUE_1"] == ""
+    assert env["GH_TOKEN"] == "lazytools-disabled"
+    assert git("config", "test.inherited", env=env) == "preserved"
+    assert git("remote", "get-url", "origin", env=env) == remote
+    assert git("remote", "get-url", "--push", "origin", env=env) == f"lazytools-push-disabled:{remote}"
+    assert git("remote", "get-url", "--push", "origin") == remote
+    assert (repo / ".git" / "config").read_bytes() == config_before
+    assert os.environ["GH_TOKEN"] == "parent-token"
+    assert os.environ["GIT_CONFIG_COUNT"] == "1"
+
+    assert cli.main(["result", job_id, *db, "--json"]) == 0
+    reviews = json.loads(capsys.readouterr().out)["codex_auto_reviews"]
+    assert [(review["status"], review["action"]["command"]) for review in reviews] == [
+        ("approved", "pytest"), ("denied", "git push"),
+    ]
+    assert all(review["event_type"] == "codex_auto_approval_review" for review in reviews)
+    assert "codex_auto_approval_review" in log
+    assert cli.main(["result", job_id, *db]) == 0
+    out = capsys.readouterr().out
+    assert "approved" in out and "pytest" in out and "denied" in out and "git push" in out
+
+    run("codex", "--strict")
+    assert requests[1]["approvals_reviewer"] == "user"
+    assert requests[1].get("process_options") is None
+
+
+def test_governed_codex_preserves_admission_with_job_environment(local_job, tmp_path, monkeypatch):
+    _repo, _db, run = local_job
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT", str(tmp_path / "report.json"))
+    monkeypatch.setattr(_launch, "_compile", lambda _engine, policy, _report: (
+        {**_launch.compile_codex(policy), "eligible": True, "ineligibility_reasons": []}, "test-receipt",
+    ))
+    admitted_env = {"CODEX_HOME": str(tmp_path / "codex-home")}
+
+    @contextmanager
+    def home(*_args):
+        yield tmp_path, admitted_env
+
+    def admit(policy, _executable, _report):
+        return SimpleNamespace(policy=policy, config=_launch.compile_codex(policy)["config_overrides"], home=home)
+
+    monkeypatch.setattr(app_server.PolicyLaunch, "admit", admit)
+    requests = []
+
+    async def transport(_client, _state, **kwargs):
+        requests.append(kwargs)
+        return app_server.CodexRunResult(text="done")
+
+    monkeypatch.setattr(app_server.CodexAppServerClient, "_run_once", transport)
+    run("codex", "--profile", "edit")
+    request, = requests
+    assert request["approval_policy"] == "never"
+    assert request["policy_launch"].config["features"]["shell_tool"] is False
+    env = request["process_options"]["env"]
+    assert env["CODEX_HOME"] == admitted_env["CODEX_HOME"]
+    assert env["GH_TOKEN"] == "lazytools-disabled"
+    assert "GH_TOKEN" not in admitted_env
