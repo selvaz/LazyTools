@@ -180,6 +180,26 @@ def _project_job_records(store: Store, project_id: str, *, job_prefix: str) -> l
     ]
 
 
+def _usage_engine(record: dict[str, Any], usage: Mapping[str, Any]) -> str:
+    """Identify a provider without merging its provider-specific counters."""
+    engine = record.get("engine")
+    if isinstance(engine, str) and engine:
+        return "claude" if engine == "claude_code" else engine
+    kind = record.get("kind")
+    if isinstance(kind, str):
+        if "claude" in kind:
+            return "claude"
+        if "codex" in kind:
+            return "codex"
+    # Older claimed-job rows did not retain the engine name. Their usage
+    # counter vocabulary is still unambiguous when caching/reasoning appears.
+    if any(name in usage for name in ("cached_input_tokens", "reasoning_tokens")):
+        return "codex"
+    if any(name in usage for name in ("cache_creation_input_tokens", "cache_read_input_tokens")):
+        return "claude"
+    return "unknown"
+
+
 def project_jobs(store: Store, project_id: str, *, job_prefix: str = JOB_PREFIX) -> list[dict[str, Any]]:
     """Every delegated-job record attributed to ``project_id``, as stored.
 
@@ -198,6 +218,12 @@ def project_cost_report(
     """Today / rolling-7-day spend for ONE project's delegated jobs, plus a count of
     real-but-unmeasured records (see ``_is_unmeasured``).
 
+    Usage is a lifetime total over every stored job for the project; unlike
+    spend, it is not restricted to either time window. ``usage_by_engine``
+    intentionally keeps provider counters separate because, for example,
+    Codex cached input is a subset of input while Claude cache counters are
+    separate input categories. ``usage`` remains the legacy raw aggregate.
+
     "Today" starts at UTC midnight. Timestamps are read from ``finished_at``,
     falling back to ``created_at`` -- the same fallback order LazyCEO's own
     fleet report uses, so a job still running (no ``finished_at`` yet) is
@@ -215,11 +241,20 @@ def project_cost_report(
     unmeasured_seven_days = 0
     by_status: dict[str, int] = {}
     usage: dict[str, int] = {}
+    usage_by_engine: dict[str, dict[str, int]] = {}
 
     for record in records:
-        for name, value in (record.get("usage") or {}).items():
-            if isinstance(name, str) and type(value) is int and value >= 0:
+        valid_usage = {
+            name: value
+            for name, value in (record.get("usage") or {}).items()
+            if isinstance(name, str) and type(value) is int and value >= 0
+        }
+        if valid_usage:
+            engine = _usage_engine(record, valid_usage)
+            engine_usage = usage_by_engine.setdefault(engine, {})
+            for name, value in valid_usage.items():
                 usage[name] = usage.get(name, 0) + value
+                engine_usage[name] = engine_usage.get(name, 0) + value
         status = str(record.get("status", "?"))
         by_status[status] = by_status.get(status, 0) + 1
         timestamp = _parse_timestamp(record.get("finished_at")) or _parse_timestamp(record.get("created_at"))
@@ -245,6 +280,8 @@ def project_cost_report(
         "job_count": len(records),
         "jobs_by_status": by_status,
         "usage": usage,
+        "usage_scope": "lifetime",
+        "usage_by_engine": usage_by_engine,
         "unmeasured_cost_records": {"today": unmeasured_today, "last_7_days": unmeasured_seven_days},
     }
 

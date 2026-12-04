@@ -8,9 +8,14 @@ from datetime import UTC, datetime
 import pytest
 from lazybridge import Store
 
+import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _jobs, _store, _usage
+from lazytools.code_bridge.cli import main
+from lazytools.connectors.projects import ProjectsTools
 from lazytools.projects import cost_report
 from lazytools.projects.keys import JOB_PREFIX
+from lazytools.projects.plan_edit import _board_key
+from lazytools.projects.task_service import PlacementEvidence, ProjectTaskService, TaskPrincipal
 
 
 def test_codex_reasoning_is_recovered_from_real_rollout_shape(tmp_path) -> None:
@@ -28,6 +33,29 @@ def test_codex_reasoning_is_recovered_from_real_rollout_shape(tmp_path) -> None:
     rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
 
     assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 12
+
+
+def test_codex_reasoning_uses_turn_start_when_compaction_adds_turn_context(tmp_path) -> None:
+    thread_id = "019abc-compacted"
+    rollout = tmp_path / "sessions" / "2026" / f"rollout-{thread_id}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    records = [
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 11}}}},
+        {"type": "event_msg", "payload": {"type": "task_started"}},
+        {"type": "turn_context", "payload": {"turn_id": "current"}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 17}}}},
+        # Codex writes another context after compacting the active turn. Tokens
+        # spent before it still belong to this turn and must not become baseline.
+        {"type": "turn_context", "payload": {"turn_id": "current", "compacted": True}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 29}}}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "message": "done"}},
+    ]
+    rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+
+    assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 18
 
 
 def test_codex_reasoning_finds_governed_child_home(tmp_path) -> None:
@@ -136,6 +164,65 @@ def test_recorded_usage_creates_claimed_row_in_separate_project_store() -> None:
     report = cost_report.project_cost_report(project_store, "alpha", now=datetime.now(UTC))
     assert report["usage"] == usage
     assert report["today_usd"] == 0.42
+
+
+def test_claimed_local_job_usage_is_visible_in_cli_and_project_report(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    project_id = "usage-integration"
+    project_db = tmp_path / "projects.sqlite"
+    bridge_db = tmp_path / "bridge.sqlite"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    tools = ProjectsTools(store_db=str(project_db), allow_write=True)
+    tools.projects_create(project_id, "Usage", "Verify accounting")
+    plan = [
+        {"task_id": "write", "text": "Do the work", "tier": "basic", "requested_profile": "read",
+         "acceptance_criteria": ["The output contains usage data"]},
+        {"task_id": "verify", "text": "Verify the work", "tier": "basic",
+         "dependency_ids": ["write"],
+         "acceptance_criteria": ["The usage total equals the engine sample"]},
+    ]
+    args = (project_id, "Usage is visible", "2027-01-01T00:00:00Z", plan)
+    assert tools.projects_review_plan(*args)["ok"]
+    tools.projects_promote(*args)
+
+    service = ProjectTaskService(str(project_db), lease_seconds=60)
+    task_id = f"{project_id}/write"
+    with Store(db=str(project_db)) as project_store:
+        revision = project_store.read(_board_key(project_id))["tasks"][0]["revision"]
+    service.record_placement(task_id, revision, PlacementEvidence(
+        placement="local", eligible=True, reason="test", reference="placement-1",
+        expires_at=service.clock() + 60, engine_family="codex",
+    ))
+    worker = TaskPrincipal(actor="worker", role="worker", projects=(project_id,))
+    claim = service.claim(worker, task_id, revision, "claim-1")["claim"]
+    monkeypatch.setenv("LAZYTOOLS_PROJECTS_STORE_DB", str(project_db))
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_TASK_PRINCIPAL", worker.model_dump_json())
+    monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
+    script = fakes.install(monkeypatch)
+    script.usage = {"input_tokens": 30, "cache_read_input_tokens": 8,
+                    "output_tokens": 7, "reasoning_tokens": 3}
+
+    result = _jobs.run_job(
+        engine_name="codex", cwd=str(repo), root=str(tmp_path), task="do it",
+        db_path=bridge_db, task_id=task_id, claim_token=claim["claim_token"], launch_mode="legacy",
+    )
+    assert result.status == "done"
+    capsys.readouterr()
+
+    assert main(["status", result.job_id, "--json", "--db", str(bridge_db)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["usage"] == {"input_tokens": 30, "cached_input_tokens": 8,
+                               "output_tokens": 7, "reasoning_tokens": 0}
+    assert main(["jobs", "--all", "--json", "--db", str(bridge_db)]) == 0
+    jobs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert next(row for row in jobs if row["job_id"] == result.job_id)["usage"] == status["usage"]
+
+    with Store(db=str(project_db)) as project_store:
+        report = cost_report.project_cost_report(project_store, project_id)
+    assert report["usage_scope"] == "lifetime"
+    assert report["usage_by_engine"] == {"codex": status["usage"]}
 
 
 def test_project_usage_refuses_an_unrelated_existing_job_id() -> None:

@@ -69,7 +69,9 @@ def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
 
     LazyBridge 1.11 drops ``reasoningOutputTokens`` while constructing its
     envelope. Codex writes the same cumulative counter to the thread rollout,
-    so subtract the counter immediately before the final turn context.
+    so subtract the counter immediately before the final ``task_started``
+    event. A compaction can write another ``turn_context`` during that task;
+    it is not a new usage boundary.
     """
     candidates = list((codex_home / "sessions").rglob(f"*{thread_id}*.jsonl"))
     candidates.extend(codex_home.glob(f"codex-*/sessions/**/*{thread_id}*.jsonl"))
@@ -86,10 +88,22 @@ def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
             records = [json.loads(line) for line in lines if line.strip()]
     except (OSError, ValueError):
         return 0
-    final_context = max(
-        (index for index, record in enumerate(records) if record.get("type") == "turn_context"),
-        default=0,
+    turn_start = max(
+        (
+            index
+            for index, record in enumerate(records)
+            if record.get("type") == "event_msg"
+            and isinstance(record.get("payload"), dict)
+            and record["payload"].get("type") == "task_started"
+        ),
+        default=-1,
     )
+    if turn_start < 0:
+        # Rollouts made by older Codex versions have no task_started event.
+        turn_start = max(
+            (index for index, record in enumerate(records) if record.get("type") == "turn_context"),
+            default=0,
+        )
     for index, record in enumerate(records):
         payload = record.get("payload") if isinstance(record, dict) else None
         info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
@@ -97,7 +111,7 @@ def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
         if not isinstance(total, dict):
             continue
         value = _integer(total.get("reasoning_output_tokens"))
-        if index < final_context:
+        if index < turn_start:
             baseline = value
         else:
             seen_final_turn = True
