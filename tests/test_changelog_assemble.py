@@ -43,13 +43,13 @@ SECTION = """## [0.2.0] - 2026-02-03
 ### Changed
 - New changed.
 
-### Removed
-- New removed.
-
 ### Fixed
 - Old fixed,
   continued.
 - New fixed.
+
+### Removed
+- New removed.
 """
 
 
