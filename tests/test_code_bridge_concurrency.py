@@ -404,27 +404,32 @@ _CONTENDER = """
 import os, sys, time
 from pathlib import Path
 from lazytools.code_bridge._concurrency import EngineBusy, EngineSlot
-go, slot_dir, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-while not go.exists():
+signals, slot_dir, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+(signals / f"{name}.ready").touch()
+while not (signals / "go").exists():
     time.sleep(0.005)
 slot = EngineSlot("codex", 1, slot_dir)
 try:
     slot.try_acquire(name)
 except EngineBusy:
     print("lost", flush=True)
+    (signals / f"{name}.attempted").touch()
     sys.exit(0)
-print("won", flush=True)
-time.sleep(2.0)  # hold it, live, while the others try
-slot.release()
+try:
+    print("won", flush=True)
+    (signals / f"{name}.attempted").touch()
+    while not (signals / "release").exists():
+        time.sleep(0.005)
+finally:
+    slot.release()
 """
 
 
 def test_processes_racing_for_one_slot_exactly_one_wins(env, tmp_path):
-    go = tmp_path / "go"
     env_vars = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")])}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", _CONTENDER, str(go), str(slot_dir()), f"proc-{i}"],
+            [sys.executable, "-c", _CONTENDER, str(tmp_path), str(slot_dir()), f"proc-{i}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -432,13 +437,28 @@ def test_processes_racing_for_one_slot_exactly_one_wins(env, tmp_path):
         )
         for i in range(4)
     ]
-    time.sleep(1.0)  # let every interpreter start and reach the spin on `go`
-    go.write_text("go", encoding="utf-8")
-    outcomes = []
-    for proc in procs:
-        out, err = proc.communicate(timeout=60)
-        assert proc.returncode == 0, err
-        outcomes.append(out.strip())
+
+    def wait_for_all(suffix: str) -> None:
+        deadline = time.monotonic() + 60
+        while len(list(tmp_path.glob(f"proc-*.{suffix}"))) < len(procs):
+            assert time.monotonic() < deadline, f"contenders did not report {suffix}"
+            time.sleep(0.01)
+
+    try:
+        wait_for_all("ready")
+        (tmp_path / "go").touch()
+        wait_for_all("attempted")
+        (tmp_path / "release").touch()
+        outcomes = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            assert proc.returncode == 0, err
+            outcomes.append(out.strip())
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
     assert sorted(outcomes) == ["lost", "lost", "lost", "won"]
 
 

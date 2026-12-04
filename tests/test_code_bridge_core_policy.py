@@ -70,7 +70,8 @@ def subprocess_bridge(tmp_path, monkeypatch):
                        prepend=os.pathsep)
     monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_POLL_SECONDS", "0.025")
-    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_TICKET_TTL", "30")
+    # Allow for several CLI process starts between filing and deciding a ticket on Windows.
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_TICKET_TTL", "90")
     repo = tmp_path / "repo"
     repo.mkdir()
     return repo
