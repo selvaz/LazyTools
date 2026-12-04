@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from lazybridge.engines.codex import app_server
-from lazybridge.engines.coding import AUTO_ASK, AUTO_DENY, CodingAgentConfig
+from lazybridge.engines.coding import AUTO_ASK, AUTO_DENY
 from lazybridge.ext.approval import TieredGate
 
 import _code_bridge_fakes as fakes
@@ -43,22 +43,15 @@ def local_job(tmp_path, monkeypatch, capsys):
 def test_run_uses_explicit_writer_mode(local_job, monkeypatch, capsys, engine, flags, auto):
     repo, db, run = local_job
     script = fakes.install(monkeypatch)
-    modes = []
-    writer = CodingAgentConfig.writer
-
-    def explicit_writer(cls, gate, *, auto, **kwargs):
-        modes.append(auto)
-        return writer(gate, auto=auto, **kwargs)
-
-    monkeypatch.setattr(CodingAgentConfig, "writer", classmethod(explicit_writer))
     job_id, _ = run(engine, *flags)
-    assert modes == [auto]
     config = script.kwargs["config"]
     assert isinstance(config.approval_gate.gate, TieredGate)
     if engine == "claude":
         assert config.claude.permission_mode == ("auto" if auto else "default")
         if auto:
-            assert {*AUTO_ASK, "Bash(git rm:*)", "Bash(gh api:*)"} <= set(config.claude.ask_tools)
+            assert {
+                *AUTO_ASK, "Bash(git rm:*)", "Bash(gh api:*)", "Bash(remove-item:*)", "Bash(Remove-Item:*)",
+            } <= set(config.claude.ask_tools)
         else:
             assert config.claude.ask_tools == ()
         assert set(AUTO_DENY).intersection(config.claude.disallowed_tools) == (set(AUTO_DENY) if auto else set())
@@ -107,20 +100,35 @@ def test_mcp_submit_forwards_strict(tmp_path, monkeypatch, strict):
     assert bridge.code_bridge_submit("Check the workspace", cwd=str(tmp_path), engine="codex", where="local", **options)["ok"]
 
 
-def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys):
+@pytest.mark.parametrize("push_config", ["pushurl", "longer-pushInsteadOf"])
+def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys, push_config):
     repo, db, run = local_job
 
     def git(*args, env=None):
         return subprocess.check_output(["git", "-C", str(repo), *args], env=env, text=True).strip()
 
     git("init")
+    git("commit", "--allow-empty", "-m", "Local push test")
+    bare = repo.parent / "bare.git"
+    git("init", "--bare", str(bare))
     remote = "https://example.invalid/repo.git"
-    git("remote", "add", "origin", remote)
+    name = "mixed.Case"
+    git("remote", "add", name, remote)
+    if push_config == "pushurl":
+        git("config", "--add", f"remote.{name}.pushurl", bare.as_posix())
+        git("config", "--add", f"remote.{name}.pushurl", bare.as_uri())
+    else:
+        git("config", "--add", f"url.{bare.parent.as_posix()}/.pushInsteadOf", "https://example.invalid/")
+        git("remote", "set-url", name, "https://example.invalid/bare.git")
+        remote = "https://example.invalid/bare.git"
+    assert git("remote", "get-url", "--push", name) == bare.as_posix()
     config_before = (repo / ".git" / "config").read_bytes()
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "test.inherited")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "preserved")
     monkeypatch.setenv("GH_TOKEN", "parent-token")
+    monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "parent-enterprise-token")
+    monkeypatch.setenv("GH_HOST", "enterprise.example")
     requests = []
 
     async def transport(_client, _state, **kwargs):
@@ -138,16 +146,29 @@ def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys)
     job_id, log = run("codex")
     assert requests[0]["approvals_reviewer"] == "auto_review"
     env = requests[0]["process_options"]["env"]
-    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert git("remote", "get-url", "--push", "--all", name, env=env) == "lazytools-push-disabled:"
+    push = subprocess.run(
+        ["git", "-C", str(repo), "push", name, "HEAD:refs/heads/blocked"],
+        env=env, capture_output=True, timeout=15, check=False,
+    )
+    assert push.returncode != 0
+    assert git("--git-dir", str(bare), "for-each-ref") == ""
     assert env["GIT_CONFIG_KEY_1"] == "url.lazytools-push-disabled:.pushInsteadOf"
     assert env["GIT_CONFIG_VALUE_1"] == ""
     assert env["GH_TOKEN"] == "lazytools-disabled"
-    assert 'shell_environment_policy.set.GH_TOKEN="lazytools-disabled"' in requests[0]["config_overrides"]
-    assert 'shell_environment_policy.set.GIT_CONFIG_VALUE_1=""' in requests[0]["config_overrides"]
+    assert env["GH_ENTERPRISE_TOKEN"] == "lazytools-disabled"
+    assert env["GH_HOST"] == "lazytools-disabled.invalid"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    for key, value in env.items():
+        if key.startswith("GIT_CONFIG_") and key not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"} or key in {
+            "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GIT_TERMINAL_PROMPT",
+        }:
+            assert f"shell_environment_policy.set.{key}={json.dumps(value)}" in requests[0]["config_overrides"]
     assert git("config", "test.inherited", env=env) == "preserved"
-    assert git("remote", "get-url", "origin", env=env) == remote
-    assert git("remote", "get-url", "--push", "origin", env=env) == f"lazytools-push-disabled:{remote}"
-    assert git("remote", "get-url", "--push", "origin") == remote
+    assert git("config", "credential.helper", env=env) == ""
+    assert git("config", "core.sshCommand", env=env) == "false"
+    assert git("remote", "get-url", name, env=env) == remote
+    assert git("remote", "get-url", "--push", name) == bare.as_posix()
     assert (repo / ".git" / "config").read_bytes() == config_before
     assert os.environ["GH_TOKEN"] == "parent-token"
     assert os.environ["GIT_CONFIG_COUNT"] == "1"
@@ -180,8 +201,11 @@ def test_governed_codex_preserves_admission_with_job_environment(local_job, tmp_
     def home(*_args):
         yield tmp_path, admitted_env
 
+    admitted_config = {}
+
     def admit(policy, _executable, _report):
-        return SimpleNamespace(policy=policy, config=_launch.compile_codex(policy)["config_overrides"], home=home)
+        admitted_config.update(_launch.compile_codex(policy)["config_overrides"])
+        return SimpleNamespace(policy=policy, config=admitted_config, home=home)
 
     monkeypatch.setattr(app_server.PolicyLaunch, "admit", admit)
     requests = []
@@ -195,10 +219,18 @@ def test_governed_codex_preserves_admission_with_job_environment(local_job, tmp_
     request, = requests
     assert request["approval_policy"] == "never"
     assert request["policy_launch"].config["features"]["shell_tool"] is False
+    assert request["approvals_reviewer"] == "user"
     env = request["process_options"]["env"]
     assert env["CODEX_HOME"] == admitted_env["CODEX_HOME"]
     assert env["GH_TOKEN"] == "lazytools-disabled"
     assert "GH_TOKEN" not in admitted_env
+    shell_policy = request["policy_launch"].config["shell_environment_policy"]
+    injected = {key: value for key, value in env.items() if key != "CODEX_HOME"}
+    assert shell_policy["set"] == injected
+    assert shell_policy["filters"] == {
+        **admitted_config["shell_environment_policy"]["filters"], **dict.fromkeys(injected, "include"),
+    }
+    assert "set" not in admitted_config["shell_environment_policy"]
 
 
 @pytest.mark.parametrize("auto", [True, False])
