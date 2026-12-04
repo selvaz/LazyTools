@@ -803,6 +803,43 @@ def test_apply_runs_in_a_separate_worktree_and_does_not_push(cloud, capsys):
     assert "already applied" in capsys.readouterr().err
 
 
+def test_apply_retry_recovers_clean_worktree_created_before_owner_marker(cloud, capsys):
+    job_id = _submit(cloud, capsys)
+    cloud.set_status("status: ready\nok\n")
+    store = _store.build_store(cloud.db)
+    job = _jobs.find_job(store, _store.build_job_registry(store), job_id)
+    branch = f"cloud/{job_id[:8]}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    # This is the exact state left if the process dies after `worktree add`
+    # and before its ownership marker is recorded.
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), job["base_commit"])
+
+    assert cli.main(["apply", job_id, "--db", str(cloud.db), "--json"]) == 0
+    outcome = json.loads(capsys.readouterr().out)
+    assert Path(outcome["worktree"]) == worktree
+    assert (worktree / "cloud_change.txt").is_file()
+
+
+def test_worktree_listing_clearly_refuses_git_older_than_2_36(tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    write_python_executable(
+        tools,
+        "git",
+        """import sys
+if sys.argv[-1] == "--version":
+    print("git version 2.35.9")
+    raise SystemExit(0)
+print("unknown option: -z", file=sys.stderr)
+raise SystemExit(129)
+""",
+    )
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tools), os.environ["PATH"])))
+
+    with pytest.raises(_cloud.CloudError, match=r"Git 2\.36 or newer.*2\.35\.9"):
+        _cloud._worktree_records(tmp_path)
+
+
 def test_fake_exec_rejects_unknown_options(cloud):
     with pytest.raises(_cloud.CloudError):
         _cloud.CodexCloud()._run("exec", "--repo", "acme/widgets", cwd=cloud.repo, input="test")

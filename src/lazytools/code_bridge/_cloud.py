@@ -105,6 +105,7 @@ DEFAULT_CLAUDE_CLOUD_MODEL = "claude-sonnet-5-5"
 CLOUD_REPORT_PATH = ".bridge/report.md"
 BRIDGE_ARTIFACT_PREFIX = ".bridge/"
 APPLY_OWNER_FILE = "lazytools-apply-owner"
+MIN_WORKTREE_Z_GIT = (2, 36)
 CLOUD_REPORT_SUFFIX = (
     "\n\nBefore finishing, write your final report to `.bridge/report.md` in the repository root (Markdown). "
     "Always write it, even if you change nothing else."
@@ -1712,7 +1713,8 @@ def apply_job(
     root = Path(str(job.get("repo_root") or repo_root(Path(str(job["cwd"])))))
     branch = branch or f"cloud/{job_id[:8]}"
     _check_branch_name(root, branch)
-    if worktree is None:
+    managed_worktree = worktree is None
+    if managed_worktree:
         container = worktrees_dir(db_path).expanduser().resolve()
         worktree = (container / job_id).resolve()
         if not _inside(worktree, container) or worktree == container:
@@ -1722,7 +1724,10 @@ def apply_job(
     prov = provider(str(job["engine"]))
     if hasattr(prov, "apply_job"):
         if worktree.exists():
-            raise CloudError(f"{worktree} already exists: remove it or pass --worktree")
+            if managed_worktree:
+                _remove_clean_unmarked_worktree(root, worktree, branch, job_id)
+            if worktree.exists():
+                raise CloudError(f"{worktree} already exists: remove it or pass --worktree")
         return _apply_from_branch(store, registry, prov, job, worktree=worktree, branch=branch, source=source)
     if source is not None:
         raise CloudError("--source is only for Claude cloud jobs (their result is a claude/ branch)")
@@ -1765,7 +1770,7 @@ def apply_job(
     branch_checkout = not bool(job.get("pr_number"))
     _reconcile_apply_remnants(
         store, root, worktree, branch, base, set(applied_files), job_id=job_id,
-        branch_checkout=branch_checkout,
+        branch_checkout=branch_checkout, allow_unmarked=managed_worktree,
     )
     worktree.parent.mkdir(parents=True, exist_ok=True)
     # A PR head branch may already be checked out in another worktree.  PR
@@ -1835,6 +1840,13 @@ def _git_at_command(directory: Path, command: str) -> str:
 
 
 def _worktree_records(root: Path) -> list[tuple[Path, list[str]]]:
+    version_text = _git(root, "--version")
+    match = re.search(r"\bgit version (\d+)\.(\d+)", version_text, re.IGNORECASE)
+    if not match or tuple(map(int, match.groups())) < MIN_WORKTREE_Z_GIT:
+        found = version_text.removeprefix("git version ").strip() or "unknown"
+        raise CloudError(
+            f"Git 2.36 or newer is required for safe worktree inspection; found {found}"
+        )
     records = _git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")
     worktrees = []
     for record in records:
@@ -1868,7 +1880,7 @@ def _recorded_branch_holders(store: Any, root: Path, worktree: Path, branch_ref:
 
 
 def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: str, base: str, expected: set[str], *,
-                              job_id: str, branch_checkout: bool) -> None:
+                              job_id: str, branch_checkout: bool, allow_unmarked: bool = False) -> None:
     """Release recorded checkouts and remove only safe remnants of this apply."""
     branch_ref = f"refs/heads/{branch}"
     existing_worktree = worktree.exists()
@@ -1905,7 +1917,9 @@ def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: st
         if unrelated:
             problems.append(f"worktree {worktree} has unrelated changes: {', '.join(repr(p) for p in unrelated)}")
         linked = any(path == worktree for path, _ in records[1:])
-        if not linked or _apply_owner(worktree) != job_id:
+        owner = _apply_owner(worktree)
+        marker_missing_after_add = allow_unmarked and linked and owner is None and not changed
+        if not marker_missing_after_add and (not linked or owner != job_id):
             problems.append(f"worktree {worktree} has no verified ownership for this apply. Pass --worktree "
                             "with a new path")
             if branch_checkout and checked_out == branch_ref:
@@ -1926,6 +1940,28 @@ def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: st
         _git(root, "worktree", "remove", "--force", str(worktree))
     if branch_tip:
         _git(root, "branch", "-D", branch)
+
+
+def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job_id: str) -> None:
+    """Remove the safe remnant of a managed branch-provider apply.
+
+    The path is derived from ``job_id`` by the caller.  A missing marker is
+    accepted only for an otherwise clean linked worktree on the exact branch;
+    any operator change or ambiguous checkout is left untouched.
+    """
+    branch_ref = f"refs/heads/{branch}"
+    records = _worktree_records(root)
+    linked = any(path == worktree for path, _fields in records[1:])
+    clean = not _git(worktree, "status", "--porcelain", check=False)
+    checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False)
+    if linked and clean and checked_out == branch_ref and _apply_owner(worktree) is None:
+        _git(root, "worktree", "remove", "--force", str(worktree))
+        _git(root, "branch", "-D", branch, check=False)
+        return
+    raise CloudError(
+        f"{worktree} already exists without verified ownership for job {job_id}; "
+        "refusing to discard it: remove it or pass --worktree"
+    )
 
 
 def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any], *, worktree: Path, branch: str,
