@@ -16,6 +16,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
 
 ### Fixed
+- Made cloud apply release branches held by verified bridge worktrees and print the exact detach command when another checkout holds the branch (#337).
 - `lazytools-code-bridge pending` now prints approval item context readably and safely: quotes and backslashes stay as written, while control characters (including C1 controls), format characters such as bidi overrides, and other non-printable code points are shown as `\xNN` / `\uNNNN` escapes. A truncated change list no longer counts objects after the cut marker as malformed entries (#565).
 - Preserved unknown project cost for the first job to resume a Claude session without a recorded cost baseline (#548).
 - Used the project task title for pull requests opened by cloud-dispatched jobs, with the brief's first line as a fallback.

@@ -67,6 +67,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -103,6 +104,7 @@ SUBMIT_CLOCK_PREFIX = "code-bridge:cloud-submit-clock:"
 DEFAULT_CLAUDE_CLOUD_MODEL = "claude-sonnet-5-5"
 CLOUD_REPORT_PATH = ".bridge/report.md"
 BRIDGE_ARTIFACT_PREFIX = ".bridge/"
+APPLY_OWNER_FILE = "lazytools-apply-owner"
 CLOUD_REPORT_SUFFIX = (
     "\n\nBefore finishing, write your final report to `.bridge/report.md` in the repository root (Markdown). "
     "Always write it, even if you change nothing else."
@@ -1760,19 +1762,21 @@ def apply_job(
     job, diff_files = capture_report(store, registry, job, diff_files)
     _report, applied_files = report_from_diff(diff_files)
     skipped_artifacts = [name for name in summarize_diff(diff_files).files if is_bridge_artifact(name)]
-    _detach_recorded_branch_checkout(store, root, branch, exclude=worktree)
+    branch_checkout = not bool(job.get("pr_number"))
     _reconcile_apply_remnants(
-        root, worktree, branch, base, set(applied_files), branch_checkout=not bool(job.get("pr_number"))
+        store, root, worktree, branch, base, set(applied_files), job_id=job_id,
+        branch_checkout=branch_checkout,
     )
     worktree.parent.mkdir(parents=True, exist_ok=True)
     # A PR head branch may already be checked out in another worktree.  PR
     # application does not need to own that branch: landing publishes the
     # resulting detached HEAD explicitly to the recorded PR branch.
-    if job.get("pr_number"):
-        _git(root, "worktree", "add", "--detach", str(worktree), base)
-    else:
+    if branch_checkout:
         _git(root, "worktree", "add", "-b", branch, str(worktree), base)
+    else:
+        _git(root, "worktree", "add", "--detach", str(worktree), base)
     try:
+        _record_apply_owner(worktree, job_id)
         # The provider's diff is the authority for what landing may stage.  In
         # particular, the Codex CLI may create its own untracked files while
         # applying a task; those are not part of the task result.
@@ -1786,7 +1790,7 @@ def apply_job(
         if report_dir.is_dir() and not any(report_dir.iterdir()):
             report_dir.rmdir()
     except BaseException as exc:
-        _after_failed_apply(store, registry, root, job_id, worktree, branch, exc)
+        _after_failed_apply(store, registry, root, job_id, worktree, branch if branch_checkout else None, exc)
         raise
     status_lines = _git(worktree, "status", "--porcelain", check=False)
     meta = _store.read_meta(store, job_id) or {}
@@ -1806,57 +1810,92 @@ def apply_job(
     }
 
 
-def _detach_recorded_branch_checkout(store: Any, root: Path, branch: str, *, exclude: Path) -> None:
-    """Release ``branch`` only when a bridge-recorded worktree holds it."""
-    registered = {
-        Path(line.removeprefix("worktree ")).resolve()
-        for line in _git(root, "worktree", "list", "--porcelain", check=False).splitlines()
-        if line.startswith("worktree ")
-    }
-    for _key, meta in store.items(prefix=_store.META_PREFIX):
-        if not isinstance(meta, dict):
+def _record_apply_owner(worktree: Path, job_id: str) -> None:
+    # Git removes this private directory with the worktree. A new checkout at
+    # the same path cannot inherit ownership from a stale job record.
+    git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
+    try:
+        (git_dir / APPLY_OWNER_FILE).write_text(job_id, encoding="ascii")
+    except OSError as exc:
+        raise CloudError(f"could not record ownership of apply worktree {worktree}: {exc}") from exc
+
+
+def _apply_owner(worktree: Path) -> str | None:
+    git_dir = _git(worktree, "rev-parse", "--absolute-git-dir", check=False)
+    if git_dir:
+        with suppress(OSError, UnicodeError):
+            return (Path(git_dir) / APPLY_OWNER_FILE).read_text(encoding="ascii")
+    return None
+
+
+def _git_at_command(directory: Path, command: str) -> str:
+    path = directory.as_posix()
+    quoted = "'" + path.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(path)
+    return f"git -C {quoted} {command}"
+
+
+def _worktree_records(root: Path) -> list[tuple[Path, list[str]]]:
+    records = _git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")
+    worktrees = []
+    for record in records:
+        location, *fields = record.split("\0")
+        if location.startswith("worktree "):
+            worktrees.append((Path(location.removeprefix("worktree ")).resolve(), fields))
+    return worktrees
+
+
+def _recorded_branch_holders(store: Any, root: Path, worktree: Path, branch_ref: str,
+                             records: list[tuple[Path, list[str]]]) -> list[Path]:
+    """Find checkouts to detach and refuse any holder without ownership evidence."""
+    branch = branch_ref.removeprefix("refs/heads/")
+    holders: list[Path] = []
+    for index, (path, fields) in enumerate(records):
+        if f"branch {branch_ref}" not in fields:
             continue
-        for worktree_field in ("applied_worktree", "apply_failed_worktree"):
-            value = meta.get(worktree_field)
-            if not value:
-                continue
-            path = Path(str(value)).expanduser().resolve()
-            if path == exclude or path not in registered or not path.is_dir():
-                continue
-            if _git(path, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) == branch:
-                _git(path, "checkout", "--detach")
+        if any(field.partition(" ")[0] == "prunable" for field in fields):
+            raise CloudError(f"branch {branch} is held by a prunable worktree at {path}. "
+                             f"To release it before retrying, run {_git_at_command(root, 'worktree prune')}")
+        if path == worktree:
+            continue
+        owner = _apply_owner(path) if index and path.is_dir() else None
+        meta = (_store.read_meta(store, owner) or {}) if owner else {}
+        if any(Path(meta[key]).resolve() == path for key in ("applied_worktree", "apply_failed_worktree") if meta.get(key)):
+            holders.append(path)
+        else:
+            raise CloudError(f"branch {branch} is checked out in {path} without verified bridge ownership. "
+                             f"To release it before retrying, run {_git_at_command(path, 'checkout --detach')}")
+    return holders
 
 
-def _reconcile_apply_remnants(root: Path, worktree: Path, branch: str, base: str, expected: set[str], *,
-                              branch_checkout: bool) -> None:
-    """Remove safe remnants of an interrupted apply, or refuse to lose work.
-
-    A previous process can die after ``git worktree add`` but before the job
-    metadata is written.  The next attempt may clean that checkout only when
-    it is still at the requested base and every changed (including ignored)
-    path belongs to the provider diff.  Anything else is operator work and is
-    named in the error rather than silently discarded.
-    """
+def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: str, base: str, expected: set[str], *,
+                              job_id: str, branch_checkout: bool) -> None:
+    """Release recorded checkouts and remove only safe remnants of this apply."""
     branch_ref = f"refs/heads/{branch}"
-    branch_tip = _git(root, "rev-parse", "--verify", "--quiet", branch_ref, check=False)
+    existing_worktree = worktree.exists()
+    records = _worktree_records(root) if branch_checkout or existing_worktree else []
+    holders = []
+    branch_tip = ""
+    if branch_checkout:
+        holders = _recorded_branch_holders(store, root, worktree, branch_ref, records)
+        branch_tip = _git(root, "rev-parse", "--verify", "--quiet", branch_ref, check=False)
     problems: list[str] = []
     if branch_tip and branch_tip != base:
         problems.append(f"branch {branch} contains commits beyond base {base[:12]}")
 
-    if worktree.exists():
+    if existing_worktree:
         top = _git(worktree, "rev-parse", "--show-toplevel", check=False)
         head = _git(worktree, "rev-parse", "HEAD", check=False)
-        checked_out = _git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+        checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False)
         if not top or Path(top).resolve() != worktree:
             problems.append(f"{worktree} is not the expected git worktree")
         if head != base:
             problems.append(f"worktree {worktree} is at {head[:12] or 'an unknown commit'}, not base {base[:12]}")
-        expected_head = branch if branch_checkout else ""
+        expected_head = branch_ref if branch_checkout else ""
         if checked_out != expected_head:
-            label = checked_out or "detached HEAD"
-            problems.append(f"worktree {worktree} is on {label}, not {expected_head or 'detached HEAD'}")
-        tracked = _git(worktree, "diff", "--name-only", "-z", "HEAD", check=False)
-        staged = _git(worktree, "diff", "--cached", "--name-only", "-z", "HEAD", check=False)
+            label = checked_out.removeprefix("refs/heads/") or "detached HEAD"
+            problems.append(f"worktree {worktree} is on {label}, not {branch if branch_checkout else 'detached HEAD'}")
+        tracked = _git(worktree, "--no-optional-locks", "diff", "--name-only", "-z", "HEAD", check=False)
+        staged = _git(worktree, "--no-optional-locks", "diff", "--cached", "--name-only", "-z", "HEAD", check=False)
         untracked = _git(worktree, "ls-files", "--others", "--exclude-standard", "-z", check=False)
         ignored = _git(
             worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", check=False
@@ -1865,17 +1904,25 @@ def _reconcile_apply_remnants(root: Path, worktree: Path, branch: str, base: str
         unrelated = sorted(changed - expected - {"error.log"})
         if unrelated:
             problems.append(f"worktree {worktree} has unrelated changes: {', '.join(repr(p) for p in unrelated)}")
-    elif branch_tip:
-        # A safe orphan branch is handled below.  A missing path alone needs
-        # no action (the normal first-attempt case).
-        pass
+        linked = any(path == worktree for path, _ in records[1:])
+        if not linked or _apply_owner(worktree) != job_id:
+            problems.append(f"worktree {worktree} has no verified ownership for this apply. Pass --worktree "
+                            "with a new path")
+            if branch_checkout and checked_out == branch_ref:
+                problems.append(f"to release {branch}, run {_git_at_command(worktree, 'checkout --detach')}")
 
     if problems:
         raise CloudError(
             f"leftover landing branch {branch} and worktree {worktree} contain unexpected work; refusing to "
             f"discard it: {'; '.join(problems)}"
         )
-    if worktree.exists():
+    for path in holders:
+        try:
+            _git(path, "checkout", "--detach")
+        except CloudError as exc:
+            command = _git_at_command(path, "checkout --detach")
+            raise CloudError(f"{exc}. To release {branch} before retrying, run {command}") from exc
+    if existing_worktree:
         _git(root, "worktree", "remove", "--force", str(worktree))
     if branch_tip:
         _git(root, "branch", "-D", branch)
@@ -1886,6 +1933,7 @@ def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any]
     """Apply a job whose result is a pushed branch (Claude): check it out in a new worktree; never push."""
     job_id = str(job["job_id"])
     outcome = prov.apply_job(store, registry, job, worktree=worktree, branch=branch, source=source)
+    _record_apply_owner(worktree, job_id)
     meta = _store.read_meta(store, job_id) or {}
     meta.update(applied_worktree=str(worktree), applied_branch=branch, applied_base=outcome["base"],
                 applied_source_branch=outcome["source_branch"], applied_at=time.time())
@@ -1904,7 +1952,7 @@ def _apply_from_branch(store: Any, registry: Any, prov: Any, job: dict[str, Any]
     }
 
 
-def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, worktree: Path, branch: str,
+def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, worktree: Path, branch: str | None,
                         exc: BaseException) -> None:
     """Make a failed apply retryable without losing anything it changed.
 
@@ -1915,16 +1963,20 @@ def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, work
     dirty = _git(worktree, "status", "--porcelain", check=False) if worktree.exists() else ""
     if not dirty:
         _git(root, "worktree", "remove", "--force", str(worktree), check=False)
-        _git(root, "branch", "-D", branch, check=False)
+        if branch:
+            _git(root, "branch", "-D", branch, check=False)
         return
     meta = _store.read_meta(store, job_id) or {}
     meta.update(apply_failed_worktree=str(worktree), apply_failed_branch=branch, apply_error=redact(str(exc)))
     _store.write_meta(store, job_id, meta)
     if isinstance(exc, CloudError):
+        location = f"{worktree} (branch {branch})" if branch else str(worktree)
+        cleanup = f"git worktree remove {worktree}"
+        if branch:
+            cleanup += f"; git branch -D {branch}"
         exc.args = (redact(
-            f"{exc} -- partial changes kept in {worktree} (branch {branch}); inspect them, then remove that "
-            f"worktree and branch (git worktree remove {worktree}; git branch -D {branch}) before retrying, "
-            "or retry with --worktree and --branch"),
+            f"{exc} -- partial changes kept in {location}; inspect them, then run {cleanup} before retrying, "
+            f"or retry with --worktree{' and --branch' if branch else ''}"),
         )
 
 
