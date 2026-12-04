@@ -1726,6 +1726,8 @@ def apply_job(
     if hasattr(prov, "apply_job"):
         if worktree.exists():
             if managed_worktree:
+                # Intentionally compared with job.base_commit: a branch left at the claude
+                # result tip is refused safely, with the manual removal command.
                 _remove_clean_unmarked_worktree(
                     root, worktree, branch, job_id, str(job.get("base_commit") or "")
                 )

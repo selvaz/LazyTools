@@ -38,6 +38,26 @@ def write_python_executable(
     return launcher
 
 
+def write_native_python_executable(directory: Path, name: str, source: str) -> Path:
+    """Write a Python fake that a bare ``subprocess`` call to ``name`` finds on PATH.
+
+    Windows process creation completes a bare name only with ``.exe``, so a
+    ``.cmd`` shim loses to a real executable later on PATH.  Build a native
+    launcher there, using the one bundled with pip.
+    """
+    if os.name != "nt":
+        return write_python_executable(directory, name, source)
+    from pip._vendor.distlib.scripts import ScriptMaker
+
+    source_dir = directory / "src"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    (source_dir / name).write_text("#!python\n" + source, encoding="utf-8")
+    maker = ScriptMaker(str(source_dir), str(directory), add_launchers=True)
+    maker.executable = sys.executable
+    maker.make(name)
+    return directory / f"{name}.exe"
+
+
 def preserve_windows_shell_environment(env: dict[str, str]) -> dict[str, str]:
     """Add Windows shell-discovery variables to an intentionally small env."""
     for name in ("COMSPEC", "SYSTEMROOT"):

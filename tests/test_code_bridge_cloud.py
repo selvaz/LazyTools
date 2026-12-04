@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import textwrap
 import time
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from code_bridge_test_helpers import write_python_executable
+from code_bridge_test_helpers import write_native_python_executable, write_python_executable
 from lazytools.code_bridge import _cloud, _cloud_preflight, _cloud_stop, _concurrency, _jobs, _store, cli
 from lazytools.code_bridge._concurrency import EngineSlot
 
@@ -833,8 +834,9 @@ def test_clean_unmarked_worktree_with_operator_commit_is_kept(cloud):
     _git(worktree, "add", "operator.txt")
     _git(worktree, "commit", "-qm", "Operator work")
 
-    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {worktree}")
-    with pytest.raises(_cloud.CloudError, match="contains commits beyond.*" + re.escape(manual)):
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {shlex.quote(str(worktree))}")
+    expected = f"branch {branch} contains commits beyond.*" + re.escape(manual)
+    with pytest.raises(_cloud.CloudError, match=expected):
         _cloud._remove_clean_unmarked_worktree(cloud.repo, worktree, branch, job_id, base)
 
     assert worktree.is_dir()
@@ -867,7 +869,7 @@ def test_branch_apply_marker_failure_removes_only_new_clean_worktree(cloud):
 
 def test_worktree_listing_clearly_refuses_git_older_than_2_36(cloud, tmp_path, monkeypatch):
     tools = tmp_path / "tools"
-    write_python_executable(
+    write_native_python_executable(
         tools,
         "git",
         """import sys
