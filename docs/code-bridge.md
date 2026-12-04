@@ -965,19 +965,23 @@ local execution requires a policy release.
   Claude. File tools remain confined to the job's allowed roots.
 - **Codex.** The app-server's auto reviewer decides sandbox escalations.
   Those decisions bypass the bridge gate and appear in the job log and in
-  `result` under `codex_auto_reviews` in JSON. The worker sets a process-local
-  Git push URL rewrite to `lazytools-push-disabled:` and sets
-  `GH_TOKEN=lazytools-disabled` for `gh`. Repository Git config is untouched.
+  `result` under `codex_auto_reviews` in JSON. Ungoverned edit-only auto jobs
+  use `approval_policy=on-request` with the shell tool disabled because
+  Codex rejects `auto_review` with `approval_policy=never`.
+  The worker sets each configured remote's push URL to
+  `lazytools-push-disabled:` in the job environment and retains the
+  empty-prefix push rewrite. It starts Codex only if Git accepts the override
+  for existing explicit push URLs. It sets `credential.helper` to an empty
+  value, disables the SSH command and terminal prompts, and leaves repository
+  Git config untouched.
+  It also sets invalid values for `GH_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+  `GH_HOST` in the job environment.
   The lead publishes the committed branch afterwards using `publish`
   or `apply` as appropriate.
 - **Governed launches.** The policy release limits which tools the job can use.
   The current governed Codex adapter enforces its verified shell denial and
   `never` approval policy, so it has no sandbox escalations to auto-review.
   Governed Claude retains the compiled tool allowlist and file hooks.
-
-Git gives explicit `pushurl` entries and longer `pushInsteadOf` matches
-precedence over the job's empty-prefix rule. The rewrite covers ordinary Git
-pushes, and the token override applies to GitHub CLI authentication.
 
 ## What is gated, and how
 
