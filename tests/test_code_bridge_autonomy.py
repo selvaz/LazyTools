@@ -185,6 +185,64 @@ def test_ceo_rejection_actor_and_reason_reach_gate(autonomy_registry):
     assert decision.message == "Rejected by ceo: explain the risk"
 
 
+def _rejected_decision(channel, approval_request, ticket, executor):
+    channel._submit = lambda _request, _prompt: (ticket, executor)  # type: ignore[method-assign]
+
+    class DecidedTicketGate:
+        async def __call__(self, request):
+            with channel.bind(request):
+                allowed = await channel.ask("run arbitrary command")
+            return ApprovalDecision.allow() if allowed else ApprovalDecision.deny()
+
+    return asyncio.run(RejectionReasonGate(DecidedTicketGate())(approval_request))
+
+
+def test_ceo_rejection_with_registry_as_job_store_reaches_worker(
+    tmp_path, provision_bridge_approver, monkeypatch,
+):
+    path = tmp_path / "shared.sqlite"
+    provision_bridge_approver(path)
+    monkeypatch.setenv("LAZYBRIDGE_STORE_BUSY_TIMEOUT", "0.01")
+    registry = _registry.Registry(_store.build_store(path), path)
+    channel = _registry.ApprovalChannel(
+        registry, "same-store", "revision", "digest", timedelta(minutes=5), 0,
+        lambda: None, lambda: None, lambda: None, actor="ceo",
+    )
+    approval_request = ApprovalRequest(
+        provider="codex", kind="tool", name="Bash", arguments={"command": "arbitrary-command"},
+    )
+    ticket, executor = channel._submit(approval_request, "run arbitrary command")
+
+    assert registry.decide(ticket, "rejected", "owner", "explain the risk", ceo=True)
+    decision = _rejected_decision(channel, approval_request, ticket, executor)
+
+    assert decision.message == "Rejected by ceo: explain the risk"
+
+
+def test_ceo_rejection_shared_registry_reaches_worker_with_different_job_store(
+    tmp_path, provision_bridge_approver,
+):
+    path = tmp_path / "registry.sqlite"
+    provision_bridge_approver(path)
+    worker = _registry.Registry(_store.build_store(tmp_path / "worker.sqlite"), path)
+    decider = _registry.Registry(_store.build_store(tmp_path / "operator.sqlite"), path)
+    channel = _registry.ApprovalChannel(
+        worker, "different-stores", "revision", "digest", timedelta(minutes=5), 0,
+        lambda: None, lambda: None, lambda: None, actor="ceo",
+    )
+    approval_request = ApprovalRequest(
+        provider="codex", kind="tool", name="Bash", arguments={"command": "arbitrary-command"},
+    )
+    ticket, executor = channel._submit(approval_request, "run arbitrary command")
+
+    operator_ticket = decider.inspect(ticket.approval_id)
+    assert operator_ticket is not None
+    assert decider.decide(operator_ticket, "rejected", "owner", "explain the risk", ceo=True)
+    decision = _rejected_decision(channel, approval_request, ticket, executor)
+
+    assert decision.message == "Rejected by ceo: explain the risk"
+
+
 @pytest.mark.parametrize("wrapper", ['{}', 'powershell -Command "{}"'])
 def test_real_read_only_compound_spends_one_card_per_segment(autonomy_registry, wrapper):
     cwd, registry = autonomy_registry

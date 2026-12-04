@@ -626,10 +626,14 @@ class RejectionReasonGate:
             from lazytools.code_bridge._cloud import redact
 
             reason = outcome.reason or "ticket rejected without a reason"
-            audit = re.fullmatch(
-                r"^actor=(?P<actor>ceo) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
-                reason,
-                re.S,
+            audit = (
+                re.fullmatch(
+                    r"^actor=(?P<actor>ceo) mode=\S+ class=\S+(?::\s*(?P<reason>.*))?$",
+                    reason,
+                    re.S,
+                )
+                if outcome.ceo
+                else None
             )
             actor = audit.group("actor") if audit else outcome.actor or "unknown approver"
             reason = audit.group("reason") if audit else reason

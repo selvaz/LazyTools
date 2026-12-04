@@ -31,9 +31,13 @@ class _Queue:
         self.expired.append(approval_id)
 
 
-def _channel(ticket: Any, *, consumed: bool = True) -> ApprovalChannel:
+def _channel(ticket: Any, *, consumed: bool = True, ceo_decided: bool = False) -> ApprovalChannel:
     queue = _Queue({ticket.approval_id: [ticket]})
-    registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
+    registry = SimpleNamespace(
+        queue=queue,
+        close=lambda *_args: None,
+        ceo_decided=lambda _approval_id: ceo_decided,
+    )
     channel = ApprovalChannel(
         registry,
         "job",
@@ -173,13 +177,13 @@ def test_ceo_audit_prefix_is_not_shown_to_agent(reason: str, expected: str) -> N
         reason=reason,
     )
 
-    result = _run(_channel(ticket))
+    result = _run(_channel(ticket, ceo_decided=True))
 
     assert result.message == expected
 
 
 def test_non_ceo_audit_shaped_reason_is_not_parsed() -> None:
-    reason = "actor=operator mode=supervised class=push_branch: explain the change"
+    reason = "actor=ceo mode=supervised class=push_branch: explain the change"
     ticket = SimpleNamespace(
         approval_id="operator", status="rejected", actor="owner", decision=None, reason=reason,
     )
@@ -201,7 +205,9 @@ def test_concurrent_gate_calls_keep_their_own_outcomes() -> None:
             "r2": [pending_two, rejected_two],
         }
     )
-    registry = SimpleNamespace(queue=queue, close=lambda *_args: None)
+    registry = SimpleNamespace(
+        queue=queue, close=lambda *_args: None, ceo_decided=lambda _approval_id: False,
+    )
     channel = ApprovalChannel(
         registry,
         "job",
