@@ -35,6 +35,7 @@ from lazytools.projects.task_store import transaction
 _SOURCE = "code-bridge"
 DB_ENV_VAR = "LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB"
 _CARD_AUDIT = "code-bridge:card-request:"
+_CEO_DECISION = "code-bridge:ceo-decision:"
 _request: ContextVar[ApprovalRequest] = ContextVar("bridge_approval_request")
 
 
@@ -43,6 +44,7 @@ class WaitOutcome:
     status: Literal["rejected", "expired", "closed"]
     actor: str | None = None
     reason: str | None = None
+    ceo: bool = False
 
 
 @dataclass
@@ -189,9 +191,12 @@ class Registry:
                     else:
                         mode, delegated = _coder.ceo_authority(store, ticket_class)
                         reason = _ceo_reason(verdict, mode, delegated, ticket_class, reason)
-                return queue.decide_typed_ticket(
+                decided = queue.decide_typed_ticket(
                     ticket.approval_id, credential=credential, verdict=verdict, reason=reason,
                 )
+                if decided and ceo:
+                    self.job_store.write(_CEO_DECISION + ticket.approval_id, True)
+                return decided
         if ceo:
             # Legacy tickets live in the job store and carry no class, so the CEO can only reject them.
             mode, _ = _coder.ceo_may_approve(self.path, ticket_class)
@@ -199,6 +204,10 @@ class Registry:
         if verdict == "approved":
             return bool(self.legacy.approve_ticket(ticket.approval_id, actor=actor, channel="cli"))
         return bool(self.legacy.reject_ticket(ticket.approval_id, actor=actor, channel="cli", reason=reason or "rejected"))
+
+    def ceo_decided(self, approval_id: str) -> bool:
+        """Return whether a typed ticket was resolved through CEO delegation."""
+        return self.job_store.read(_CEO_DECISION + approval_id, False) is True
 
     def initialize_credential(self, *, replace: bool = False) -> bool:
         if self.path is None:
@@ -462,7 +471,8 @@ class ApprovalChannel:
                     return consumed
                 if current.status == "rejected":
                     reason = current.decision.reason if current.decision else current.reason
-                    self._record_outcome(WaitOutcome("rejected", current.actor, reason))
+                    ceo = current.actor == "ceo" or self.registry.ceo_decided(ticket.approval_id)
+                    self._record_outcome(WaitOutcome("rejected", current.actor, reason, ceo))
                     return False
                 if current.status != "pending":
                     self._record_outcome(

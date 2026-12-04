@@ -1187,6 +1187,12 @@ and invalidates copies issued to running jobs. New writer jobs get the new
 hand. Requests without a matching card enter the normal `pending`,
 `approve`, and `reject` flow.
 
+Rejected bridge tickets return the operator's reason to Claude and to gated
+application-tool calls. Codex native command and file-change approvals are an
+exception: LazyBridge must answer the Codex app-server with `decline`, whose
+approval response has no message field, so Codex cannot receive the rejection
+reason through that native protocol.
+
 Each class applies to recognized direct commands within their native grants
 and the card's path, branch, and network restrictions. For Codex, the same
 rules apply to one literal PowerShell `-Command` or cmd.exe `/c` wrapper.
