@@ -184,6 +184,15 @@ def _configure_run_root(args: argparse.Namespace) -> int | None:
             if workspace.root is not None:
                 root = workspace.root
                 source = f"config ({_concurrency.config_path()})"
+            elif (cwd_arg := getattr(args, "cwd", None)) is not None:
+                try:
+                    cwd = Path(cwd_arg).expanduser().resolve()
+                    root = _cloud.repo_root(cwd).resolve()
+                except (OSError, ValueError, _cloud.CloudError, subprocess.TimeoutExpired) as exc:
+                    raise ValueError(f"--cwd must name a directory in a Git repository: {cwd_arg!r} ({exc})") from exc
+                # Downstream validation resolves relative paths against the selected root.
+                args.cwd = str(cwd)
+                source = "git root of --cwd"
             else:
                 root = Path.cwd().resolve()
                 source = "cwd"
@@ -324,9 +333,7 @@ def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | No
 
 def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | None) -> int:
     # Everything the child would refuse is checked HERE, where the caller sees
-    # it: a detached child's error only reaches its log file. Found live -- a
-    # --cwd outside the default root (the launcher's own cwd) died in the
-    # child with nothing but "process gone" to show for it.
+    # it: a detached child's error only reaches its log file.
     from lazytools.code_bridge import _engines
     from lazytools.connectors.code_support._claude_review import _build_root
 
@@ -952,11 +959,12 @@ def _cmd_route(args: argparse.Namespace) -> int:
             refusal = _configure_run_root(args)
             if refusal is not None:
                 return refusal
+        cwd_arg = args.cwd or "."
         if args.where in ("auto", "cloud") and args.engine == "codex":
             # Resolve against the configured root, exactly as ``run`` does.
-            cwd = Path(_engines.resolve_cwd(args.cwd, args.root)).resolve()
+            cwd = Path(_engines.resolve_cwd(cwd_arg, args.root)).resolve()
         else:
-            cwd = Path(args.cwd).expanduser().resolve()
+            cwd = Path(cwd_arg).expanduser().resolve()
         if not cwd.is_dir():
             raise ValueError(f"--cwd must name an existing directory: {cwd}")
         if args.where:
@@ -2774,7 +2782,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--root",
         default=None,
-        help="Confinement root for --cwd (default: $LAZYTOOLS_CODE_ROOT, root in code-bridge.toml, then cwd).",
+        help="Confinement root for --cwd (default: $LAZYTOOLS_CODE_ROOT, root in code-bridge.toml, "
+        "then the Git root of --cwd).",
     )
     run_p.add_argument("--json", action="store_true")
     run_p.add_argument(
@@ -2823,7 +2832,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also show where the job would run: auto explains its local-vs-cloud decision.",
     )
     _add_routing_options(route_p, required=True)
-    route_p.add_argument("--cwd", default=".", help="Repository used to resolve session history (default: cwd).")
+    route_p.add_argument("--cwd", help="Repository used to resolve session history (default: cwd).")
     route_p.add_argument("--root", default=None, help="Confinement root for placement (same rules as run).")
     route_p.add_argument("--session", default=None)
     # Same overrides as `run`, so the exact pick (bucket, provider, effort check) can be dry-run.
