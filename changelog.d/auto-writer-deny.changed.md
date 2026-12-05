@@ -1,1 +1,1 @@
-- Deny auto-mode writer escalations that have no covering card instead of opening routine owner tickets, preserve escalation reasons on remaining tickets, and give Claude jobs the per-job temporary environment.
+- Deny unknown auto-mode writer requests without opening a ticket, including unsplittable compounds and compounds with an unknown segment. Classified requests still use a card or open a ticket for the CEO or owner. Preserve escalation reasons on tickets and give Claude jobs the per-job temporary environment.
