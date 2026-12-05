@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from lazybridge import Store
 
+from lazytools.pipeline import run
 from lazytools.pipeline.local_writer import LocalWriter
 from lazytools.pipeline.writer import Base, Published, RateLimited, Stop, Transient
 
@@ -140,3 +141,51 @@ def test_poll_honors_rate_limit_on_push(local):
     with pytest.raises(RateLimited) as error:
         local.poll(RECEIPT, BASE)
     assert error.value.delay == 30
+
+
+@pytest.mark.parametrize("args", [["produce", "example", "brief.md", "--title", "Example"], ["land", "17"]])
+@pytest.mark.parametrize(("writer", "required"), [("cloud", "--cloud-environment"), ("local", "--repo-root")])
+def test_cli_validates_the_selected_writer(args, writer, required, monkeypatch, capsys):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_REPO_ROOT", raising=False)
+    writer_args = ["--writer", "local"] if writer == "local" else []
+    assert run.main([*args, *writer_args]) == run.BLOCKED
+    event = json.loads(capsys.readouterr().out)
+    assert event["status"] == "blocked"
+    assert required in event["reason"]
+
+
+def test_cli_constructs_local_writer_without_cloud_environment(monkeypatch, tmp_path):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path / "source"))
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
+    monkeypatch.setattr(run, "stored_logins", Mock())
+    monkeypatch.setattr(run, "codex_executable", Mock(side_effect=AssertionError))
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        monkeypatch.setenv(key, str(tmp_path))
+    brief = tmp_path / "brief.md"
+    brief.write_text("Add an example.", encoding="utf-8")
+    plan = Mock()
+    monkeypatch.setattr(run, "produce_plan", Mock(return_value=plan))
+    monkeypatch.setattr(run, "invoke", Mock(return_value=run.WAITING))
+    args = run.arguments([
+        "produce", "example", str(brief), "--title", "Example", "--writer", "local",
+        "--workspace", str(tmp_path),
+    ])
+    assert run.run(args) == run.WAITING
+    flow = run.produce_plan.call_args.args[0]
+    assert isinstance(flow.writer, LocalWriter)
+    assert flow.writer.repo_root == tmp_path / "source"
+    assert flow.writer.engine == "codex"
+    assert flow.writer.db == tmp_path / "bridge.sqlite"
+
+
+def test_cli_local_land_accepts_repo_flag_and_selects_opposite_reviewer(monkeypatch, tmp_path):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path / "other"))
+    args = run.arguments([
+        "land", "17", "--writer", "local", "--engine", "claude", "--repo-root", str(tmp_path),
+    ])
+    assert args.repo_root == tmp_path
+    assert args.engine == "claude"
+    assert args.reviewer == "codex"

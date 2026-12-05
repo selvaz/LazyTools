@@ -11,8 +11,6 @@ from typing import Any
 
 from lazybridge import Store
 
-from lazytools.code_bridge import _jobs, _store
-
 from .github_adapter import GitHub, ci_path, review_text, sha
 from .writer import Base, Published, Stop, Transient, command, rate_limit
 
@@ -21,6 +19,8 @@ ACTIVE = {"queued", "running", "awaiting_approval", "checkpoint"}
 
 
 def read_job(db: Path, receipt: str) -> dict[str, Any] | None:
+    from lazytools.code_bridge import _jobs, _store
+
     try:
         with _store.build_store(db) as store:
             return _jobs.find_job(store, _store.build_job_registry(store), receipt)

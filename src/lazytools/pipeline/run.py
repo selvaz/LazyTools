@@ -17,10 +17,13 @@ from typing import Never
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
 
+from lazytools.code_bridge._store import default_db_path
+
 from .github_adapter import GITHUB_LOGIN, GitHub
+from .local_writer import JOB_ID, LocalWriter
 from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_plan, produce_plan
 from .reviewers import Reviewer, qualify_reviewer, resolve_codex
-from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient
+from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient, Writer
 
 DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
 
@@ -51,7 +54,7 @@ def arguments(argv=None):
     produce.add_argument("--title", required=True)
     land = modes.add_parser("land")
     land.add_argument("pr", type=int)
-    land.add_argument("--reviewer", choices=("codex", "claude"), default="claude")
+    land.add_argument("--reviewer", choices=("codex", "claude"), help="Defaults to the other writer engine")
     land.add_argument(
         "--gate", type=Path, default=os.getenv("LAZYTOOLS_PIPELINE_GATE"),
         help="Versioned safe_merge.sh (default: LAZYTOOLS_PIPELINE_GATE)",
@@ -72,6 +75,12 @@ def arguments(argv=None):
             help="Directory holding .runs (default: LAZYTOOLS_PIPELINE_WORKSPACE or ~/.lazytools/pipeline)",
         )
     for mode in (produce, land):
+        mode.add_argument("--writer", choices=("local", "cloud"), default="cloud")
+        mode.add_argument(
+            "--repo-root", type=Path, default=os.getenv("LAZYTOOLS_PIPELINE_REPO_ROOT"),
+            help="Local source checkout (default: LAZYTOOLS_PIPELINE_REPO_ROOT)",
+        )
+        mode.add_argument("--engine", choices=("codex", "claude"), default="codex", help="Local writer engine")
         mode.add_argument(
             "--cloud-environment", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT"),
             help="Codex Cloud environment ID (default: LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT)",
@@ -86,8 +95,15 @@ def arguments(argv=None):
         parser.error("run ID must use lowercase letters, digits and hyphens (1-63 characters)")
     if args.mode == "land" and args.pr < 1:
         parser.error("PR number must be positive")
-    if args.mode == "decide" and args.sent is not None and not re.fullmatch(TASK, args.sent):
-        parser.error("--sent requires a Codex Cloud task ID")
+    if args.mode == "decide" and args.sent is not None and not re.fullmatch(f"(?:{TASK}|{JOB_ID})", args.sent):
+        parser.error("--sent requires a Codex Cloud task ID or a full code-bridge job ID")
+    if args.mode in {"produce", "land"}:
+        if args.writer == "cloud" and not args.cloud_environment:
+            raise ConfigurationError("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT for the cloud writer")
+        if args.writer == "local" and args.repo_root is None:
+            raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the local writer")
+        if args.mode == "land" and args.reviewer is None:
+            args.reviewer = "codex" if args.writer == "local" and args.engine == "claude" else "claude"
     return args
 
 
@@ -195,7 +211,14 @@ def run(args: argparse.Namespace) -> int:
     if args.mode == "decide":
         return decide(workspace, args.run, args.sent)
     producing = args.mode == "produce"
-    if not args.cloud_environment:
+    local = args.writer == "local"
+    if local:
+        repo_root = args.repo_root.expanduser().resolve()
+        if not repo_root.is_dir():
+            raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
+        if shutil.which("lazytools-code-bridge") is None:
+            raise ConfigurationError("lazytools-code-bridge was not found on PATH. Install lazytools before using the local writer")
+    elif not args.cloud_environment:
         raise ConfigurationError("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT")
     if producing:
         gate = bash = None
@@ -212,7 +235,8 @@ def run(args: argparse.Namespace) -> int:
             raise ConfigurationError("Set --gate or LAZYTOOLS_PIPELINE_GATE to an existing versioned safe_merge.sh")
         gate = args.gate.resolve()
         bash = resolve_bash(args.bash)
-    codex = resolve_codex()
+    # The local writer needs Codex only when the reviewer is Codex.
+    codex = resolve_codex() if not local or (not producing and args.reviewer == "codex") else ""
     if not producing:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
@@ -220,7 +244,8 @@ def run(args: argparse.Namespace) -> int:
     work = directory(workspace, args.mode, args.run if producing else str(args.pr))
     for key in ("TEMP", "TMP", "TMPDIR"):
         os.environ[key] = work.as_posix()
-    github = GitHub(work, gate, bash=bash)
+    engine = args.engine if local else "codex"
+    github = GitHub(work, gate, bash=bash, writer_engine=engine)
     store = Store(db=str(work / "state.sqlite"))
     try:
         if producing:
@@ -230,10 +255,17 @@ def run(args: argparse.Namespace) -> int:
             binding = {"reviewer": args.reviewer, "gate": str(github.gate)}
             task = {"pr": args.pr}
         binding["revision"] = 1
+        if local:
+            bridge_db = default_db_path().resolve()
+            binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db))
+            writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db)
         if not store.compare_and_swap("binding", None, binding) and store.read("binding") != binding:
             raise Stop("Run arguments differ from the binding saved on its first wake")
-        flow = Workflow(github, CodexCloud(codex, args.cloud_environment, github, time), store,
-                        writer_deadline=args.writer_deadline)
+        if not local:
+            writer = CodexCloud(codex, args.cloud_environment, github, time)
+        label = "Local bridge job" if local else "Cloud task"
+        flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline,
+                        writer_engine=engine, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
                 land_plan(flow, args.pr, Reviewer(args.reviewer, work, github, time)))
         return invoke(plan, store, task)
