@@ -176,7 +176,7 @@ def test_local_launch_help_distinguishes_bridge_approvals_and_verified_runtime(c
     with pytest.raises(SystemExit) as exc:
         cli.main(["run", "--help"])
     assert exc.value.code == 0
-    help_text = " ".join(capsys.readouterr().out.split()).lower()
+    help_text = " ".join(capsys.readouterr().out.split()).lower().replace("bridge- gated", "bridge-gated")
     assert "bridge-gated uses bridge approvals without a verified runtime release" in help_text
     assert "legacy is an alias for bridge-gated" in help_text
 
