@@ -266,7 +266,7 @@ class _DetachedPid(int):
 
     detach_breakaway: bool
 
-    def __new__(cls, value: int, *, detach_breakaway: bool = True) -> "_DetachedPid":
+    def __new__(cls, value: int, *, detach_breakaway: bool = True) -> _DetachedPid:
         instance = super().__new__(cls, value)
         instance.detach_breakaway = detach_breakaway
         return instance
