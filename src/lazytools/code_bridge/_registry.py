@@ -515,4 +515,5 @@ class ApprovalChannel:
             return False
         finally:
             self.registry.close(ticket, "Native approval wait ended")
-            self.on_resumed()
+            if self.accepting:
+                self.on_resumed()

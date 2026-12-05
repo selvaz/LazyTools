@@ -978,9 +978,12 @@ def run_job(
 
         # The engine subprocess inherits this process's environment: point its
         # TEMP/TMP/TMPDIR at the job's own temp dir for exactly this run.
+        pending_callbacks = False
+
         async def run_turns(agent_options: dict[str, Any]) -> RunResult:
             from lazybridge import Envelope
 
+            nonlocal pending_callbacks
             prompt = task
             turns: list[dict[str, Any]] = []
             commit_continuation = False
@@ -1028,6 +1031,7 @@ def run_job(
                     finally:
                         gate.accepting = channel.accepting = False
                         close_pending_tickets(store, job_id, "turn ended; approval no longer actionable")
+                pending_callbacks = cleanup.pending_callbacks
                 reported_model = env.metadata.model if env.metadata.model_resolved else None
                 # Claude SDK assistant messages are additive and authoritative.
                 # Fall back to the result envelope when messages are unavailable;
@@ -1145,7 +1149,17 @@ def run_job(
         with session_context as session, _tempdir.temp_env(temp_dir):
             if session is not None:
                 options["session"] = session
-            return asyncio.run(run_turns(options))
+            runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+            try:
+                return runner.run(run_turns(options))
+            finally:
+                if pending_callbacks:
+                    # TurnCleanup already closed the subprocess tree and tried
+                    # to drain callbacks. Runner.close() would wait for those
+                    # same callbacks again, this time without a deadline.
+                    runner.get_loop().close()
+                else:
+                    runner.close()
     except BaseException as exc:
         # BaseException, not Exception: Ctrl+C (KeyboardInterrupt) and a
         # cancelled asyncio task (CancelledError) both derive from

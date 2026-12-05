@@ -578,6 +578,42 @@ def test_late_cancellation_ticket_is_closed_before_continuation(workspace, monke
     assert _jobs.pending_ticket_ids(store, result.job_id) == []
 
 
+def test_terminal_cleanup_does_not_wait_twice_for_a_stuck_callback(workspace, monkeypatch):
+    original = _jobs.TurnCleanup
+
+    class ShortCleanup(original):
+        def __init__(self):
+            super().__init__(timeout=0.1)
+
+    async def turn(engine, *args, **kwargs):
+        engine.finish_turn()
+        started = asyncio.Event()
+
+        async def stuck_callback():
+            started.set()
+            while True:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    pass
+
+        callback = asyncio.create_task(stuck_callback())
+        await started.wait()
+        assert not callback.done()
+        return Envelope.error_envelope(RuntimeError("engine failed"))
+
+    def unbounded_close(_runner):
+        pytest.fail("runner waited for the callbacks after bounded cleanup")
+
+    monkeypatch.setattr(_jobs, "TurnCleanup", ShortCleanup)
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    monkeypatch.setattr(asyncio.Runner, "close", unbounded_close)
+    result = run(workspace)
+    assert result.status == "failed"
+    assert "1 callback task(s)" in result.error
+    assert not _lockfile.JobLock(_store.locks_dir(workspace.parent / "jobs.sqlite"), workspace.resolve()).path.exists()
+
+
 def test_cleanup_failure_prevents_automatic_continuation(workspace, monkeypatch):
     original = _jobs.TurnCleanup
     calls = []

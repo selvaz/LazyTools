@@ -28,6 +28,7 @@ class TurnCleanup:
         self.transports: list[tuple[asyncio.SubprocessTransport, WindowsProbeJob | None]] = []
         self.spawns: set[asyncio.Task] = set()
         self.error: str | None = None
+        self.pending_callbacks = False
         self.originals: dict[str, Any] = {}
 
     async def __aenter__(self) -> TurnCleanup:
@@ -95,6 +96,7 @@ class TurnCleanup:
                 if not live and not tasks:
                     return
                 if self.loop.time() >= deadline:
+                    self.pending_callbacks = bool(tasks)
                     self.error = f"turn cleanup incomplete: {len(live)} live subprocess(es), {len(tasks)} callback task(s)"
                     return
                 if tasks:
