@@ -64,46 +64,66 @@ class ClaudeUsage:
 
 
 
-def codex_reasoning_tokens(codex_home: Path, thread_id: str) -> int:
-    """Read the current turn's reasoning count from Codex's durable rollout.
-
-    LazyBridge 1.11 drops ``reasoningOutputTokens`` while constructing its
-    envelope. Codex writes the same cumulative counter to the thread rollout,
-    so subtract the counter immediately before the final ``task_started``
-    event. A compaction can write another ``turn_context`` during that task;
-    it is not a new usage boundary.
-    """
+def _codex_rollout_records(codex_home: Path, thread_id: str) -> list[dict[str, Any]]:
+    """Read the newest durable rollout for ``thread_id``."""
     candidates = list((codex_home / "sessions").rglob(f"*{thread_id}*.jsonl"))
     candidates.extend(codex_home.glob(f"codex-*/sessions/**/*{thread_id}*.jsonl"))
     if not candidates:
-        return 0
+        return []
     try:
         path = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
     except OSError:
-        return 0
-    baseline = latest = 0
-    seen_final_turn = False
+        return []
     try:
         with path.open(encoding="utf-8") as lines:
             records = [json.loads(line) for line in lines if line.strip()]
     except (OSError, ValueError):
-        return 0
-    turn_start = max(
-        (
-            index
-            for index, record in enumerate(records)
-            if record.get("type") == "event_msg"
-            and isinstance(record.get("payload"), dict)
-            and record["payload"].get("type") == "task_started"
-        ),
-        default=-1,
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def codex_turn_count(codex_home: Path, thread_id: str) -> int:
+    """Return the number of turns started in a Codex rollout."""
+    return sum(
+        record.get("type") == "event_msg"
+        and isinstance(record.get("payload"), dict)
+        and record["payload"].get("type") == "task_started"
+        for record in _codex_rollout_records(codex_home, thread_id)
     )
+
+
+def codex_reasoning_tokens(
+    codex_home: Path, thread_id: str, *, after_turn: int | None = None,
+) -> int:
+    """Read reasoning used by the current turn, or by turns after a snapshot.
+
+    Codex writes a cumulative counter to the thread rollout. Subtracting the
+    counter immediately before the relevant ``task_started`` event isolates
+    this invocation. A compaction can write another ``turn_context`` during
+    that task; it is not a new usage boundary.
+    """
+    records = _codex_rollout_records(codex_home, thread_id)
+    task_starts = [
+        index
+        for index, record in enumerate(records)
+        if record.get("type") == "event_msg"
+        and isinstance(record.get("payload"), dict)
+        and record["payload"].get("type") == "task_started"
+    ]
+    if after_turn is not None:
+        if len(task_starts) <= after_turn:
+            return 0
+        turn_start = task_starts[after_turn]
+    else:
+        turn_start = task_starts[-1] if task_starts else -1
     if turn_start < 0:
         # Rollouts made by older Codex versions have no task_started event.
         turn_start = max(
             (index for index, record in enumerate(records) if record.get("type") == "turn_context"),
             default=0,
         )
+    baseline = latest = 0
+    seen_final_turn = False
     for index, record in enumerate(records):
         payload = record.get("payload") if isinstance(record, dict) else None
         info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
@@ -140,4 +160,4 @@ def add_usage(total: dict[str, int], usage: dict[str, int]) -> None:
         total[name] = total.get(name, 0) + value
 
 
-__all__ = ["ClaudeUsage", "add_usage", "codex_reasoning_tokens", "envelope_usage"]
+__all__ = ["ClaudeUsage", "add_usage", "codex_reasoning_tokens", "codex_turn_count", "envelope_usage"]

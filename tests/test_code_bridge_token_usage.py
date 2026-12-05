@@ -88,32 +88,51 @@ def test_codex_reasoning_ignores_rollout_removed_during_discovery(tmp_path, monk
     assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 0
 
 
-def test_codex_failed_turn_usage_is_kept_when_a_later_call_succeeds(
+def test_resumed_codex_only_records_turns_started_by_this_invocation(
     tmp_path, monkeypatch
 ) -> None:
     fakes.install(monkeypatch)
     db_path = tmp_path / "bridge.sqlite"
     repo = tmp_path / "repo"
     repo.mkdir()
-    samples = iter((11, 7))
+    thread_id = "durable-thread"
+    rollout = tmp_path / "sessions" / f"rollout-{thread_id}.jsonl"
+    rollout.parent.mkdir()
+    records = [
+        {"type": "event_msg", "payload": {"type": "task_started"}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 11}}}},
+    ]
+    rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
 
     async def run_transport(_client, *, progress, **_kwargs):
-        progress["thread_id"] = "durable-thread"
-        if not getattr(run_transport, "failed", False):
-            run_transport.failed = True
-            raise RuntimeError("turn failed after reporting usage")
-        return SimpleNamespace(thread_id="durable-thread")
+        progress["thread_id"] = thread_id
+        call = getattr(run_transport, "call", 0)
+        run_transport.call = call + 1
+        if call == 0:
+            raise RuntimeError("startup failed before starting a turn")
+        records.extend([
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"reasoning_output_tokens": 18 if call == 1 else 23}}}},
+        ])
+        rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+        if call == 1:
+            raise RuntimeError("new turn failed after reporting usage")
+        return SimpleNamespace(thread_id=thread_id)
 
     async def run_agent(agent, prompt):
         client = agent.engine.kwargs["client"]
-        with pytest.raises(RuntimeError, match="turn failed"):
-            await client.run(progress={})
-        await client.run(progress={})
+        with pytest.raises(RuntimeError, match="startup failed"):
+            await client.run(progress={}, thread_id=thread_id)
+        with pytest.raises(RuntimeError, match="new turn failed"):
+            await client.run(progress={}, thread_id=thread_id)
+        await client.run(progress={}, thread_id=thread_id)
         return Envelope(task=prompt, payload="done")
 
     monkeypatch.setattr(CodexAppServerClient, "run", run_transport)
     monkeypatch.setattr(fakes.FakeAgent, "run", run_agent)
-    monkeypatch.setattr(_usage, "codex_reasoning_tokens", lambda *_args: next(samples))
 
     result = _jobs.run_job(
         engine_name="codex", cwd=str(repo), root=str(tmp_path), task="do it",
@@ -123,7 +142,9 @@ def test_codex_failed_turn_usage_is_kept_when_a_later_call_succeeds(
     with _store.build_store(db_path) as store:
         row = _jobs.find_job(store, _store.build_job_registry(store), result.job_id)
     assert result.status == "done", result.error
-    assert row["usage"]["reasoning_tokens"] == 18
+    # The existing 11-token turn is not charged after the startup failure;
+    # only the new failed (7) and successful (5) turns belong to this job.
+    assert row["usage"]["reasoning_tokens"] == 12
 
 
 def test_claude_usage_deduplicates_revisions_and_uses_final_output() -> None:

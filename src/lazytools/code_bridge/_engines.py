@@ -279,6 +279,13 @@ def build_codex_engine(
         async def run(self, *, progress: dict[str, Any] | None = None, **kwargs: Any) -> Any:
             engine_activity = progress.get("on_activity") if progress is not None else None
             reported_thread_id = kwargs.get("thread_id")
+            home = state_dir if launch.report is not None else Path(
+                os.environ.get("CODEX_HOME", Path.home() / ".codex")
+            )
+            initial_thread_id = reported_thread_id
+            initial_turn = (
+                _usage.codex_turn_count(home, initial_thread_id) if initial_thread_id else 0
+            )
             if on_activity is not None and progress is not None:
                 def report_activity() -> None:
                     if engine_activity is not None:
@@ -298,10 +305,12 @@ def build_codex_engine(
                 if progress is not None:
                     reported_thread_id = progress.get("thread_id") or reported_thread_id
                 if on_usage is not None and reported_thread_id:
-                    home = state_dir if launch.report is not None else Path(
-                        os.environ.get("CODEX_HOME", Path.home() / ".codex")
+                    after_turn = initial_turn if reported_thread_id == initial_thread_id else 0
+                    reasoning_tokens = _usage.codex_reasoning_tokens(
+                        home, reported_thread_id, after_turn=after_turn,
                     )
-                    on_usage({"reasoning_tokens": _usage.codex_reasoning_tokens(home, reported_thread_id)})
+                    if reasoning_tokens:
+                        on_usage({"reasoning_tokens": reasoning_tokens})
                 if on_activity is not None and progress is not None:
                     if engine_activity is None:
                         progress.pop("on_activity", None)
