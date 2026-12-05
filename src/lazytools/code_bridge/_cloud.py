@@ -84,6 +84,8 @@ from typing import Any, Protocol
 
 from lazytools.code_bridge import _cloud_place, _cloud_preflight, _concurrency, _store
 from lazytools.code_bridge._lockfile import _pid_alive
+from lazytools.code_bridge._preamble import strip_writer_preamble as _strip_writer_preamble
+from lazytools.code_bridge._preamble import with_writer_preamble as _with_writer_preamble
 
 WHERE_LOCAL = "local"
 WHERE_CLOUD = "cloud"
@@ -971,8 +973,10 @@ class CodexCloud:
                 for prompt in prompts:
                     if label in prompt.splitlines():
                         matches.add(handle)
-                    elif legacy and prompt.startswith(CLOUD_PREAMBLE) and prompt.endswith(CLOUD_REPORT_SUFFIX):
-                        brief = prompt.removeprefix(CLOUD_PREAMBLE).removesuffix(CLOUD_REPORT_SUFFIX)
+                    elif legacy and (body := _strip_writer_preamble(prompt)).startswith(CLOUD_PREAMBLE) and (
+                            body.endswith(CLOUD_REPORT_SUFFIX)):
+                        # Jobs stored before the writer preamble carry only CLOUD_PREAMBLE.
+                        brief = body.removeprefix(CLOUD_PREAMBLE).removesuffix(CLOUD_REPORT_SUFFIX)
                         if _store.brief_hash(brief) != job.get("brief_hash"):
                             continue
                         # Older submissions only have a brief hash. Check when the matching task was created.
@@ -1067,6 +1071,16 @@ CLOUD_PREAMBLE = (
     "production data of the operator's machine are reachable. Do not push to the default branch; "
     "leave your changes as this task's diff.\n\n"
 )
+
+
+def cloud_prompt(brief: str, *, writer: bool = True) -> str:
+    """The full prompt sent to a cloud agent: the one place it is composed.
+
+    Writer jobs get the shared "ask the minimum" preamble in front; reviews
+    and probes do not.
+    """
+    prompt = CLOUD_PREAMBLE + brief + CLOUD_REPORT_SUFFIX
+    return _with_writer_preamble(prompt) if writer else prompt
 
 
 def is_cloud(job: dict[str, Any] | None) -> bool:
@@ -1536,12 +1550,14 @@ def submit_job(
         _store.record_relaunch(store, job_id, brief, repo, now=float(meta["created_at"]))
     except Exception as exc:
         print(f"warning: cloud job submitted locally but its relaunch intervention could not be recorded: {exc}", file=sys.stderr)
+    # Reviews and probes are not writer jobs: they do not get the "ask the minimum" preamble.
+    writer = not (probe or (extra_meta or {}).get("review"))
     try:
         if submit_guard is not None:
             submit_guard()
         sub = _submit_with_retry(
             prov, store, config, engine,
-            dict(repo_dir=root, env_id=env_id, branch=branch, prompt=CLOUD_PREAMBLE + brief + CLOUD_REPORT_SUFFIX,
+            dict(repo_dir=root, env_id=env_id, branch=branch, prompt=cloud_prompt(brief, writer=writer),
                  job_id=job_id, db_path=db_path, routine=routine, config=config, model=chosen_model),
         )
     except BaseException as exc:
@@ -2160,6 +2176,7 @@ __all__ = [
     "DEFAULT_CLOUD_WAIT_TIMEOUT",
     "JOB_ID_RE",
     "CLOUD_PREAMBLE",
+    "cloud_prompt",
     "DEFAULT_CLOUD_CONCURRENCY",
     "PROVIDERS",
     "WHERE_CLOUD",

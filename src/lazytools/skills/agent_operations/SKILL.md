@@ -78,6 +78,24 @@ Examples use placeholders: `owner/repo`, `REPO` (a local checkout),
 9. **Close with evidence.** `lazytools-projects close-task PROJECT_ID N --check "..." --review "..." ...`
    and update the plan and Gantt. → `references/projects.md`
 
+## Writer defaults (LazyTools 0.18+)
+
+- **Auto mode + cards** is the default local writer mode since 0.18.0;
+  `run --strict` gives the previous approval profile and has no effect on a
+  cloud job (cloud commands always run outside the local gate).
+- **Explicit model choice:** `--engine` + `--model` + `--effort` bypass the
+  quota router. With `--tier`, explicit values override the router's pick and
+  the override is recorded in the job's routing record.
+- **Writer work only through the bridge** (or the dispatcher). Read-only
+  reviews are exempt.
+- **Ask the minimum.** Every writer job (local, cloud, dispatcher) gets the
+  shared preamble automatically (`docs/code-bridge.md`, "Writer preamble");
+  review and read-only jobs do not. The lead decides delegated ticket classes
+  itself and escalates only owner-only classes (credentials or secrets,
+  production, payments or external posts, default-branch pushes, merges, force
+  pushes, deletes outside the checkout, a self-contradicting brief) to the
+  human, in one batched message with a proposed default for each.
+
 ## Golden rules (always apply)
 
 Each rule has its reason; the full list of twenty working lessons, each with
@@ -100,8 +118,9 @@ its one-line why, is in `references/working-lessons.md`.
    hide a failed step.
 8. **Production needs explicit approval**, a check that nothing is running,
    a rollback line, and one verified official run after deploy.
-9. **Wait, do not poll.** Detach long jobs; wait on the process or schedule
-   a wake-up.
+9. **Wait, do not poll — and never wait unbounded.** Detach long jobs; wait on
+   the process or schedule a wake-up. Every long wait has a deadline
+   (`wait JOB_ID --timeout S`) or a monitor that reports back.
 10. **Clean up** worktrees, database copies and temp dirs — disk is a silent
     constraint.
 11. **Turn what works into structure** — code, tests, templates, skills. A

@@ -14,6 +14,7 @@ from lazybridge import Envelope
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _concurrency, _jobs, _lockfile, _progress, _store, _turn_cleanup, cli
+from lazytools.code_bridge._preamble import with_writer_preamble
 
 
 def git(repo, *args):
@@ -174,7 +175,7 @@ def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatc
     )
 
     assert result.status == "done"
-    assert calls == [("Done-when: tests pass", "claude-id-1"), (_jobs.CONTINUATION_PROMPT, "claude-id-1")]
+    assert calls == [(with_writer_preamble("Done-when: tests pass"), "claude-id-1"), (_jobs.CONTINUATION_PROMPT, "claude-id-1")]
     assert row(workspace, result)["continuations"] == 1
 
 
@@ -206,7 +207,7 @@ def test_done_with_uncommitted_file_gets_one_commit_continuation(workspace, monk
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     result = run(workspace, max_continuations=0)
 
-    assert calls == ["Done-when: tests pass", _jobs.COMMIT_CONTINUATION_PROMPT]
+    assert calls == [with_writer_preamble("Done-when: tests pass"), _jobs.COMMIT_CONTINUATION_PROMPT]
     assert result.status == "done"
     assert result.error is None
     warning = "uncommitted: 1 path(s) left after commit recovery"
@@ -237,7 +238,7 @@ def test_governed_edit_job_gets_commit_continuation(workspace, monkeypatch):
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     result = run(workspace, profile="edit", launch_mode="governed", max_continuations=0)
 
-    assert calls == ["Done-when: tests pass", _jobs.COMMIT_CONTINUATION_PROMPT]
+    assert calls == [with_writer_preamble("Done-when: tests pass"), _jobs.COMMIT_CONTINUATION_PROMPT]
     assert result.status == "done"
     assert result.error is None
     warning = "uncommitted: 1 path(s) left after commit recovery"

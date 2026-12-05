@@ -9,6 +9,7 @@ import pytest
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _freshness, cli
+from lazytools.code_bridge._preamble import with_writer_preamble
 from test_code_bridge_brief import job_count, repo, run_args  # noqa: F401  (`repo` is a fixture)
 
 ENV = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
@@ -105,7 +106,7 @@ def test_run_warns_on_stderr_and_still_launches(clone, tmp_path, monkeypatch, ca
         "or the job builds on stale code"
     ]
     assert "freshness" not in captured.out
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
 
 
 def test_require_fresh_refuses_before_any_job_exists(clone, tmp_path, monkeypatch, capsys):
@@ -122,7 +123,7 @@ def test_require_fresh_launches_when_up_to_date(clone, tmp_path, monkeypatch, ca
     script = fakes.install(monkeypatch)
     assert cli.main(run_args(tmp_path, work, "do it", "--no-brief-check", "--require-fresh")) == 0
     assert "freshness" not in capsys.readouterr().err
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
 
 
 def test_no_freshness_check_skips_the_fetch(clone, tmp_path, monkeypatch, capsys):
@@ -134,7 +135,7 @@ def test_no_freshness_check_skips_the_fetch(clone, tmp_path, monkeypatch, capsys
     )
     argv = run_args(tmp_path, work, "do it", "--no-brief-check", "--require-fresh", "--no-freshness-check")
     assert cli.main(argv) == 0
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
 
 
 def test_detached_child_does_not_repeat_the_check(clone, tmp_path, monkeypatch, capsys):

@@ -1,0 +1,207 @@
+"""Regression tests for the installed runner's configuration."""
+
+import json
+from pathlib import Path
+from subprocess import DEVNULL, CompletedProcess, TimeoutExpired
+
+import pytest
+from lazybridge import Store
+
+from lazytools.pipeline import run, waker
+from lazytools.pipeline.github_adapter import GitHub
+from lazytools.pipeline.pipeline import Workflow
+from lazytools.pipeline.writer import Stop, Transient
+
+
+def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
+    gate = tmp_path / "preview.sh"
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_BASH", "git-bash")
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", "original")
+
+    land = run.arguments(["land", "17"])
+    assert (land.workspace, land.gate, land.bash, land.cloud_environment) == (tmp_path, gate, "git-bash", "original")
+    assert land.reviewer == "claude"
+
+    other_workspace = tmp_path / "other"
+    other_gate = tmp_path / "other.sh"
+    land = run.arguments([
+        "land", "17", "--workspace", str(other_workspace), "--gate", str(other_gate),
+        "--bash", "custom-bash", "--cloud-environment", "override", "--reviewer", "codex",
+    ])
+    assert (land.workspace, land.gate, land.bash, land.cloud_environment) == (
+        other_workspace, other_gate, "custom-bash", "override",
+    )
+    assert land.reviewer == "codex"
+
+
+def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    monkeypatch.setattr(run.Path, "home", lambda: home)
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_WORKSPACE", raising=False)
+    expected = home / ".lazytools" / "pipeline"
+    for location in ("first", "second"):
+        cwd = tmp_path / location
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        assert run.arguments(["land", "17"]).workspace.resolve() == expected
+        assert run.arguments(["produce", "example", "brief.md", "--title", "Example"]).workspace.resolve() == expected
+        assert run.arguments(["decide", "example", "--not-sent"]).workspace.resolve() == expected
+
+
+def test_writer_deadline_defaults_and_overrides(monkeypatch):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", raising=False)
+    assert run.arguments(["land", "17"]).writer_deadline == 10800
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", "3600")
+    produce = ["produce", "example", "brief.md", "--title", "Example"]
+    assert run.arguments(produce).writer_deadline == 3600
+    assert run.arguments([*produce, "--writer-deadline", "20"]).writer_deadline == 20
+    with pytest.raises(SystemExit):
+        run.arguments([*produce, "--writer-deadline", "0"])
+
+
+def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(Path(run.__file__).resolve().parents[2]))
+    db = tmp_path / "other" / ".runs" / "produce" / "pending" / "state.sqlite"
+    db.parent.mkdir(parents=True)
+    key = "send:pending:0"
+    with Store(db=str(db)) as store:
+        store.write(key, {"state": "unknown"})
+    assert waker.main(["decide", "pending", "--not-sent", "--workspace", "other"]) == run.DONE
+    event = json.loads(capsys.readouterr().out)
+    assert (event["status"], event["key"], event["choice"]) == ("decided", key, "not-sent")
+    with Store(db=str(db)) as store:
+        assert store.read(key)["state"] == "not-sent"
+
+
+def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run.shutil, "which", {"git-bash": "bin/bash"}.get)
+    gate = tmp_path / "gate scripts" / "preview.sh"
+    gate.parent.mkdir()
+    gate.touch()
+    calls = []
+
+    def shell(argv, *, cwd):
+        calls.append((argv, cwd))
+        return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
+
+    github = GitHub(tmp_path, gate, bash=run.resolve_bash("git-bash"), shell=shell)
+    assert not github.gate_accepts(17, "a" * 40, 1)
+    assert calls == [([str(tmp_path / "bin" / "bash"), gate.as_posix(), "LazyTools", "17"], tmp_path)]
+
+
+def test_pipeline_rejects_windows_wsl_bash(monkeypatch, tmp_path):
+    monkeypatch.setattr(run.sys, "platform", "win32")
+    git_bash = tmp_path / "git-bash.exe"
+    monkeypatch.setattr(run.shutil, "which", {"bash": r"c:\WINDOWS\SYSTEM32\BASH.EXE", "git-bash": str(git_bash)}.get)
+    with pytest.raises(Stop, match=r"WSL.*--bash.*LAZYTOOLS_PIPELINE_BASH"):
+        run.resolve_bash(None)
+    assert run.resolve_bash("git-bash") == str(git_bash)
+
+
+def test_gate_preview_without_verdict_is_retryable(tmp_path):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+
+    def shell(argv, **kwargs):
+        return CompletedProcess(argv, 2, b"", b"could not execute GitHub CLI")
+
+    with pytest.raises(Transient, match="preview did not report a verdict"):
+        GitHub(tmp_path, gate, shell=shell).gate_accepts(17, "a" * 40, 1)
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("gate", "existing versioned safe_merge.sh"),
+    ("bash", "Bash was not found"),
+    ("reviewer", "Codex reviewer build changed"),
+])
+def test_land_setup_error_leaves_workspace_untouched(monkeypatch, tmp_path, capsys, failure, reason):
+    workspace = tmp_path / "workspace"
+    gate = tmp_path / "safe_merge.sh"
+    if failure != "gate":
+        gate.touch()
+    binary = tmp_path / "codex"
+    binary.write_bytes(b"unqualified executable")
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CODEX_SHA256", raising=False)
+    monkeypatch.setattr(run.shutil, "which", lambda _: None if failure == "bash" else str(tmp_path / "bash"))
+    monkeypatch.setattr(run, "resolve_codex", lambda: str(binary))
+    assert run.main([
+        "land", "17", "--workspace", str(workspace), "--cloud-environment", "test",
+        "--gate", str(gate), "--reviewer", "codex",
+    ]) == run.BLOCKED
+    assert reason in json.loads(capsys.readouterr().out)["reason"]
+    assert not workspace.exists()
+
+
+@pytest.mark.parametrize(("failure", "reason", "exit_code"), [
+    ("git", "Git executable was not found", run.BLOCKED),
+    ("gh", "GitHub CLI (gh) was not found", run.BLOCKED),
+    ("auth", "gh auth login --hostname github.com", run.BLOCKED),
+    ("timeout", "Timed out checking the stored GitHub CLI credential", run.WAITING),
+    ("network", "GitHub api", run.WAITING),
+])
+def test_github_preflight_separates_local_credentials_from_api_failures(
+    monkeypatch, tmp_path, capsys, failure, reason, exit_code,
+):
+    workspace = tmp_path / "workspace"
+    brief = tmp_path / "brief.md"
+    brief.write_text("Change the fixture.", encoding="utf-8")
+    monkeypatch.setattr(run.shutil, "which", lambda tool: None if tool == failure else str(tmp_path / tool))
+    monkeypatch.setattr(run, "resolve_codex", lambda: "codex")
+    environment = dict(run.os.environ, GH_TOKEN="ambient-test-token", GITHUB_TOKEN="other-test-token")
+    monkeypatch.setattr(run.os, "environ", environment)
+    calls = []
+
+    def shell(argv, **kwargs):
+        calls.append(argv)
+        assert "GH_TOKEN" not in environment
+        assert "GITHUB_TOKEN" not in environment
+        assert environment["GH_PROMPT_DISABLED"] == "1"
+        if argv[1] == "api":
+            assert failure == "network"
+            return CompletedProcess(argv, 1, b"", b"lookup api.github.com: i/o timeout")
+        assert not workspace.exists()
+        assert kwargs == {"stdout": DEVNULL, "stderr": DEVNULL, "timeout": 30}
+        if failure == "timeout":
+            raise TimeoutExpired(argv, 30)
+        return CompletedProcess(argv, int(failure == "auth"))
+
+    monkeypatch.setattr(run.subprocess, "run", shell)
+    code = run.main(["produce", "example", str(brief), "--title", "Example",
+                     "--workspace", str(workspace), "--cloud-environment", "test"])
+    assert code == exit_code
+    event = json.loads(capsys.readouterr().out)
+    assert event["status"] == ("waiting" if exit_code == run.WAITING else "blocked")
+    assert reason in event["reason"]
+    assert workspace.exists() == (failure == "network")
+    expected = [] if failure in {"git", "gh"} else [[str(tmp_path / "gh"), "auth", "token", "--hostname", "github.com"]]
+    if failure == "network":
+        expected.append(["gh", "api", "repos/selvaz/LazyTools"])
+    assert calls == expected
+
+
+def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, capsys):
+    gate = tmp_path / "safe_merge.sh"
+
+    def shell(argv, *, cwd):
+        return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
+
+    github = GitHub(tmp_path, gate, shell=shell)
+    with Store(db=str(tmp_path / "state.sqlite")) as store:
+        flow = Workflow(github, None, store)
+
+        def verify_gate(data):
+            github.gate_accepts(data["pr"], "a" * 40, 1)
+            store.write("outcome", {"status": "resumed"})
+            return data
+
+        plan = flow.plan("land", flow.step(verify_gate))
+        assert run.invoke(plan, store, {"pr": 17}) == run.BLOCKED
+        assert "safe_merge.sh is missing" in json.loads(capsys.readouterr().out)["reason"]
+        assert store.read("terminal") is None
+        gate.touch()
+        assert run.invoke(plan, store, {"pr": 17}) == run.DONE
+        assert json.loads(capsys.readouterr().out)["status"] == "resumed"
