@@ -208,7 +208,7 @@ def test_local_preflight_requires_existing_git_checkout_and_importable_bridge(mo
     assert not (tmp_path / "produce").exists() or not list((tmp_path / "produce").rglob("state.sqlite"))
     monkeypatch.setattr(run, "require_checkout", Mock())
     monkeypatch.setattr(run.importlib.util, "find_spec", lambda name: None)
-    with pytest.raises(ConfigurationError, match="lazytools.code_bridge"):
+    with pytest.raises(ConfigurationError, match=r"lazytools.code_bridge"):
         run.run(run.arguments([*base, "--repo-root", str(tmp_path)]))
 
 
