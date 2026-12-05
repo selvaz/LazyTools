@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from time import time
 
-from .writer import ConfigurationError, Stop, Transient, command, rate_limit
+from .writer import ConfigurationError, Stop, Transient, authentication_failed, command, rate_limit
 
 REPO = "selvaz/LazyTools"
 REMOTE = f"https://github.com/{REPO}.git"
+GITHUB_LOGIN = "GitHub CLI authentication failed. Renew the stored login with `gh auth login --hostname github.com`."
 REVIEW_MARKER = "<!-- independent-review v1 -->"
 EVIDENCE_LIMIT = 180_000
 PR_FIELDS = "number,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,baseRefOid,mergeable,author"
@@ -52,6 +53,10 @@ class GitHub:
             "git", "-c", f"core.hooksPath={self.root / 'no-hooks'}", "-c", "core.fsmonitor=false",
             "-c", "core.autocrlf=false", "-c", "credential.helper=!gh auth git-credential", *args,
         ], cwd=cwd or self.root, data=data, env=env)
+        if result.returncode and args[0] in {"fetch", "ls-remote", "push"}:
+            stderr = result.stderr.decode(errors="replace")
+            if authentication_failed(stderr) or ("could not read Username" in stderr and "terminal prompts disabled" in stderr):
+                raise ConfigurationError(GITHUB_LOGIN)
         if allowed is not None and result.returncode not in allowed:
             if args[0] == "apply" and PATCH_REJECTION.search(result.stderr):
                 raise Stop("Cloud patch could not be applied to the pinned source commit")
@@ -107,7 +112,10 @@ class GitHub:
     def cli(self, *args, data=b""):
         result = self.shell([self.gh, *args], cwd=self.root, data=data)
         if result.returncode:
-            if limited := rate_limit(result.stderr.decode(errors="replace"), self.clock()):
+            output = (result.stderr + b"\n" + result.stdout).decode(errors="replace")
+            if result.returncode == 4 or authentication_failed(output):
+                raise ConfigurationError(GITHUB_LOGIN)
+            if limited := rate_limit(output, self.clock()):
                 raise limited
             raise Transient(f"GitHub {' '.join(args[:2])} failed (exit {result.returncode})")
         try:
@@ -239,10 +247,14 @@ class GitHub:
         if self.gate is None or not self.gate.is_file():
             raise ConfigurationError("The configured safe_merge.sh is missing")
         result = self.shell([self.bash, self.gate.as_posix(), "LazyTools", str(number)], cwd=self.root)
+        stdout = result.stdout.decode(errors="replace")
+        summary = re.findall(r"^== \d+ item\(s\); review gate: .+$", stdout, re.M)
+        if (result.returncode != 2 or not summary) and authentication_failed(
+            stdout + "\n" + result.stderr.decode(errors="replace")
+        ):
+            raise ConfigurationError(GITHUB_LOGIN)
         if result.returncode != 2:
             raise Transient(f"Merge gate preview failed (exit {result.returncode})")
-        summary = re.findall(r"^== \d+ item\(s\); review gate: .+$",
-                             result.stdout.decode(errors="replace"), re.M)
         if not summary:
             raise Transient("Merge gate preview did not report a verdict")
         return bool(re.fullmatch(

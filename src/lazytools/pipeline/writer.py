@@ -26,6 +26,21 @@ class RateLimited(Exception):
         self.delay = delay
 
 
+AUTH_FAILURE = re.compile(
+    r"\b(?:(?:http|status(?: code)?|api error)[ :=]+401|401\s*[:(-]?\s*unauthorized|"
+    r"unauthenticated|authentication(?:_error| (?:failed|required))|requires authentication|not (?:logged|signed) in|"
+    r"bad credentials|invalid (?:credentials|api key|token)|gh auth login|(?:run|use) /login|"
+    r"(?:oauth |access |refresh )?token (?:has |is )?(?:expired|revoked|invalid)|"
+    r"(?:expired|revoked) (?:oauth |access |refresh )?token|log out and (?:log|sign) in again)\b",
+    re.I,
+)
+CODEX_LOGIN = "Codex Cloud authentication failed. Refresh the stored login with `codex login`."
+
+
+def authentication_failed(text: str) -> bool:
+    return bool(AUTH_FAILURE.search(text))
+
+
 def rate_limit(text, now):
     """Interpret quota hints without storing provider output."""
     if not re.search(r"\b429\b|rate.limit|quota|usage limit|hit your limit|retry-after:", text, re.I):
@@ -98,6 +113,8 @@ class CodexCloud:
                           "-", data=prompt.encode())
         urls = set(URL.findall(result.stdout.decode(errors="replace")))
         if result.returncode or len(urls) != 1:
+            if authentication_failed((result.stderr + b"\n" + result.stdout).decode(errors="replace")):
+                raise ConfigurationError(CODEX_LOGIN)
             throttled = result.returncode and rate_limit(result.stderr.decode(errors="replace"), self.clock())
             hint = ", throttled" if throttled else ""
             raise Stop(f"Cloud submit outcome unknown (exit {result.returncode}, {len(urls)} receipt IDs{hint})")
@@ -131,9 +148,11 @@ class CodexCloud:
         result = self.cli(action, receipt)
         is_state = action == "status" and re.match(rb"\s*\[[A-Z_]+\]", result.stdout)
         is_patch = action == "diff" and re.search(rb"^diff --git ", result.stdout, re.M)
-        output = result.stderr if is_state or is_patch else result.stdout + b"\n" + result.stderr
-        if (result.returncode or not (is_state or is_patch)) and (
-            limited := rate_limit(output.decode(errors="replace"), self.clock())
-        ):
-            raise limited
+        if result.returncode or not (is_state or is_patch):
+            output = result.stderr if is_patch else result.stdout + b"\n" + result.stderr
+            if authentication_failed(output.decode(errors="replace")):
+                raise ConfigurationError(CODEX_LOGIN)
+            quota_output = result.stderr if is_state else output
+            if limited := rate_limit(quota_output.decode(errors="replace"), self.clock()):
+                raise limited
         return result

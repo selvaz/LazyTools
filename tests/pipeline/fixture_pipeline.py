@@ -130,6 +130,8 @@ class Services:
                 return reply(f"https://chatgpt.com/codex/tasks/{task}\n".encode())
             self.append("reads", {"action": action, "id": rest[0], "now": self.now})
             if action == "status":
+                if self.scenario == "codex-login-expired":
+                    return reply(code=1, err=b"HTTP 401: access token has expired")
                 if self.scenario == "rate":
                     return reply(code=1, err=b"HTTP 429\nRetry-After: 240")
                 if self.scenario == "quota":

@@ -129,6 +129,8 @@ class Workflow:
                     if artifact.branch != base.branch:
                         raise Stop("Writer returned a different destination branch")
                     outcome = {"head": sha(artifact.head)}
+            except ConfigurationError:
+                raise
             except Stop as error:
                 outcome = {"failure": str(error)}
             else:
@@ -165,7 +167,7 @@ class Workflow:
             wait("Waiting for stable CI", view["at"] + CI_STABILITY)
         try:
             checks = self.github.ci(head)
-        except (Transient, RateLimited):
+        except (ConfigurationError, Transient, RateLimited):
             self.store.delete(view_key)
             raise
         now = self.clock()
@@ -221,7 +223,7 @@ class Workflow:
                     result = fn(data)
                     if inspect.isawaitable(result):
                         result = await result
-                except (PlanPaused, UnknownOutcome):
+                except (PlanPaused, ConfigurationError, UnknownOutcome):
                     clear_waits()
                     raise
                 clear_waits()

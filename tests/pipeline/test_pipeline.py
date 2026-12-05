@@ -187,6 +187,17 @@ class PipelineTests(unittest.TestCase):
     def test_t4_writer_error(self):
         self.assertIn("ended in ERROR", self.run_worker("produce", 3, "failed")["reason"])
 
+    def test_expired_cloud_login_resumes_the_saved_receipt_after_login(self):
+        blocked = self.run_worker("produce", 3, "codex-login-expired")
+        self.assertIn("codex login", blocked["reason"])
+        self.assertEqual(self.claim()["state"], "sent")
+        self.assertEqual(self.claim()["receipt"], "task_fake_1")
+        with Store(db=str(workdir(self.root, "produce") / "state.sqlite")) as store:
+            self.assertIsNone(store.read("terminal"))
+            self.assertIsNone(store.read("retry:poll"))
+        self.assert_produced_once()
+        self.assertEqual({row["id"] for row in self.trace("reads")}, {"task_fake_1"})
+
     def test_t4_empty_patch(self):
         self.assertIn("empty patch", self.run_worker("produce", 3, "empty")["reason"])
 

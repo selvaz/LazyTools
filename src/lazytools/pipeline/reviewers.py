@@ -20,7 +20,7 @@ from lazybridge.session import redact_secrets
 from pydantic import BaseModel, ConfigDict
 
 from .github_adapter import EVIDENCE_LIMIT, REVIEW_MARKER, write_evidence
-from .writer import ConfigurationError, Stop, Transient, command, rate_limit
+from .writer import ConfigurationError, Stop, Transient, authentication_failed, command, rate_limit
 
 FEATURES_OFF = (
     "shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "multi_agent_v2",
@@ -427,6 +427,10 @@ class Reviewer:
         if not result.ok:
             if schema_error(result.error):
                 raise InvalidVerdict("Claude native schema rejected the reply (error_max_structured_output_retries)")
+            if authentication_failed(result.error.message) or result.error.type == "AuthenticationError":
+                if self.provider == "claude":
+                    raise ConfigurationError("Claude reviewer authentication failed. Sign in with `/login` in Claude Code.")
+                raise ConfigurationError("Codex reviewer authentication failed. Refresh the stored login with `codex login`.")
             if limited := rate_limit(result.error.message, self.clock()):
                 raise limited
             if result.error.type == "ConfigurationError":
