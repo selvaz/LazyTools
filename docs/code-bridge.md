@@ -2343,5 +2343,9 @@ pipeline (the default) or one bridge job (`approach="job"`). Read-only and revie
 profiles always select a single job. The equivalent CLI commands are
 `lazytools-code-bridge delegate`, `delegate-status`, and `delegate-wait`; existing
 `run` and `dispatch` remain available and are equivalent to job-oriented delegation.
+Pipeline callers can provide the PR title with `title=` or `delegate --title`; when
+omitted, the first non-heading task line is used. Pipeline launch checks the merge
+gate and cloud environment up front, and `delegate-status` reports its live phase,
+checkpoint step, and PR number when available.
 Placement accepts `local`, `cloud`, or `auto`; strict mode is local-only. Handles
 retain only an id and kind and read the existing bridge job store or pipeline ledger.

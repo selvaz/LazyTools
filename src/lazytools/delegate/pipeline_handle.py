@@ -4,12 +4,33 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 
 def workspace() -> Path:
     return Path(os.getenv("LAZYTOOLS_PIPELINE_WORKSPACE", Path.home() / ".lazytools" / "pipeline")).expanduser()
+
+
+def _live_step(root: Path, run_id: str, sidecar: dict[str, Any]) -> str | None:
+    phase = sidecar.get("phase")
+    if phase not in {"produce", "land"}:
+        return None
+    identifier = run_id if phase == "produce" else str(sidecar.get("pr", ""))
+    state = root / phase / identifier / "state.sqlite"
+    if not state.is_file():
+        return None
+    from lazybridge import Store
+
+    try:
+        with Store(db=str(state)) as store:
+            checkpoint = store.read(f"{phase}:v2")
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    if isinstance(checkpoint, dict) and isinstance(checkpoint.get("next_step"), str):
+        return checkpoint["next_step"]
+    return None
 
 
 def pipeline_status(run_id: str) -> dict[str, Any]:
@@ -19,6 +40,8 @@ def pipeline_status(run_id: str) -> dict[str, Any]:
         try:
             sidecar = json.loads(status_path.read_text(encoding="utf-8"))
             if isinstance(sidecar, dict):
+                if step := _live_step(root, run_id, sidecar):
+                    sidecar["step"] = step
                 return {"run_id": run_id, **sidecar}
         except (OSError, ValueError):
             pass
