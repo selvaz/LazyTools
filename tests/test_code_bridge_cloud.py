@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
 import textwrap
 import time
@@ -21,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from code_bridge_test_helpers import write_python_executable
+from code_bridge_test_helpers import write_native_python_executable, write_python_executable
 from lazytools.code_bridge import _cloud, _cloud_preflight, _cloud_stop, _concurrency, _jobs, _store, cli
 from lazytools.code_bridge._concurrency import EngineSlot
 
@@ -801,6 +803,111 @@ def test_apply_runs_in_a_separate_worktree_and_does_not_push(cloud, capsys):
     # A second apply is refused rather than clobbering the first worktree.
     assert cli.main(["apply", job_id, "--db", str(cloud.db)]) == 1
     assert "already applied" in capsys.readouterr().err
+
+
+def test_apply_retry_recovers_clean_worktree_created_before_owner_marker(cloud, capsys):
+    job_id = _submit(cloud, capsys)
+    cloud.set_status("status: ready\nok\n")
+    store = _store.build_store(cloud.db)
+    job = _jobs.find_job(store, _store.build_job_registry(store), job_id)
+    branch = f"cloud/{job_id[:8]}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    # This is the exact state left if the process dies after `worktree add`
+    # and before its ownership marker is recorded.
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), job["base_commit"])
+
+    assert cli.main(["apply", job_id, "--db", str(cloud.db), "--json"]) == 0
+    outcome = json.loads(capsys.readouterr().out)
+    assert Path(outcome["worktree"]) == worktree
+    assert (worktree / "cloud_change.txt").is_file()
+
+
+def test_clean_unmarked_worktree_with_operator_commit_is_kept(cloud):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+    (worktree / "operator.txt").write_text("keep me\n", encoding="utf-8")
+    _git(worktree, "add", "operator.txt")
+    _git(worktree, "commit", "-qm", "Operator work")
+
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {shlex.quote(str(worktree))}")
+    expected = f"branch {branch} contains commits beyond.*" + re.escape(manual)
+    with pytest.raises(_cloud.CloudError, match=expected):
+        _cloud._remove_clean_unmarked_worktree(cloud.repo, worktree, branch, job_id, base)
+
+    assert worktree.is_dir()
+    assert _git(worktree, "show", "--format=", "--name-only", "HEAD") == "operator.txt"
+    assert _git(cloud.repo, "rev-parse", branch)
+
+
+@pytest.mark.parametrize("untracked_config", ["normal", "no"])
+def test_clean_unmarked_worktree_with_ignored_operator_file_is_kept(cloud, untracked_config):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+    _git(cloud.repo, "config", "status.showUntrackedFiles", untracked_config)
+    (cloud.repo / ".git" / "info" / "exclude").write_text("operator.secret\n", encoding="utf-8")
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+    (worktree / "operator.secret").write_text("keep me\n", encoding="utf-8")
+
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {shlex.quote(str(worktree))}")
+    expected = r"ignored files.*operator\.secret.*" + re.escape(manual)
+    with pytest.raises(_cloud.CloudError, match=expected):
+        _cloud._remove_clean_unmarked_worktree(cloud.repo, worktree, branch, job_id, base)
+
+    assert (worktree / "operator.secret").read_text(encoding="utf-8") == "keep me\n"
+    assert _git(cloud.repo, "rev-parse", branch) == base
+
+
+def test_branch_apply_marker_failure_removes_only_new_clean_worktree(cloud):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+
+    class Provider:
+        def apply_job(self, _store_arg, _registry, _job, **_kwargs):
+            worktree.parent.mkdir(parents=True)
+            _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+            git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
+            (git_dir / _cloud.APPLY_OWNER_FILE).mkdir()
+            return {"base": base, "source_branch": "claude/result", "output": ""}
+
+    job = {"job_id": job_id, "status": "done", "branch": "main"}
+    with pytest.raises(_cloud.CloudError, match="could not record ownership"):
+        _cloud._apply_from_branch(None, None, Provider(), job, root=cloud.repo,
+                                  worktree=worktree, branch=branch, source=None)
+
+    assert not worktree.exists()
+    assert _git(cloud.repo, "branch", "--list", branch) == ""
+
+
+def test_worktree_listing_clearly_refuses_git_older_than_2_36(cloud, tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    write_native_python_executable(
+        tools,
+        "git",
+        """import sys
+if sys.argv[-1] == "--version":
+    print("git version 2.35.9")
+    raise SystemExit(0)
+print("unknown option: -z", file=sys.stderr)
+raise SystemExit(129)
+""",
+    )
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tools), os.environ["PATH"])))
+    _cloud._git_version.cache_clear()
+    try:
+        with pytest.raises(_cloud.CloudError, match=r"Git 2\.36 or newer.*2\.35\.9"):
+            _cloud._worktree_records(cloud.repo)
+    finally:
+        _cloud._git_version.cache_clear()
 
 
 def test_fake_exec_rejects_unknown_options(cloud):

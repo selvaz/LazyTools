@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def write_python_executable(
     directory: Path,
@@ -36,6 +38,29 @@ def write_python_executable(
     launcher.write_text(f"#!{sys.executable}\n" + source, encoding="utf-8")
     launcher.chmod(0o755)
     return launcher
+
+
+def write_native_python_executable(directory: Path, name: str, source: str) -> Path:
+    """Write a Python fake that a bare ``subprocess`` call to ``name`` finds on PATH.
+
+    Windows process creation completes a bare name only with ``.exe``, so a
+    ``.cmd`` shim loses to a real executable later on PATH.  Build a native
+    launcher there, using the one bundled with pip.
+    """
+    if os.name != "nt":
+        return write_python_executable(directory, name, source)
+    try:
+        from pip._vendor.distlib.scripts import ScriptMaker
+    except ImportError:
+        pytest.skip("pip's vendored distlib is unavailable: cannot build a native launcher")
+
+    source_dir = directory / "src"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    (source_dir / name).write_text("#!python\n" + source, encoding="utf-8")
+    maker = ScriptMaker(str(source_dir), str(directory), add_launchers=True)
+    maker.executable = sys.executable
+    maker.make(name)
+    return directory / f"{name}.exe"
 
 
 def preserve_windows_shell_environment(env: dict[str, str]) -> dict[str, str]:
