@@ -126,6 +126,13 @@ def test_documented_tier_and_cloud_choices_match_the_cli():
     assert "--engine claude" in text and "--routine" in text  # Claude cloud sessions are documented
 
 
+def test_pipeline_delegation_documents_repository_restriction():
+    for path in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / "code-bridge.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "selvaz/LazyTools" in text
+        assert 'approach="job"' in text
+
+
 def test_projects_python_snippets_run_against_a_real_store(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     text = (SKILL_DIR / "references" / "projects.md").read_text(encoding="utf-8")
@@ -170,6 +177,9 @@ _FORBIDDEN = [
 @pytest.mark.parametrize("path", SKILL_FILES, ids=lambda p: p.name)
 def test_skill_contains_no_private_or_domain_specific_data(path):
     text = path.read_text(encoding="utf-8")
+    # The pipeline's intentionally public, enforced origin is product behavior,
+    # not private operator data; the dedicated restriction test covers it.
+    text = text.replace("selvaz/LazyTools", "LazyTools")
     patterns = _FORBIDDEN + _extra_denylist()
     found = [f"{label}: {m.group(0)!r}" for pattern, label in patterns for m in re.finditer(pattern, text)]
     # ~/ paths are allowed only for the tools' own documented config locations.

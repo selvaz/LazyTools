@@ -31,21 +31,22 @@ Every lifecycle command must use the same Store: default
 
 `delegate()` selects either the checkpointed draft-PR pipeline or one bridge
 job. Use the pipeline for writer → draft PR → CI → opposite-engine review →
-fixes → handoff. The lead runs the merge gate and merges. Use a job when only
-one bridge job is needed.
+fixes → handoff. The lead runs the merge gate and merges. The pipeline
+currently accepts only checkouts whose origin is `selvaz/LazyTools`; other
+repositories use `approach="job"`. Also use a job when only one bridge job is
+needed.
 
 The exact CLI forms are:
 
 ```text
 lazytools-code-bridge delegate TASK --repo REPO [--approach pipeline|job] [--where local|cloud|auto] [--profile edit-and-run|read-only|review] [--mode auto|strict] [--pr N] [--engine ENGINE] [--model MODEL] [--effort EFFORT] [--tier TIER] --title TITLE [--json]
-lazytools-code-bridge delegate-status DELEGATE_ID --kind pipeline|job [--timeout SECONDS]
+lazytools-code-bridge delegate-status DELEGATE_ID --kind pipeline|job
 lazytools-code-bridge delegate-wait DELEGATE_ID --kind pipeline|job --timeout SECONDS
 ```
 
 Always supply `--title`. `delegate-status` always emits JSON and does not take
-`--json`. Its accepted `--timeout` is not used for a status read.
-`delegate-wait --timeout` bounds the wait and returns `timed_out: true` when
-the handle is still active at the deadline.
+`--json`. `delegate-wait --timeout` bounds the wait and returns `timed_out:
+true` when the handle is still active at the deadline.
 
 The MCP signatures are
 `delegate(task, repo, approach="pipeline", where="auto",
