@@ -81,6 +81,7 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     monkeypatch.setattr(_jobs, "ticket_ttl", lambda: timedelta(seconds=30))
     script = fakes.install(monkeypatch)
     script.request_approval = True
+    script.approval_overrides = {"arguments": {"command": "git rm -- old.txt"}}
 
     thread, box = _run_in_thread(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="run a risky tool",
@@ -89,13 +90,13 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_db))
         ticket = _wait_for_one_ticket(queue, thread=thread, box=box)
-        assert ticket.request.payload["ticket_class"] == "delete_files"
         registry = _registry.Registry(_store.build_store(db), registry_db)
         assert registry.decide(ticket, "rejected", "owner", "use a safer command")
         thread.join(timeout=10)
     finally:
         assert not thread.is_alive()
 
+    assert ticket.request.payload["ticket_class"] == "delete_files"
     result = box["result"]
     assert result.status == "failed"
     assert "Rejected by owner: use a safer command" in result.error
@@ -548,8 +549,11 @@ def test_unknown_compound_writer_request(writer, monkeypatch, strict, command):
         gate = engine.kwargs["config"].approval_gate
         decision = await gate(request(repo, command))
         assert decision.action == "deny"
-        expected = "Approval ticket expired without a decision" if strict else _approvals.AUTO_WRITER_DENIAL
-        assert decision.message is not None and decision.message.startswith(expected)
+        expected = (
+            "Approval ticket expired without a decision; do not retry the same command"
+            if strict else _approvals.AUTO_WRITER_DENIAL
+        )
+        assert decision.message == expected
         return Envelope(payload="done")
 
     result = run(writer, monkeypatch, turn, strict=strict)
