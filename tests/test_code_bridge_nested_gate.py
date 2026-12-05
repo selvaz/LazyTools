@@ -53,6 +53,13 @@ async def test_read_only_bridge_command_can_run_without_ticket(command):
     assert decision.action == "allow"
 
 
+def test_untrusted_path_does_not_get_read_only_bridge_permission():
+    gate = BridgeGate(channel=NoTicket(), rules=(), writer=True)
+    request = ApprovalRequest(provider="claude-code", kind="tool", name="Bash",
+                              arguments={"command": "./lazytools-code-bridge --help"})
+    assert gate._match(request).tier == "ask"
+
+
 @pytest.mark.parametrize("command", ["echo 'lazytools-code-bridge run'", "codex cloud status abc", "claude --version"])
 def test_reading_or_printing_a_launch_surface_is_not_a_launch(command):
     assert not _nested.blocks_command(command)
