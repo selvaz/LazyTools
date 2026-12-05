@@ -19,7 +19,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1084,7 +1084,7 @@ def run_job(
                 prompt = CONTINUATION_PROMPT
             raise AssertionError("unreachable")
 
-        session_context = nullcontext()
+        session_context: AbstractContextManager[Any] = nullcontext()
         if engine_name == "codex" and launch.auto:
             from lazybridge import CallbackExporter, EventType, FilteredExporter, Session
 
