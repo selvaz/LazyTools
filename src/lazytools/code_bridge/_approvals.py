@@ -38,6 +38,8 @@ from typing import TYPE_CHECKING, Any
 from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
 from lazybridge.ext.approval import Rule, TieredGate
 
+from lazytools.code_bridge import _nested
+
 if TYPE_CHECKING:
     from lazybridge.policy import EffectivePolicy
 
@@ -675,6 +677,8 @@ class BridgeGate(TieredGate):
     legacy_callbacks: bool = False
 
     async def _decide(self, request: ApprovalRequest, rule: Rule | None) -> Any:
+        if rule is not None and rule.tier == "deny" and rule.arg_pattern == _nested.DENIAL:
+            return ApprovalDecision.deny(_nested.DENIAL), None
         if request.kind == "tool" and request.name == "Bash" and rule is not None:
             label = (
                 f"matched {rule.tier} rule: {rule.arg_pattern}"
@@ -690,18 +694,25 @@ class BridgeGate(TieredGate):
             return await super()._decide(request, rule)
 
     def _match(self, request: ApprovalRequest) -> Rule | None:
+        command = request.arguments.get("command")
+        shell = request.kind == "command" or (request.kind == "tool" and request.name == "Bash")
+        if shell and isinstance(command, str) and _nested.blocks_command(command):
+            return Rule("deny", request.name, arg_pattern=_nested.DENIAL)
         if not self.accepting:
             return Rule("deny", "*")
         if self.effective_policy is not None:
             narrowed = self._match_policy_request(request, self.effective_policy)
             if narrowed is not None:
                 return narrowed
+        if shell and isinstance(command, str) and (words := _tokenize(command.replace("\\", "/"))):
+            args = _nested.bridge_arguments([word.text for word in words])
+            if args and (args in (["--help"], ["-h"]) or args[0] in _nested.READ_COMMANDS):
+                return Rule("allow", request.name, arg_pattern="read-only bridge command")
         if self.writer and (
             request.kind in {"command", "file_change", "permissions"}
             or (request.kind == "tool" and request.name in _EDIT_TOOLS | {"Bash"})
         ):
             return Rule("ask", request.name, arg_pattern="writer approval")
-        command = request.arguments.get("command")
         if self.profile == "review" and request.kind == "tool" and request.name in {"Read", "Glob", "Grep"}:
             from lazytools.code_bridge._review_policy import review_tool_denial
 

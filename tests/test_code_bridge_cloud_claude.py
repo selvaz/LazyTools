@@ -154,8 +154,10 @@ def test_claude_jobs_disable_attribution_in_sdk_options_and_cloud_command(cc, mo
     @dataclass(frozen=True)
     class Options:
         settings: str | None = json.dumps({"permissions": {"deny": ["WebFetch"]}})
+        hooks: dict | None = None
+        env: dict | None = None
 
-    monkeypatch.setattr(AgentSdkClient, "_sdk_options", staticmethod(lambda _: Options()))
+    monkeypatch.setattr(AgentSdkClient, "_sdk_options", staticmethod(lambda _: Options(env={})))
     sdk_options = _engines._claude_client()._sdk_options(None)
     sdk_settings = json.loads(sdk_options.settings)
     assert sdk_settings["permissions"] == {"deny": ["WebFetch"]}

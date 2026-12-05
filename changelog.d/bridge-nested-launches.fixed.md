@@ -1,0 +1,1 @@
+- Deny nested bridge and provider cloud launches at the bridge approval gate and Claude shell hook. Block nested bridge CLI launches from local job environments, and include a reason in every approval ticket shown by the bridge (F121).

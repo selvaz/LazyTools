@@ -413,7 +413,7 @@ class BridgeLauncher:
 
         args = argparse.Namespace(db=self.db, registry_db=Path(self.registry_db) if self.registry_db else None)
         return [{"approval_id": ticket.approval_id, "job_id": _registry.job_ref(ticket),
-                 "gist": ticket_gist(ticket.prompt), **cli._request_detail(ticket.prompt)}
+                 "gist": ticket_gist(ticket.prompt), **cli._ticket_detail(ticket)}
                 for ticket in cli._pending_tickets(args, cli._ticket_job_store(args))]
 
     def rejected_ticket_reason(self, job: dict[str, Any]) -> str:

@@ -101,6 +101,13 @@ def job_ref(ticket: ApprovalTicket) -> str:
     return ticket.task_id
 
 
+def _filing_reason(request: ApprovalRequest) -> str:
+    reason = request.arguments.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    return f"Bridge policy requires operator approval for {request.name}."
+
+
 def recorded_path(job: dict[str, Any]) -> Path | None:
     path = job.get("registry_db")
     return Path(path) if isinstance(path, str) and path else None
@@ -400,6 +407,7 @@ class ApprovalChannel:
                 "registry": _SOURCE, "job_ref": self.job_id, "invocation_id": uuid4().hex,
                 "policy_digest": self.policy_digest, "provider": request.provider, "tool": request.name,
                 "arguments": dict(request.arguments), "rule_id": None, "ticket_class": kind,
+                "reason": _filing_reason(request),
             },
         )
         if action is not None and policy is not None:
@@ -437,6 +445,7 @@ class ApprovalChannel:
                     "policy_digest": self.policy_digest, "provider": ticket_request.provider, "tool": ticket_request.name,
                     "arguments": dict(ticket_request.arguments), "rule_id": None, "ticket_class": ticket_kind,
                     "segment_ticket_classes": segment_classes,
+                    "reason": _filing_reason(ticket_request),
                 },
             )
             ticket = None

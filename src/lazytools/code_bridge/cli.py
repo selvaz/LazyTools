@@ -48,6 +48,7 @@ from lazytools.code_bridge import (
     _freshness,
     _jobs,
     _launch,
+    _nested,
     _progress,
     _registry,
     _routing,
@@ -2149,6 +2150,14 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
     return {}
 
 
+def _ticket_detail(ticket: ApprovalTicket) -> dict[str, str | list[str]]:
+    detail = _request_detail(ticket.prompt)
+    if not detail.get("reason"):
+        filing_reason = ticket.request.payload.get("reason") if ticket.request else None
+        detail["reason"] = str(filing_reason or "Bridge policy requires operator approval for this request.")
+    return detail
+
+
 def _approval_display(value: object) -> str:
     """Render one untrusted approval value safely for a terminal.
 
@@ -2190,7 +2199,7 @@ def _cmd_pending(args: argparse.Namespace) -> int:
                     "approval_id": t.approval_id,
                     "job_id": _registry.job_ref(t),
                     "gist": ticket_gist(t.prompt),
-                    **_request_detail(t.prompt),
+                    **_ticket_detail(t),
                     "kind": t.kind,
                     "created_at": t.created_at.isoformat(),
                     "expires_at": t.expires_at.isoformat(),
@@ -2213,7 +2222,7 @@ def _cmd_pending(args: argparse.Namespace) -> int:
         return 0
     for t in tickets:
         print(f"{t.approval_id}  job={_registry.job_ref(t)[:8]}  {ticket_gist(t.prompt, max_len=120)}")
-        for key, value in _request_detail(t.prompt).items():
+        for key, value in _ticket_detail(t).items():
             if isinstance(value, list):
                 print("  files:")
                 for file in value:
@@ -3270,8 +3279,16 @@ def _utf8_output() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    inside_job = bool(os.environ.get(_nested.JOB_ENV))
+    if inside_job and _nested.blocks_bridge_args(raw_argv):
+        print(_nested.DENIAL, file=sys.stderr)
+        return 2
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    if inside_job and getattr(args, "probe_claude", False):
+        print(_nested.DENIAL, file=sys.stderr)
+        return 2
     if args.command == "cancel":
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             parser.error("cancel --timeout must be a finite positive number")
