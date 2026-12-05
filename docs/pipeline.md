@@ -383,3 +383,12 @@ The example uses the Codex review from the first T1 row. Use the original
 reviewer for any other PR. The owner gate binds the actual merge to the head it
 checked. If GitHub queues the merge, rerun the final command after GitHub
 reports the PR merged.
+
+## `delegate()`
+
+The preferred programmatic entry point is `lazytools.delegate.delegate()`. Its default
+`approach="pipeline"` starts this writer → draft PR → CI → opposite-engine review
+workflow; `pr=N` resumes the landing workflow for an existing PR. `where="local"`
+selects `LocalWriter`, `where="cloud"` selects `CodexCloud`, and `auto` reuses the
+code-bridge capacity placement decision. The returned handle supplies `status()`,
+`wait(timeout=...)`, and `result()` over the pipeline's existing workspace ledger.

@@ -43,9 +43,17 @@ QUERY_TIMEOUT = 600.0
 _JOB_REF_RE = re.compile(r"[0-9A-Za-z-]{4,64}")
 _scoped_launch: ContextVar[tuple[str, str] | None] = ContextVar("bridge_mcp_launch", default=None)
 _BRIDGE_ENV = _RUNTIME_ENV | {
-    "PYTHONPATH", "PYTHONUTF8", "CODEX_BIN", "CLAUDE_BIN", "LAZYBRIDGE_SESSIONS_FILE", "LAZYTOOLS_CODE_BRIDGE_DB",
-    "LAZYTOOLS_PROJECTS_STORE_DB", "LAZYTOOLS_CODE_BRIDGE_PROFILES", "LAZYTOOLS_CODE_BRIDGE_CONFIG",
-    "LAZYTOOLS_CODE_BRIDGE_CLAUDE_RELEASE_REPORT", "LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT",
+    "PYTHONPATH",
+    "PYTHONUTF8",
+    "CODEX_BIN",
+    "CLAUDE_BIN",
+    "LAZYBRIDGE_SESSIONS_FILE",
+    "LAZYTOOLS_CODE_BRIDGE_DB",
+    "LAZYTOOLS_PROJECTS_STORE_DB",
+    "LAZYTOOLS_CODE_BRIDGE_PROFILES",
+    "LAZYTOOLS_CODE_BRIDGE_CONFIG",
+    "LAZYTOOLS_CODE_BRIDGE_CLAUDE_RELEASE_REPORT",
+    "LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT",
 }
 
 
@@ -54,7 +62,9 @@ class CodeBridgeTools:
 
     _is_lazy_tool_provider = True  # how lazytools.mcp_server.expand_tools recognises a provider
 
-    def __init__(self, root: str | None = None, *, task_principal: str | None = None, projects_db: str | None = None) -> None:
+    def __init__(
+        self, root: str | None = None, *, task_principal: str | None = None, projects_db: str | None = None
+    ) -> None:
         self._root = str(Path(root or Path.cwd()).expanduser().resolve())
         self._task_principal = task_principal
         self._projects_db = projects_db
@@ -71,9 +81,11 @@ class CodeBridgeTools:
         )
 
         context = current_task()
-        env = job_environment(os.environ) if context is None else {
-            key: value for key, value in os.environ.items() if key.upper() in _BRIDGE_ENV
-        }
+        env = (
+            job_environment(os.environ)
+            if context is None
+            else {key: value for key, value in os.environ.items() if key.upper() in _BRIDGE_ENV}
+        )
         for key in (PRINCIPAL_ENV, MCP_POLICY_DIGEST_ENV, MCP_CODEX_ID_ENV, MCP_CODEX_KEY_ENV):
             env.pop(key, None)
         launch = _scoped_launch.get()
@@ -91,8 +103,14 @@ class CodeBridgeTools:
         if projects_db is not None:
             env["LAZYTOOLS_PROJECTS_STORE_DB"] = projects_db
         proc = subprocess.run(
-            [sys.executable, "-m", "lazytools.code_bridge", *argv], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+            [sys.executable, "-m", "lazytools.code_bridge", *argv],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=env,
         )
         return proc.returncode, proc.stdout, proc.stderr
 
@@ -118,7 +136,12 @@ class CodeBridgeTools:
                 continue
             break
         if isinstance(payload, dict):
-            return {"ok": code == 0, "exit_code": code, **payload, **({"stderr": err.strip()[:2000]} if err.strip() else {})}
+            return {
+                "ok": code == 0,
+                "exit_code": code,
+                **payload,
+                **({"stderr": err.strip()[:2000]} if err.strip() else {}),
+            }
         return {"ok": False, "exit_code": code, "error": (err or out).strip()[:2000] or f"exit code {code}"}
 
     @staticmethod
@@ -175,12 +198,25 @@ class CodeBridgeTools:
             context = current_task()
             if context is None or context.task_id != task_id or not claim_token:
                 raise PolicyDenied(operation, "A scoped bridge submission requires the authenticated task's claim.")
-            if (where not in {None, "local", "auto"} or allow_cloud or network not in {None, "off"} or launch_mode == "legacy"
-                    or tier or branch or review_of or pr is not None or open_pr or land or rebase_ok):
+            if (
+                where not in {None, "local", "auto"}
+                or allow_cloud
+                or network not in {None, "off"}
+                or launch_mode == "legacy"
+                or tier
+                or branch
+                or review_of
+                or pr is not None
+                or open_pr
+                or land
+                or rebase_ok
+            ):
                 raise PolicyDenied(operation, "This task context only admits governed local jobs with egress off.")
             if not (resolved / ".scratch").resolve().is_relative_to(parent.scratch_folder):
                 raise PolicyDenied(operation, "The bridge scratch folder is outside the task context.")
-            claimed_engine = self._check_claim(context.attempt, context.expires_at.timestamp(), task_id, claim_token, read)
+            claimed_engine = self._check_claim(
+                context.attempt, context.expires_at.timestamp(), task_id, claim_token, read
+            )
             if engine is not None and engine != claimed_engine:
                 raise PolicyDenied(operation, "The requested engine differs from the authenticated claim.")
             engine = claimed_engine
@@ -192,7 +228,9 @@ class CodeBridgeTools:
         requested = where or config.default_where
         try:
             placement = _cloud_place.decide_for_repo(
-                requested, config=config, engine=engine,
+                requested,
+                config=config,
+                engine=engine,
                 cwd=resolved if requested in ("auto", "cloud") and engine == "codex" else None,
             )
         except _cloud.CloudEnvUnmapped as exc:
@@ -205,9 +243,17 @@ class CodeBridgeTools:
         argv += ["--profile", profile, "--launch-mode", launch_mode]
         if task.strip():
             argv += ["--task", task]
-        for flag, value in (("--engine", engine), ("--tier", tier), ("--model", model), ("--branch", branch),
-                            ("--review-of", review_of), ("--network", network), ("--task-id", task_id),
-                            ("--claim-token", claim_token), ("--session", session)):
+        for flag, value in (
+            ("--engine", engine),
+            ("--tier", tier),
+            ("--model", model),
+            ("--branch", branch),
+            ("--review-of", review_of),
+            ("--network", network),
+            ("--task-id", task_id),
+            ("--claim-token", claim_token),
+            ("--session", session),
+        ):
             if value:
                 argv += [flag, str(value)]
         if placement.where == "cloud":
@@ -219,8 +265,10 @@ class CodeBridgeTools:
         else:
             argv.append("--detach")
             if pr is not None or open_pr or land or rebase_ok:
-                raise ValueError("pr / open_pr / land / rebase_ok are cloud options, but this job was placed locally "
-                                 f"({placement.reason})")
+                raise ValueError(
+                    "pr / open_pr / land / rebase_ok are cloud options, but this job was placed locally "
+                    f"({placement.reason})"
+                )
         authorize(operation, resolved)
         token = _scoped_launch.set(scoped_launch)
         try:
@@ -237,7 +285,9 @@ class CodeBridgeTools:
         principal, projects_db = self._task_settings()
         assert principal is not None
         service = ProjectTaskService(_resolve_store_db(projects_db))
-        receipt = service.local_claim(TaskPrincipal.model_validate_json(principal), task_id, claim_token, state="intent")
+        receipt = service.local_claim(
+            TaskPrincipal.model_validate_json(principal), task_id, claim_token, state="intent"
+        )
         permitted_profile = "read" if read else "edit"
         if receipt["attempt"] != attempt or receipt["requested_profile"] != permitted_profile:
             raise PolicyDenied("code_bridge_submit", "The claim attempt or profile differs from the scoped request.")
@@ -280,13 +330,59 @@ class CodeBridgeTools:
             if _cloud.is_cloud(job):
                 raise PolicyDenied(operation, "Cloud polling may perform effects outside the scoped task.")
             if context and (job.get("task_id"), job.get("task_attempt"), job.get("task_executor")) != (
-                context.task_id, context.attempt, context.actor,
+                context.task_id,
+                context.attempt,
+                context.actor,
             ):
                 raise PolicyDenied(operation, "The job does not match the authenticated task attempt.")
         if outside_root:
             exit_code = 1 if job.get("status") in ("partial", "failed", "interrupted") else 0
             return {"ok": exit_code == 0, "exit_code": exit_code, **job}
         return self._call([verb, str(job["job_id"]), "--json"], QUERY_TIMEOUT)
+
+    def delegate(
+        self,
+        task: str,
+        repo: str,
+        approach: str = "pipeline",
+        where: str = "auto",
+        profile: str = "edit-and-run",
+        mode: str = "auto",
+        pr: int | None = None,
+        engine: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        tier: str | None = None,
+    ) -> dict[str, Any]:
+        """Start a unified pipeline or single-job delegation."""
+        from lazytools.delegate import delegate
+
+        handle = delegate(
+            task,
+            repo,
+            approach=approach,
+            where=where,
+            profile=profile,
+            mode=mode,
+            pr=pr,
+            engine=engine,
+            model=model,
+            effort=effort,
+            tier=tier,
+        )
+        return {"id": handle.id, "kind": handle.kind}
+
+    def delegate_status(self, delegate_id: str, kind: str = "job") -> dict[str, Any]:
+        """Read a delegation from its existing durable store."""
+        from lazytools.delegate import Handle
+
+        return Handle(delegate_id, kind).status()
+
+    def delegate_wait(self, delegate_id: str, kind: str = "job", timeout: float | None = None) -> dict[str, Any]:
+        """Wait, bounded by timeout, for a delegation."""
+        from lazytools.delegate import Handle
+
+        return Handle(delegate_id, kind).wait(timeout)
 
     def code_bridge_status(self, job_id: str) -> dict[str, Any]:
         """One job's current record (cloud jobs are polled first)."""
@@ -297,8 +393,13 @@ class CodeBridgeTools:
         return self._query("result", job_id)
 
     def bridge_quick(
-        self, repo_root: str, task: str, checks: list[str], tier: str = "basic",
-        where: str = "local", project: str | None = None,
+        self,
+        repo_root: str,
+        task: str,
+        checks: list[str],
+        tier: str = "basic",
+        where: str = "local",
+        project: str | None = None,
     ) -> dict[str, Any]:
         """Deliver one small, low-risk change with checks and an opposite-engine review.
 
@@ -317,8 +418,18 @@ class CodeBridgeTools:
             raise PolicyDenied("bridge_quick", "The repository is outside the code root.")
         if tier not in ("basic", "writing") or where != "local":
             raise ValueError("tier must be basic or writing and where must be local")
-        argv = ["quick", "--repo-root", f"{slug}={resolved}", "--task", task, "--tier", tier,
-                "--where", where, "--json"]
+        argv = [
+            "quick",
+            "--repo-root",
+            f"{slug}={resolved}",
+            "--task",
+            task,
+            "--tier",
+            tier,
+            "--where",
+            where,
+            "--json",
+        ]
         for command in checks:
             argv += ["--check", command]
         if project:
