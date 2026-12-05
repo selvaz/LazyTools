@@ -57,7 +57,7 @@ def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="de
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     return _jobs.run_job(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="Exercise the coder hand",
-        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile,
+        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile, strict=True,
     )
 
 
@@ -74,7 +74,7 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
 
     thread, box = _run_in_thread(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="run a risky tool",
-        db_path=db, registry_db=registry_db, timeout=30,
+        db_path=db, registry_db=registry_db, timeout=30, strict=True,
     )
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_db))
