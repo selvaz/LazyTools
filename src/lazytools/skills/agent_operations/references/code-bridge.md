@@ -27,6 +27,58 @@ reference: LazyTools `docs/code-bridge.md`.
 Every lifecycle command must use the same Store: default
 `~/.lazytools/code-bridge.sqlite`, or `LAZYTOOLS_CODE_BRIDGE_DB`, or `--db`.
 
+## Unified delegation
+
+`delegate()` selects either the checkpointed draft-PR pipeline or one bridge
+job. Use the pipeline for writer → draft PR → CI → opposite-engine review →
+fixes → handoff. The lead runs the merge gate and merges. Use a job when only
+one bridge job is needed.
+
+The exact CLI forms are:
+
+```text
+lazytools-code-bridge delegate TASK --repo REPO [--approach pipeline|job] [--where local|cloud|auto] [--profile edit-and-run|read-only|review] [--mode auto|strict] [--pr N] [--engine ENGINE] [--model MODEL] [--effort EFFORT] [--tier TIER] --title TITLE [--json]
+lazytools-code-bridge delegate-status DELEGATE_ID --kind pipeline|job [--timeout SECONDS]
+lazytools-code-bridge delegate-wait DELEGATE_ID --kind pipeline|job --timeout SECONDS
+```
+
+Always supply `--title`. `delegate-status` always emits JSON and does not take
+`--json`. Its accepted `--timeout` is not used for a status read.
+`delegate-wait --timeout` bounds the wait and returns `timed_out: true` when
+the handle is still active at the deadline.
+
+The MCP signatures are
+`delegate(task, repo, approach="pipeline", where="auto",
+profile="edit-and-run", mode="auto", pr=None, engine=None, model=None,
+effort=None, tier=None, title=None, allow_cloud=False)`,
+`delegate_status(delegate_id, kind)`, and
+`delegate_wait(delegate_id, kind, timeout=None)`. MCP requires
+`allow_cloud=True` for `where="cloud"` or `where="auto"`, and refuses
+`delegate` inside a scoped task.
+
+The Python signature is
+`lazytools.delegate.delegate(task, repo, *, approach="pipeline",
+where="auto", profile="edit-and-run", mode="auto", pr=None, engine=None,
+model=None, effort=None, tier=None, title=None) -> Handle`. The returned
+handle has `id`, `kind`, `status()`, `wait(timeout=None)`, and `result()`.
+`result()` requires a terminal state.
+
+Placement accepts `local`, `cloud`, and `auto`. Read-only and review profiles
+become jobs and cannot run in the cloud. Strict mode cannot run in the cloud.
+A cloud job requires an explicit engine and refuses `model`, `effort`, and
+`tier`. A pipeline refuses `model`, `effort`, and `tier`; its cloud writer is
+Codex only. Pipeline launch checks the merge gate in
+`LAZYTOOLS_PIPELINE_GATE`. Cloud pipeline launch resolves its environment
+from the bridge repository map or
+`LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` before starting.
+
+Pipeline state is under
+`$LAZYTOOLS_PIPELINE_WORKSPACE/.runs` (default
+`~/.lazytools/pipeline/.runs`). The delegation sidecar is
+`delegate/DELEGATE_ID/status.json`; checkpoint ledgers are
+`produce/DELEGATE_ID/state.sqlite` and `land/PR/state.sqlite`. Job handles use
+the normal code-bridge Store.
+
 ## Launching
 
 ```text
@@ -210,3 +262,12 @@ could not run is an error, never a clean review.
   add `--apply` to delete.
 - Remove worktrees created by `apply` once merged
   (`git worktree remove <dir>`, then delete the branch).
+
+## Pitfalls
+
+- A job may read `done` while its process still holds the engine slot and
+  repository lock. Before relaunching, check for a live process whose command
+  line contains the job id.
+- A cloud `--land` job may read `done` without landing. Check that the PR head
+  moved. If it did not, run `lazytools-code-bridge apply JOB_ID` and land the
+  result by hand.

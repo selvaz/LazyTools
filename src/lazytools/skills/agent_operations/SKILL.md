@@ -3,7 +3,8 @@ name: agent-operations
 description: |
   Use when an LLM assistant (Claude Code, Codex or similar) leads software
   work that other coding agents carry out through LazyBridge and LazyTools:
-  delegating writes with the async code bridge (`lazytools-code-bridge run`,
+  delegating with unified `delegate` and the async code
+  bridge (`lazytools-code-bridge delegate`, `lazytools-code-bridge run`,
   `--detach`, `wait` / `wait-any`, `pending` / `approve` / `reject`,
   `--where cloud|auto` for Codex Cloud and Claude Code cloud sessions,
   `--land` and `apply`), quota-aware routing (`route`, `--tier
@@ -95,6 +96,26 @@ Examples use placeholders: `owner/repo`, `REPO` (a local checkout),
   production, payments or external posts, default-branch pushes, merges, force
   pushes, deletes outside the checkout, a self-contradicting brief) to the
   human, in one batched message with a proposed default for each.
+
+## Delegating with `delegate()`
+
+Use `approach="pipeline"` for the complete writer → draft PR → CI →
+opposite-engine review → fixes → handoff path. The pipeline does not merge;
+the lead runs the merge gate and merges. Use `approach="job"` for one bridge
+job. Read-only and review profiles become local jobs.
+
+Choose `where="local"`, `where="cloud"`, or `where="auto"`. Cloud placement
+refuses read-only or review profiles and strict mode. A cloud job also refuses
+missing `engine` and any `model`, `effort`, or `tier`. A pipeline refuses
+`model`, `effort`, and `tier`; its cloud writer is Codex only. Pipeline launch
+checks `LAZYTOOLS_PIPELINE_GATE` immediately. A cloud pipeline also needs an
+environment from the bridge repository map or
+`LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT`.
+
+Always pass `--title` so the draft PR has an intentional subject. The launch
+returns an id and kind. `delegate-status` always prints JSON and has no
+`--json` option. Use `delegate-wait --timeout SECONDS` to bound a wait. See
+`references/code-bridge.md` for the CLI, MCP, and Python forms.
 
 ## Golden rules (always apply)
 

@@ -43,7 +43,7 @@ def test_frontmatter_names_the_skill_and_describes_it():
     assert meta["name"] == SKILL_NAME == "agent-operations"
     description = _frontmatter_description(text)
     assert 200 < len(description) < 1024
-    for term in ("lazytools-code-bridge", "--review-of", "close-task", "--where cloud"):
+    for term in ("lazytools-code-bridge", "delegate", "--review-of", "close-task", "--where cloud"):
         assert term in description
 
 
@@ -110,7 +110,7 @@ def test_every_cli_command_in_the_skill_parses_against_the_real_cli():
     assert len(commands) > 30, "the extractor stopped finding commands"
     subs_used = {shlex.split(cmd)[1] for cmd in commands if cmd.startswith("lazytools-code-bridge")}
     assert {"run", "route", "wait", "pending", "approve", "reject", "result", "jobs",
-            "cancel", "apply"} <= subs_used
+            "cancel", "apply", "delegate", "delegate-status", "delegate-wait"} <= subs_used
     problems = [problem for cmd in commands for problem in _check_command(cmd)]
     assert problems == []
 
