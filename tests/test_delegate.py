@@ -206,6 +206,28 @@ def test_pipeline_worker_replaces_non_utf8_stderr_and_forces_utf8_child_io(tmp_p
     assert seen["env"]["PYTHONIOENCODING"] == "utf-8"
 
 
+def test_pipeline_worker_decodes_non_ascii_stdout_as_utf8(tmp_path, monkeypatch):
+    popen = subprocess.Popen
+    seen = {}
+
+    def non_ascii_child(args, **kwargs):
+        seen.update(kwargs)
+        return popen(
+            [
+                args[0],
+                "-c",
+                "import json; print(json.dumps({'status': 'produced', 'note': 'é'}, ensure_ascii=False))",
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(pipeline_worker.subprocess, "Popen", non_ascii_child)
+    code, event = pipeline_worker._run([], tmp_path, "produce", "run", str(tmp_path))
+
+    assert (code, event["status"], event["note"]) == (0, "produced", "é")
+    assert (seen["encoding"], seen["errors"]) == ("utf-8", "replace")
+
+
 def test_pipeline_launch_refuses_missing_gate_before_spawn(tmp_path, monkeypatch):
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_GATE", raising=False)
     monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
@@ -277,6 +299,18 @@ def test_pipeline_handle_reads_live_step_from_checkpoint(tmp_path, monkeypatch, 
         store.write(f"{phase}:v2", {"next_step": "live-step"})
 
     assert pipeline_status("run")["step"] == "live-step"
+
+
+def test_pipeline_handle_uses_sidecar_when_live_state_is_invalid(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    sidecar = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps({"status": "running", "phase": "produce", "step": "sidecar-step"}))
+    state = tmp_path / ".runs" / "produce" / "run" / "state.sqlite"
+    state.parent.mkdir(parents=True)
+    state.write_text("not a sqlite database")
+
+    assert pipeline_status("run")["step"] == "sidecar-step"
 
 
 def test_pipeline_handle_does_not_stop_at_produced_when_land_follows(tmp_path, monkeypatch):

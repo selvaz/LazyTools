@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,11 @@ def _live_step(root: Path, run_id: str, sidecar: dict[str, Any]) -> str | None:
         return None
     from lazybridge import Store
 
-    with Store(db=str(state)) as store:
-        checkpoint = store.read(f"{phase}:v2")
+    try:
+        with Store(db=str(state)) as store:
+            checkpoint = store.read(f"{phase}:v2")
+    except (OSError, ValueError, sqlite3.Error):
+        return None
     if isinstance(checkpoint, dict) and isinstance(checkpoint.get("next_step"), str):
         return checkpoint["next_step"]
     return None

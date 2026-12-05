@@ -63,6 +63,8 @@ def _run(
         process = subprocess.Popen(
             [sys.executable, "-B", "-m", "lazytools.pipeline.waker", *args],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=errors,
             env=child_environment,
