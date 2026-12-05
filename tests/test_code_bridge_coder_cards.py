@@ -568,6 +568,54 @@ def test_unknown_compound_writer_request(writer, monkeypatch, strict, command):
     else:
         assert tickets == []
         assert registry.card_audit(meta) == []
+        with _registry.registry_store(registry_db) as store:
+            assert store.items(prefix=DEFAULT_PREFIX) == []
+
+
+@pytest.mark.parametrize("command, card_commands", [
+    ("python -m venv v1", ["python -m venv v1"]),
+    ("python -B -m pytest -q", ["python -B -m pytest -q"]),
+    ("git -C . status", ["git -C . status"]),
+    ("git status && python -m venv v2", ["git status", "python -m venv v2"]),
+])
+def test_auto_writer_accepts_legacy_cards_for_unknown_requests(writer, monkeypatch, command, card_commands):
+    repo, db, registry_db, _ = writer
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        hand = gate.channel.hand
+        assert hand is not None and hand.selection is None
+        assert hand.workspace.classify(request(repo, card_commands[-1])) == "unknown"
+        assert (await gate(request(repo, command))).action == "allow"
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    assert meta["registry_ticket_ids"] == []
+    assert sorted(receipt["command"] for receipt in registry.card_audit(meta)) == sorted(card_commands)
+
+
+def test_auto_writer_denies_unknown_request_with_revoked_card(writer, monkeypatch):
+    repo, _, registry_db, _ = writer
+    unknown = request(repo, "python -m venv v1")
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        assert (await gate(unknown)).action == "allow"
+        queue = gate.channel.registry.queue
+        (receipt,) = queue.list_card_approvals()
+        assert queue.revoke_card(receipt.chain[0], credential=_credentials.load(registry_db))
+        decision = await gate(unknown)
+        assert decision.action == "deny"
+        assert decision.message == _approvals.AUTO_WRITER_DENIAL
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    with _registry.registry_store(registry_db) as store:
+        assert store.items(prefix=DEFAULT_PREFIX) == []
 
 
 def test_compound_cards_and_tickets(writer, monkeypatch):
