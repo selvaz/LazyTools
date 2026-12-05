@@ -16,7 +16,7 @@ from lazybridge.ext.approval import TieredGate
 from lazybridge.policy.codex_admission import LAUNCH_PATH, REQUIRED_PROBES
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _engines, _launch, cli
+from lazytools.code_bridge import _engines, _launch, _nested, cli
 from lazytools.code_bridge._mcp import CodeBridgeTools
 
 
@@ -201,7 +201,8 @@ def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys,
 
     run("codex", "--strict")
     assert requests[1]["approvals_reviewer"] == "user"
-    assert requests[1].get("process_options") is None
+    assert requests[1]["process_options"]["env"][_nested.JOB_ENV] == "1"
+    assert f'shell_environment_policy.set.{_nested.JOB_ENV}="1"' in requests[1]["config_overrides"]
 
 
 def test_codex_auto_push_block_covers_runtime_remote_and_direct_url(local_job, tmp_path, monkeypatch):

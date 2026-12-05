@@ -48,6 +48,7 @@ from lazytools.code_bridge import (
     _freshness,
     _jobs,
     _launch,
+    _nested,
     _progress,
     _registry,
     _routing,
@@ -1226,6 +1227,20 @@ def _kill_process_tree(pid: int, *, owns_group: bool = False) -> None:
         # Group-kill only a group the job verifiably owns (it led its own session);
         # a pipeline leader's group also holds its peers (e.g. `tee`).
         if owns_group and group == pid:
+            if os.getsid(pid) == pid:
+                # Each turn uses a child process group inside this private
+                # session. Stop those groups before stopping the worker.
+                with suppress(OSError, subprocess.SubprocessError):
+                    result = subprocess.run(["ps", "-e", "-o", "pid="], capture_output=True,
+                                            text=True, timeout=2, check=True)
+                    groups = set()
+                    for child in map(int, result.stdout.split()):
+                        with suppress(ProcessLookupError):
+                            if os.getsid(child) == pid:
+                                groups.add(os.getpgid(child))
+                    for child_group in groups - {group}:
+                        with suppress(ProcessLookupError):
+                            os.killpg(child_group, signal.SIGKILL)
             os.killpg(group, signal.SIGKILL)
             return
     except ProcessLookupError:
@@ -2185,6 +2200,14 @@ def _request_detail(prompt: str) -> dict[str, str | list[str]]:
     return {}
 
 
+def _ticket_detail(ticket: ApprovalTicket) -> dict[str, str | list[str]]:
+    detail = _request_detail(ticket.prompt)
+    if not detail.get("reason"):
+        filing_reason = ticket.request.payload.get("reason") if ticket.request else None
+        detail["reason"] = str(filing_reason or "Bridge policy requires operator approval for this request.")
+    return detail
+
+
 def _approval_display(value: object) -> str:
     """Render one untrusted approval value safely for a terminal.
 
@@ -2226,7 +2249,7 @@ def _cmd_pending(args: argparse.Namespace) -> int:
                     "approval_id": t.approval_id,
                     "job_id": _registry.job_ref(t),
                     "gist": ticket_gist(t.prompt),
-                    **_request_detail(t.prompt),
+                    **_ticket_detail(t),
                     "kind": t.kind,
                     "created_at": t.created_at.isoformat(),
                     "expires_at": t.expires_at.isoformat(),
@@ -2249,7 +2272,7 @@ def _cmd_pending(args: argparse.Namespace) -> int:
         return 0
     for t in tickets:
         print(f"{t.approval_id}  job={_registry.job_ref(t)[:8]}  {ticket_gist(t.prompt, max_len=120)}")
-        for key, value in _request_detail(t.prompt).items():
+        for key, value in _ticket_detail(t).items():
             if isinstance(value, list):
                 print("  files:")
                 for file in value:
@@ -2660,8 +2683,8 @@ def build_parser() -> argparse.ArgumentParser:
     lease.add_argument("--lease-minutes", type=int, metavar="N", help="Set the renewed lease in minutes.")
     dispatch_p.add_argument("--stale-minutes", type=int, default=_dispatch.DEFAULT_STALE_MINUTES, metavar="N",
                             help="Stop running jobs with no engine activity for this many minutes (default 10).")
-    dispatch_p.add_argument("--launch-mode", choices=("auto", "governed", "legacy"), default=None,
-                            help="Passed to every task's run (default: the run default).")
+    dispatch_p.add_argument("--launch-mode", choices=_launch.MODES, default=None,
+                            help="Passed to each local task's run. " + _launch.MODE_HELP)
     dispatch_p.add_argument("--json", action="store_true",
                             help="Print one JSON event per line with the keys wait-any events carry.")
     dispatch_p.add_argument("--land", action="store_true",
@@ -2803,7 +2826,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-continuations",
         type=int,
         default=_jobs.DEFAULT_MAX_CONTINUATIONS,
-        help="Automatic continuations after a timeout with committed/pushed progress (0-10, default: 3).",
+        help="Automatic continuations after a turn/time limit with git progress, including uncommitted writer changes "
+             "(0-10, default: 3).",
     )
     run_p.add_argument(
         "--max-turns",
@@ -2827,7 +2851,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--launch-mode",
         choices=_launch.MODES,
         default="auto",
-        help="Governed requires matching release evidence. Legacy explicitly allows an ungoverned launch.",
+        help=_launch.MODE_HELP,
     )
     run_p.add_argument("--task-id", help="Projects task ID: for a local launch paired with --claim-token; "
                        "a cloud job only records it.")
@@ -3311,8 +3335,16 @@ def _utf8_output() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    inside_job = bool(os.environ.get(_nested.JOB_ENV))
+    if inside_job and _nested.blocks_bridge_args(raw_argv):
+        print(_nested.DENIAL, file=sys.stderr)
+        return 2
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    if inside_job and getattr(args, "probe_claude", False):
+        print(_nested.DENIAL, file=sys.stderr)
+        return 2
     if args.command == "cancel":
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             parser.error("cancel --timeout must be a finite positive number")

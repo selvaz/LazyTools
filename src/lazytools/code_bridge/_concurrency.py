@@ -44,7 +44,8 @@ import sys
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -180,40 +181,8 @@ def busy_reason(engine: str, limit: int, holders: list[dict]) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@contextlib.contextmanager
-def _guard(slot_dir: Path, timeout: float = GUARD_TIMEOUT_SECONDS) -> Iterator[None]:
-    slot_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(slot_dir / GUARD_FILE), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            deadline = time.monotonic() + timeout
-            while True:
-                os.lseek(fd, 0, os.SEEK_SET)
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"could not lock {slot_dir / GUARD_FILE} within {timeout:g}s") from None
-                    time.sleep(0.01)
-            try:
-                yield
-            finally:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-
+def _guard(slot_dir: Path, timeout: float = GUARD_TIMEOUT_SECONDS) -> AbstractContextManager[None]:
+    return _lockfile.file_guard(slot_dir / GUARD_FILE, timeout)
 
 def _slot_files(slot_dir: Path, engine: str) -> list[Path]:
     return sorted(slot_dir.glob(f"{engine}-*.slot"))

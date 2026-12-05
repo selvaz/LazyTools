@@ -245,12 +245,12 @@ def iter_events(
         if ticket_job is None or ticket.approval_id in state.seen_tickets:
             continue
         state.seen_tickets[ticket.approval_id] = job_ref
-        detail = cli._request_detail(ticket.prompt)
+        detail = cli._ticket_detail(ticket)
         approval = {
             "approval_id": ticket.approval_id,
             "command": detail.get("command"),
             "summary": detail.get("summary") or ticket.prompt.splitlines()[0],
-            "reason": detail.get("reason"),
+            "reason": detail["reason"],
         }
         if include_decided:
             approval["status"] = ticket.status
