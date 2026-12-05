@@ -148,12 +148,14 @@ class ReviewerTests(unittest.IsolatedAsyncioTestCase):
         binary.write_bytes(b"candidate build")
         with binary.open("rb") as candidate:
             digest = file_digest(candidate, "sha256").hexdigest()
-        with patch.dict(os.environ, {reviewers.CODEX_SHA256_SETTING: digest.upper()}):
+        # Patch the lookup without rebuilding the Windows process environment,
+        # which would drop empty values from the Git fixture configuration.
+        with patch.object(reviewers.os, "environ", {**os.environ, reviewers.CODEX_SHA256_SETTING: digest.upper()}):
             reviewers.qualify_codex(binary)
             binary.write_bytes(b"different build")
             with self.assertRaisesRegex(Stop, "build changed"):
                 reviewers.qualify_codex(binary)
-        with (patch.dict(os.environ, {reviewers.CODEX_SHA256_SETTING: "true"}),
+        with (patch.object(reviewers.os, "environ", {**os.environ, reviewers.CODEX_SHA256_SETTING: "true"}),
               self.assertRaisesRegex(Stop, "complete SHA-256 digest")):
             reviewers.qualify_codex(binary)
 
