@@ -1,6 +1,6 @@
 # Tickets, classes and autonomy
 
-Source: `src/lazytools/code_bridge/_coder_actions.py` (`TICKET_COMMANDS`, `OWNER_CLASSES`), `_coder.py`, `autonomy_presets.toml`, `docs/code-bridge.md` "Coder approval cards" and "Autonomy modes". Verified 2026-11-29 (LazyTools `ebdba40`, v0.17.0).
+Source: `src/lazytools/code_bridge/_coder_actions.py` (`TICKET_COMMANDS`, `OWNER_CLASSES`), `_coder.py`, `autonomy_presets.toml`, `docs/code-bridge.md` "Coder approval cards" and "Autonomy modes". Classifier classes and autonomy rules verified 2026-12-05 (LazyTools `adad7fc`, v0.18.3).
 
 ## How a request is decided
 
@@ -22,8 +22,9 @@ Source: `src/lazytools/code_bridge/_coder_actions.py` (`TICKET_COMMANDS`, `OWNER
 | `workspace_tools` | directory creation, `git worktree` | sensitive: total mode only |
 | `network_other` | `git fetch`, `git ls-remote`, `git clone`, `gh` reads, `curl` | sensitive: total mode only |
 | `package_install` | `pip install`, `npm install` (isolated wheel-only installs into a new target can be delegated) | sensitive: total mode only |
-| `delete_files` | `rm`, `Remove-Item`, `git rm` outside the temp dir | sensitive; owner in `with-production` |
-| `gh_pr_merge` | `gh pr merge` | sensitive: total mode only. **As CEO, still never merge through a job** (section 7 of SKILL.md). |
+| `checkout_local` | explicit single files inside the checkout, with classifier safety checks | delegated to the CEO in supervised mode |
+| `delete_files` | deletes the classifier does not accept as `checkout_local`, including directory/glob/link/protected cases | owner-only in practice; whatever remains in this class is not CEO-approved |
+| `gh_pr_merge` | `gh pr merge` | the policy can delegate it in total mode, but the always-reject rule overrides the table. **The lead merges by hand; never approve a merge through a job in any mode** (section 7 of SKILL.md). |
 | `push_default_branch` | `git push` to the default branch | owner in `with-production`; never approve |
 | `production_task` | `schtasks`, `Start-ScheduledTask`, paths under production directories | owner in `with-production`; never approve |
 | `payment_or_external_post` | `gh pr comment`, `gh issue comment`, `gh issue create` | **always owner** (floor in every preset) |

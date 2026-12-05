@@ -1,6 +1,6 @@
 # Tools and commands: details that make a call succeed
 
-Signatures are in `equivalence.md`. This file gives what each call needs to succeed the first time, what it returns, and the common refusals. Verified on LazyTools `main` at `ebdba40` (v0.17.0), 2026-11-29.
+Signatures are in `equivalence.md`. This file gives what each call needs to succeed the first time, what it returns, and the common refusals. Tool calls, flags, return shapes, store forwarding, and defaults verified on LazyTools v0.18.3 at `adad7fc`, 2026-12-05.
 
 ## Configuration the tools read
 
@@ -9,7 +9,7 @@ Signatures are in `equivalence.md`. This file gives what each call needs to succ
 | Projects store | `LAZYTOOLS_PROJECTS_STORE_DB` (MCP `--config` key `projects_store_db`; `LAZYCEO_CEO_STORE_DB` as second choice) | MCP: **in-memory** (lost on restart); CLI registry fallback `~/.lazytools/projects.sqlite` | projects_*, dispatch_*, dispatcher |
 | Bridge job store | `LAZYTOOLS_CODE_BRIDGE_DB` / `--db` | `~/.lazytools/code-bridge.sqlite` | every bridge command and tool |
 | Approval registry | `--registry-db` (CLI) or env `LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB` (CLI and MCP; `dispatch_start` passes it on) | order: flag, env, `<db stem>.registry.sqlite` beside an explicit `--db` flag, else the projects store | tickets, cards |
-| Bridge config | `LAZYTOOLS_CODE_BRIDGE_CONFIG` | `~/.lazytools/code-bridge.toml` | `[concurrency]`, `[cloud]`, `[cloud.codex.envs]`, `[cloud.claude.routines]` |
+| Bridge config | `LAZYTOOLS_CODE_BRIDGE_CONFIG` | `~/.lazytools/code-bridge.toml`; Codex concurrency defaults to 1, set `[concurrency] codex = N` | `[concurrency]`, `[cloud]`, `[cloud.codex.envs]`, `[cloud.claude.routines]` |
 | Code root (confinement) | `LAZYTOOLS_CODE_ROOT` / `--config` `code_root` / `run --root` | process cwd | MCP code tools, `run` |
 | Lessons DB | `LAZYTOOLS_KNOWLEDGE_DB` / MCP `knowledge_db`; dispatcher `--knowledge-db` | `~/.lazytools/knowledge.sqlite` (MCP) ; dispatcher: off without the flag | lessons_*, dispatcher |
 | Projects tool profile | `LAZYTOOLS_PROJECTS_TOOLS=core|full` | `core` | which projects_* tools exist |
@@ -52,7 +52,7 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 - `projects_complete_todo`: refused on a task with a contract (use `projects_close_task`).
 - `projects_mark_landed`: task `failed`, `todo` or `cancelled` (a retired task with a cancel disposition is refused) and unclaimed, or a claim whose lease expired or whose job was cancelled; has `repo`; full 40-hex merge commit; PR merged into the default branch at that commit (checked with `gh`: needs network and `gh` auth; error `unavailable` otherwise). Returns `landing` evidence and `reopened_task_ids` (dependants released from `blocked`).
 - Unknown task keys are dropped without a finding; read the result back with `projects_get_task(project, task_id)` (core tool; fields `revision, status, checks, dependency_ids, touches, repo, requested_placement, requested_profile, requested_network, tier, title, text, acceptance_criteria`; unknown task -> error).
-- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) is the `revision` of `projects_get_task` (`"0"` only for a task that never got one) and each edit returns the new one.
+- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) is the `revision` of `projects_get_task` (tasks receive a revision when added; always read it) and each edit returns the new one.
 - `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`, `repo` (not after a dispatch), `requested_placement`, `requested_profile`, `requested_network`, `check_timeout_s`; no null values; any other key is `invalid`.
 - `projects_retire_task(project_id, task_index, expected_text, reason, disposition, superseded_by_task_index?)` (**full**): disposition `obsolete|superseded|wrong_plan`; only todo/claimed/failed; an active queue claim must be reconciled first. `projects_reopen_task(project_id, task_index, expected_text, reason)` (**full**): `failed` or retired (`cancelled`) -> `todo`, reason >= 30 characters, max 2 reopens per index.
 
@@ -74,6 +74,12 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 - `bridge_events` -> `{"events": [...], "cursor": "..."}`. Empty cursor = from now (open tickets are reported, finished jobs are not replayed). Pass back the cursor; a foreign cursor is refused. `timeout_s` 0-60.
 - `bridge_pending` / `pending --json` -> list of `{approval_id, job_id, gist, command, reason, kind, created_at, expires_at, task_id?, action_digest?}`. Decide by `approval_id`; read `command` (what will actually run).
 - `bridge_approve`/`bridge_reject`/`bridge_cancel` -> `{"ok", "exit_code", "output", "error"?}`. `ok=false` with "owner decision required" = class not delegated: leave it to the owner.
+
+## Delegation
+
+- MCP `delegate(...)` and CLI `delegate TASK --repo REPO` return an id and kind (`pipeline` or `job`). `delegate` chooses its own launch mode; `--launch-mode legacy` applies only to `run` and `dispatch`.
+- Refused combinations: strict + cloud; read-only or review profile + cloud; cloud job without an explicit engine or with model/effort/tier; pipeline with model/effort/tier; cloud pipeline writer other than Codex.
+- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Wait once with `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]`.
 
 ## Single jobs outside a project
 
@@ -103,4 +109,5 @@ Bridge tickets (`bridge_pending` / `bridge_approve` / `pending` / `approve --ceo
 | Cloud task fails "pass --branch" | the repo root is on a detached HEAD: check out the base branch |
 | Cloud landing refused "origin/... has moved ... --rebase-ok" | the dispatcher retries once by itself; if `rebase-land-failed`, `apply JOB --land --rebase-ok`, then review as usual |
 | Stop a task whose PR is already merged | `dispatch-stop --project P`; `cancel JOB --final --reason R`; `hold=True`; `projects_mark_landed` |
+| `done` job still holds a slot or repository lock | Find a live process whose command line contains the job id (`Get-CimInstance Win32_Process` on Windows; `ps -ef | grep JOB_ID` on POSIX), then stop that process tree |
 | Merge default branch into a PR head | MCP `pr_update(repo, pr)` / CLI `pr-update owner/repo#N [--json]` (statuses `up-to-date`, `updated`, `conflict`) |
