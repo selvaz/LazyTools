@@ -1715,7 +1715,7 @@ def apply_job(
     branch = branch or f"cloud/{job_id[:8]}"
     _check_branch_name(root, branch)
     managed_worktree = worktree is None
-    if managed_worktree:
+    if worktree is None:
         container = worktrees_dir(db_path).expanduser().resolve()
         worktree = (container / job_id).resolve()
         if not _inside(worktree, container) or worktree == container:
@@ -1960,7 +1960,10 @@ def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job
     branch_ref = f"refs/heads/{branch}"
     records = _worktree_records(root)
     linked = any(path == worktree for path, _fields in records[1:])
-    clean = not _git(worktree, "status", "--porcelain", check=False)
+    # Forced removal also deletes ignored files, and status.showUntrackedFiles=no would hide them.
+    status = _git(worktree, "status", "--porcelain", "--ignored", "--untracked-files=normal", check=False)
+    ignored = [line[3:] for line in status.splitlines() if line.startswith("!! ")]
+    clean = not status
     checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False)
     branch_tip = _git(root, "rev-parse", "--verify", "--quiet", branch_ref, check=False)
     if base and linked and clean and checked_out == branch_ref and branch_tip == base and _apply_owner(worktree) is None:
@@ -1970,6 +1973,9 @@ def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job
     manual = _git_at_command(root, f"worktree remove {shlex.quote(str(worktree))}")
     if branch_tip and base and branch_tip != base:
         reason = f"branch {branch} contains commits beyond base {base[:12]}; "
+    elif ignored:
+        reason = (f"it holds ignored files, which removal would delete (save them first): "
+                  f"{', '.join(repr(name) for name in ignored)}; ")
     else:
         reason = ""
     raise CloudError(

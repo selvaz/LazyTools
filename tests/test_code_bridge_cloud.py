@@ -844,6 +844,27 @@ def test_clean_unmarked_worktree_with_operator_commit_is_kept(cloud):
     assert _git(cloud.repo, "rev-parse", branch)
 
 
+@pytest.mark.parametrize("untracked_config", ["normal", "no"])
+def test_clean_unmarked_worktree_with_ignored_operator_file_is_kept(cloud, untracked_config):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    worktree.parent.mkdir(parents=True)
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+    _git(cloud.repo, "config", "status.showUntrackedFiles", untracked_config)
+    (cloud.repo / ".git" / "info" / "exclude").write_text("operator.secret\n", encoding="utf-8")
+    _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+    (worktree / "operator.secret").write_text("keep me\n", encoding="utf-8")
+
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {shlex.quote(str(worktree))}")
+    expected = r"ignored files.*operator\.secret.*" + re.escape(manual)
+    with pytest.raises(_cloud.CloudError, match=expected):
+        _cloud._remove_clean_unmarked_worktree(cloud.repo, worktree, branch, job_id, base)
+
+    assert (worktree / "operator.secret").read_text(encoding="utf-8") == "keep me\n"
+    assert _git(cloud.repo, "rev-parse", branch) == base
+
+
 def test_branch_apply_marker_failure_removes_only_new_clean_worktree(cloud):
     job_id = "deadbeef"
     branch = f"cloud/{job_id}"

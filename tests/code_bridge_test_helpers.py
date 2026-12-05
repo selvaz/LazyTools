@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def write_python_executable(
     directory: Path,
@@ -47,7 +49,10 @@ def write_native_python_executable(directory: Path, name: str, source: str) -> P
     """
     if os.name != "nt":
         return write_python_executable(directory, name, source)
-    from pip._vendor.distlib.scripts import ScriptMaker
+    try:
+        from pip._vendor.distlib.scripts import ScriptMaker
+    except ImportError:
+        pytest.skip("pip's vendored distlib is unavailable: cannot build a native launcher")
 
     source_dir = directory / "src"
     source_dir.mkdir(parents=True, exist_ok=True)
