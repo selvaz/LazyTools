@@ -35,6 +35,32 @@ def test_codex_reasoning_is_recovered_from_real_rollout_shape(tmp_path) -> None:
     rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
 
     assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 12
+    assert _usage.codex_reasoning_tokens(tmp_path, thread_id, after_turn=0) == 12
+
+
+def test_legacy_codex_resume_counts_only_the_new_turn(tmp_path) -> None:
+    thread_id = "019abc-legacy-resume"
+    rollout = tmp_path / "sessions" / f"rollout-{thread_id}.jsonl"
+    rollout.parent.mkdir()
+    records = [
+        {"type": "turn_context", "payload": {"turn_id": "earlier"}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 9}}}},
+    ]
+    rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+    after_turn = _usage.codex_turn_count(tmp_path, thread_id)
+
+    records.extend([
+        {"type": "turn_context", "payload": {"turn_id": "current"}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"reasoning_output_tokens": 15}}}},
+    ])
+    rollout.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+
+    assert after_turn == 1
+    assert _usage.codex_reasoning_tokens(
+        tmp_path, thread_id, after_turn=after_turn,
+    ) == 6
 
 
 def test_codex_reasoning_uses_turn_start_when_compaction_adds_turn_context(tmp_path) -> None:

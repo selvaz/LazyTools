@@ -84,12 +84,23 @@ def _codex_rollout_records(codex_home: Path, thread_id: str) -> list[dict[str, A
 
 def codex_turn_count(codex_home: Path, thread_id: str) -> int:
     """Return the number of turns started in a Codex rollout."""
-    return sum(
-        record.get("type") == "event_msg"
+    return len(_codex_turn_boundaries(_codex_rollout_records(codex_home, thread_id)))
+
+
+def _codex_turn_boundaries(records: list[dict[str, Any]]) -> list[int]:
+    """Locate turn boundaries across current and legacy rollout formats."""
+    task_starts = [
+        index
+        for index, record in enumerate(records)
+        if record.get("type") == "event_msg"
         and isinstance(record.get("payload"), dict)
         and record["payload"].get("type") == "task_started"
-        for record in _codex_rollout_records(codex_home, thread_id)
-    )
+    ]
+    if task_starts:
+        return task_starts
+    return [
+        index for index, record in enumerate(records) if record.get("type") == "turn_context"
+    ]
 
 
 def codex_reasoning_tokens(
@@ -98,30 +109,19 @@ def codex_reasoning_tokens(
     """Read reasoning used by the current turn, or by turns after a snapshot.
 
     Codex writes a cumulative counter to the thread rollout. Subtracting the
-    counter immediately before the relevant ``task_started`` event isolates
-    this invocation. A compaction can write another ``turn_context`` during
-    that task; it is not a new usage boundary.
+    counter immediately before the relevant turn boundary isolates this
+    invocation. Current rollouts use ``task_started``; legacy rollouts use
+    ``turn_context``. A current rollout's compaction context is therefore not
+    mistaken for a new usage boundary.
     """
     records = _codex_rollout_records(codex_home, thread_id)
-    task_starts = [
-        index
-        for index, record in enumerate(records)
-        if record.get("type") == "event_msg"
-        and isinstance(record.get("payload"), dict)
-        and record["payload"].get("type") == "task_started"
-    ]
+    turn_boundaries = _codex_turn_boundaries(records)
     if after_turn is not None:
-        if len(task_starts) <= after_turn:
+        if len(turn_boundaries) <= after_turn:
             return 0
-        turn_start = task_starts[after_turn]
+        turn_start = turn_boundaries[after_turn]
     else:
-        turn_start = task_starts[-1] if task_starts else -1
-    if turn_start < 0:
-        # Rollouts made by older Codex versions have no task_started event.
-        turn_start = max(
-            (index for index, record in enumerate(records) if record.get("type") == "turn_context"),
-            default=0,
-        )
+        turn_start = turn_boundaries[-1] if turn_boundaries else 0
     baseline = latest = 0
     seen_final_turn = False
     for index, record in enumerate(records):
@@ -137,6 +137,7 @@ def codex_reasoning_tokens(
             seen_final_turn = True
             latest = value
     return max(latest - baseline, 0) if seen_final_turn else 0
+
 
 def envelope_usage(engine: str, metadata: Any) -> dict[str, int]:
     """Read one turn's engine totals from its LazyBridge envelope metadata."""
