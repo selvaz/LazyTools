@@ -281,6 +281,8 @@ def land_plan(flow, number, reviewer):
         if not pr["headRefName"].startswith("codex/pipeline-v1-"):
             raise Stop(f"PR #{number} does not use a pipeline branch")
         if "head" in data and pr["headRefOid"] != data["head"]:
+            if pr["headRefOid"] == data["base"]["parent"]:
+                raise Transient("GitHub still reports the correction's parent as the PR head")
             raise Stop("PR head changed after the correction was published")
         return {"item": pr, "round": data.get("round", 0),
                 "run": pr["headRefName"].removeprefix("codex/pipeline-v1-")}

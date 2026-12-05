@@ -320,6 +320,23 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(self.trace("ci-reads")), 9)
         self.assertFalse(self.trace("gate-reads"))
 
+    def test_stale_pr_head_after_correction_retries_without_resubmitting(self):
+        produced = self.assert_produced_once()
+        paused = self.run_worker("land", 2, "stale-correction")
+        corrected = self.services.head(BRANCH)
+        self.assertNotEqual(produced["head"], corrected)
+        self.assertEqual(self.services.read("correction-head-seen"), corrected)
+        self.assertIn("correction's parent", paused["reason"])
+        ready = self.run_worker("land", 6, "stale-correction", int(paused["wake_at"]))
+        self.assertEqual(ready["head"], corrected)
+        self.assertEqual(len(self.trace("sends")), 2)
+
+    def test_unexpected_pr_head_after_correction_stops(self):
+        self.assert_produced_once()
+        blocked = self.run_worker("land", 3, "unexpected-correction")
+        self.assertIn("head changed after the correction", blocked["reason"])
+        self.assertFalse(self.trace("review-turns"))
+
     def test_t4_red_ci_consumes_a_correction(self):
         self.assert_produced_once()
         result = self.run_worker("land", 6, "red-once")

@@ -181,9 +181,15 @@ class Services:
         if args[1:3] == ["pr", "view"]:
             pr = self.read("pr")
             mergeable = {"unknown-merge": "UNKNOWN", "conflict": "CONFLICTING"}.get(self.scenario, "MERGEABLE")
+            head = self.head(pr["branch"])
+            if (self.scenario in {"stale-correction", "unexpected-correction"}
+                and git(self.remote, "show", f"{head}:note.txt") == "task_fake_2"
+                and not self.read("correction-head-seen")):
+                self.write("correction-head-seen", head)
+                head = git(self.remote, "rev-parse", f"{head}^") if self.scenario == "stale-correction" else "f" * 40
             return data(dict(number=17, url="https://example.invalid/pr/17", author={"login": "fixture-author"},
                              state=self.read("pr-state", "OPEN"), isDraft=True, isCrossRepository=False,
-                             headRefName=pr["branch"], headRefOid=self.head(pr["branch"]),
+                             headRefName=pr["branch"], headRefOid=head,
                              baseRefName="main", baseRefOid=self.head("main"), mergeable=mergeable))
         endpoint = args[2]
         if endpoint == "user":
@@ -193,7 +199,8 @@ class Services:
             ci_log = self.root / "ci-reads"
             previous = ci_log.read_text().splitlines() if ci_log.exists() else []
             self.append("ci-reads", head)
-            if self.scenario == "red" or (self.scenario == "red-once" and git(self.remote, "show", f"{head}:note.txt") == "task_fake_1") or (self.scenario == "red-final" and previous.count(json.dumps(head)) >= 2):
+            red_once = self.scenario in {"red-once", "stale-correction", "unexpected-correction"}
+            if self.scenario == "red" or (red_once and git(self.remote, "show", f"{head}:note.txt") == "task_fake_1") or (self.scenario == "red-final" and previous.count(json.dumps(head)) >= 2):
                 conclusion = "FAILURE"
             elif self.scenario == "neutral" and git(self.remote, "show", f"{head}:note.txt") == "task_fake_1":
                 conclusion = "NEUTRAL"
