@@ -510,7 +510,7 @@ waiting and does not cancel the job. Read that evidence before starting over.
 
 ## Timeout, workspace evidence, and cancellation
 
-### Committed progress survives turn timeouts (R12)
+### Writer progress survives turn and time limits (R12)
 
 `--timeout` is a **per-turn** budget (default 3600 seconds), including time
 spent waiting for approvals. A durable turn timeout is not itself a job
@@ -519,14 +519,16 @@ for the job's starting branch with `git ls-remote --heads origin refs/heads/BRAN
 commit SHAs and changed remote refs. These reads do not fetch or change the
 workspace. A failed snapshot is recorded as unavailable evidence, never as
 an empty baseline that would count historical commits as new work.
+At a turn or time limit, tracked changes and new, non-ignored files in a
+writer's checkout also count as progress.
 
 | Transition | Meaning |
 | --- | --- |
 | `running` → `awaiting_approval` → `running` | An ordinary ticket needs an answer |
 | `running` → `done` | The engine finished successfully |
-| Timeout with a new commit or pushed ref → `checkpoint` → `running` | Resume the same durable thread with a fresh per-turn budget |
-| Timeout without a new commit or pushed ref → `failed` | Error begins `no progress:`; dirty files alone do not count |
-| Timeout with progress after the continuation budget is spent → `partial` | Committed work is retained for review |
+| Timeout with progress → `checkpoint` → `running` | Resume the same durable thread with a fresh per-turn budget |
+| Timeout without progress → `failed` | Error begins `no progress:` |
+| Timeout with progress after the continuation budget is spent → `partial` | The checkout is retained for review |
 | Claude maximum-turns stop with progress → `checkpoint` → `running` | Handled like a timeout and resumed in the same session |
 | Claude maximum-turns stop without progress → `failed` | Error begins `no progress:` and includes the turn-limit reason |
 | Wall cap reached → `partial` after progress, otherwise `failed` | No further continuation starts |
@@ -538,10 +540,15 @@ Claude Code uses at most **60** agentic turns per invocation by default.
 Set a positive integer with `run --max-turns N`, the `max_turns` field of
 `code_bridge_submit`, or a dispatcher task's `max_turns` field. Reaching this
 limit consumes the same continuation budget as a timeout, and `--max-wall`
-still bounds the whole job.
-Each continuation sends exactly:
+still bounds the whole job. A continuation from committed or pushed progress
+with a clean checkout sends:
 
 > continue from the last commit; re-read the brief's Done-when; do not redo committed steps
+
+When a writer resumes with a dirty checkout, the prompt first asks it to
+review `git diff`, `git diff --cached`, and new files from `git status`, then
+commit the completed work itself. The result and worker log record
+`continued with uncommitted changes`.
 
 The worker keeps the same engine instance, thread/session, approval gate,
 repository lock and engine slot. A timeout closes that turn's outstanding
@@ -570,10 +577,9 @@ and pushed refs. Their JSON records include `continuations` (continuations
 started), `max_continuations`, `max_wall`, and `turns` with `turn` (initial is
 0), timestamps, durable handle, outcome, commit list and ref before/after
 SHAs. The result file retains the same history, including for `partial` jobs.
-Only the job's starting branch at origin is inspected for pushed-ref progress;
-pushes to other branches never count. Detached jobs use only local HEAD progress.
-An unavailable remote read
-still permits continuation on independently observed local commit progress.
+Pushed-ref progress comes from the job's starting branch at origin. On
+detached HEAD or when a remote read is unavailable, the bridge uses the
+local Git evidence for continuation.
 
 `run --timeout SECONDS` sets the engine request timeout for Codex or Claude
 (a positive, finite float; default **3600** seconds). It also applies to
