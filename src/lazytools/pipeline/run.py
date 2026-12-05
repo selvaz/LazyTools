@@ -18,6 +18,7 @@ from typing import Never
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
 
+from lazytools.code_bridge import _cloud
 from lazytools.code_bridge._store import default_db_path
 
 from .github_adapter import GITHUB_LOGIN, GitHub
@@ -98,7 +99,7 @@ def arguments(argv=None):
         mode.add_argument("--strict", action="store_true")
         mode.add_argument(
             "--cloud-environment", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT"),
-            help="Codex Cloud environment ID (default: LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT)",
+            help="Codex Cloud environment ID (default: environment variable or bridge repo map)",
         )
         mode.add_argument(
             "--writer-deadline", type=positive_seconds,
@@ -232,6 +233,19 @@ def require_checkout(root: Path) -> None:
         raise ConfigurationError(f"--repo-root {root} is not a usable git checkout")
 
 
+def resolve_cloud_environment(configured: str | None, repo_root: Path) -> str:
+    if configured:
+        return configured
+    try:
+        slug = _cloud.repo_slug(repo_root)
+        return _cloud.provider("codex").env_for(slug, _cloud.load_config())
+    except _cloud.CloudError:
+        raise ConfigurationError(
+            "Set --cloud-environment, LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT, "
+            "or map this repository in [cloud.codex.envs]"
+        ) from None
+
+
 def run(args: argparse.Namespace) -> int:
     workspace = args.workspace.resolve()
     if args.mode == "decide":
@@ -248,8 +262,9 @@ def run(args: argparse.Namespace) -> int:
         # The writer launches this exact interpreter module.
         if importlib.util.find_spec("lazytools.code_bridge") is None:
             raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
-    elif not args.cloud_environment:
-        raise ConfigurationError("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT")
+    else:
+        repo_root = args.repo_root.expanduser().resolve() if args.repo_root else Path.cwd()
+        args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
     if producing:
         gate = bash = None
         try:

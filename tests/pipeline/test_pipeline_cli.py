@@ -36,6 +36,39 @@ def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypat
     assert land.reviewer == "codex"
 
 
+def test_cloud_environment_flag_wins_over_bridge_map(monkeypatch, tmp_path):
+    monkeypatch.setattr(run._cloud, "load_config", lambda: pytest.fail("bridge config should not be loaded"))
+    args = run.arguments([
+        "produce", "example", "brief.md", "--title", "Example", "--cloud-environment", "from-flag",
+    ])
+    assert run.resolve_cloud_environment(args.cloud_environment, tmp_path) == "from-flag"
+
+
+def test_cloud_environment_variable_wins_over_bridge_map(monkeypatch, tmp_path):
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", "from-variable")
+    monkeypatch.setattr(run._cloud, "load_config", lambda: pytest.fail("bridge config should not be loaded"))
+    args = run.arguments(["produce", "example", "brief.md", "--title", "Example"])
+    assert run.resolve_cloud_environment(args.cloud_environment, tmp_path) == "from-variable"
+
+
+def test_cloud_environment_uses_bridge_repo_map(monkeypatch, tmp_path):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    config = run._cloud.CloudConfig(envs={"codex": {"owner/repo": "from-map"}})
+    monkeypatch.setattr(run._cloud, "load_config", lambda: config)
+    monkeypatch.setattr(run._cloud, "repo_slug", lambda root: "owner/repo")
+    args = run.arguments(["produce", "example", "brief.md", "--title", "Example"])
+    assert run.resolve_cloud_environment(args.cloud_environment, tmp_path) == "from-map"
+
+
+def test_cloud_environment_rejects_unmapped_repo(monkeypatch, tmp_path):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(run._cloud, "load_config", lambda: run._cloud.CloudConfig(envs={"codex": {}}))
+    monkeypatch.setattr(run._cloud, "repo_slug", lambda root: "owner/unmapped")
+    args = run.arguments(["produce", "example", "brief.md", "--title", "Example"])
+    with pytest.raises(run.ConfigurationError, match=r"--cloud-environment.*LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT.*cloud\.codex\.envs"):
+        run.resolve_cloud_environment(args.cloud_environment, tmp_path)
+
+
 def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path):
     home = tmp_path / "home"
     monkeypatch.setattr(run.Path, "home", lambda: home)
