@@ -1,18 +1,29 @@
-"""Recognize bridge and provider launch commands in native tool requests."""
+"""Best-effort early refusal for recognizable launch commands in tool requests.
+
+The bridge CLI's inherited job marker is the enforcement for bridge launches.
+This scanner recognizes ordinary shell syntax and is not a shell interpreter.
+"""
 
 from __future__ import annotations
 
 import re
 import shlex
+from collections import deque
 
 JOB_ENV = "LAZYTOOLS_CODE_BRIDGE_PARENT_JOB"
 DENIAL = "Nested bridge and cloud launches are blocked inside a bridge job. Read the code or use tests instead."
 LAUNCH_COMMANDS = frozenset({"run", "dispatch", "quick", "apply", "cloud", "cloud-sync", "resync"})
 READ_COMMANDS = frozenset({"status", "jobs", "result", "models"})
-_SEPARATORS = ";&|(){}\n`"
+_SEPARATORS = ";&|()\n`"
 _SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "cmd"}
-_PREFIXES = {"env", "command", "exec", "nohup", "time", "if", "then", "elif", "else", "do", "!"}
+_PREFIXES = {"env", "command", "exec", "nohup", "time", "if", "then", "elif", "else", "do", "!", "{"}
 _PYTHON = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?w?|pyw?)\Z")
+_REDIRECT = re.compile(r"(?:[0-9]+)?(<<<|<<-?|<>|<&|>>|>\||>&|[<>])|(&>>?)")
+_WORD_PART = re.compile(
+    r"""(?P<single>'[^']*')|(?P<double>"(?:\\.|[^"\\])*")"""
+    r"""|(?P<escape>\\(?:\r?\n|.))|(?P<plain>[^ \t\r\n;&|()<>`'"\\]+)""",
+)
+_DOUBLE_ESCAPE = re.compile(r"""\\(?:\r?\n|(["\\$`]))""")
 
 
 def _binary(word: str) -> str:
@@ -76,22 +87,79 @@ def _blocks_segment(argv: list[str], depth: int) -> bool:
     return False
 
 
+def _read_word(command: str, start: int, *, delimiter: bool) -> tuple[str, int]:
+    """Consume one shell word, including any quoted or escaped parts."""
+    parts = []
+    end = start
+    while match := _WORD_PART.match(command, end):
+        part = match[0]
+        if match.lastgroup == "single":
+            part = part[1:-1]
+        elif match.lastgroup == "double":
+            part = _DOUBLE_ESCAPE.sub(r"\1", part[1:-1])
+        elif match.lastgroup == "escape":
+            if part.endswith("\n"):
+                part = ""
+            elif delimiter or not part[1].isalnum():
+                part = part[1:]
+            # Keep backslashes in Windows executable paths.
+        parts.append(part)
+        end = match.end()
+    return "".join(parts), end
+
+
+def _skip_heredocs(command: str, start: int, heredocs: deque[tuple[str, bool]]) -> int:
+    """Skip the bodies queued on a command line in redirection order."""
+    while heredocs:
+        delimiter, strip_tabs = heredocs.popleft()
+        while start < len(command):
+            end = command.find("\n", start)
+            if end < 0:
+                end = len(command)
+            content = command[start:end].removesuffix("\r")
+            start = end + 1
+            if (content.lstrip("\t") if strip_tabs else content) == delimiter:
+                break
+    return start
+
+
 def blocks_command(command: str, *, depth: int = 0) -> bool:
-    # Scan executable positions. Quoted data passed to an ordinary command
-    # (e.g. echo) is distinct from a literal payload passed to a shell.
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=_SEPARATORS)
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.escape = ""  # Keep Windows executable paths intact.
+    """Scan command positions and resume after comments and heredoc delimiters."""
     segment: list[str] = []
-    try:
-        for word in lexer:
-            if word and all(char in _SEPARATORS for char in word):
-                if _blocks_segment(segment, depth):
-                    return True
-                segment = []
-            else:
+    heredocs: deque[tuple[str, bool]] = deque()
+    redirect: str | None = None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char in " \t\r":
+            i += 1
+        elif command.startswith(("\\\n", "\\\r\n"), i):
+            i += 3 if command[i + 1] == "\r" else 2
+        elif char == "#":
+            # We only enter this branch between words. Leave the line break
+            # for the command separator and any queued heredocs.
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+        elif match := _REDIRECT.match(command, i):
+            redirect = match[1] or match[2]
+            i = match.end()
+        elif char in _SEPARATORS:
+            if _blocks_segment(segment, depth):
+                return True
+            segment = []
+            redirect = None
+            i += 1
+            if char == "\n" and heredocs:
+                i = _skip_heredocs(command, i, heredocs)
+        else:
+            is_heredoc = redirect in {"<<", "<<-"}
+            word, end = _read_word(command, i, delimiter=is_heredoc)
+            if end == i:
+                return False  # Incomplete syntax falls through to the ordinary approval policy.
+            if is_heredoc:
+                heredocs.append((word, redirect == "<<-"))
+            elif redirect is None:
                 segment.append(word)
-    except ValueError:
-        pass  # The normal approval policy still handles malformed syntax.
+            redirect = None
+            i = end
     return _blocks_segment(segment, depth)

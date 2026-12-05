@@ -30,6 +30,12 @@ class NoTicket:
     "echo ready && bash -lc 'codex cloud exec --env test'",
     "cmd.exe /c claude --cloud test",
     "git status; claude -p --cloud test",
+    "cd repo # go\nlazytools-code-bridge run y",
+    "git status # check\r\ncodex cloud exec x",
+    "echo a#b; codex cloud exec x",
+    "echo 'a # b' # comment\nclaude --cloud x",
+    "cat <<EOF # docs\nordinary text\nEOF\ncodex cloud exec x",
+    "cat <<'EOF'; claude --cloud x\nordinary text\nEOF",
 ])
 async def test_nested_launch_hard_denial_precedes_tickets(kind, name, command):
     gate = BridgeGate(channel=NoTicket(), rules=(), writer=True)
@@ -67,7 +73,19 @@ def test_untrusted_invocation_does_not_get_read_only_bridge_permission(command, 
     assert gate._match(request).tier != "allow"
 
 
-@pytest.mark.parametrize("command", ["echo 'lazytools-code-bridge run'", "codex cloud status abc", "claude --version"])
+@pytest.mark.parametrize("command", [
+    "echo 'lazytools-code-bridge run'",
+    "echo ';' codex cloud exec x",
+    "echo '<<EOF'; git status",
+    "echo text # ; codex cloud exec x\n git status",
+    "cat > docs/x.md <<'EOF'\nlazytools-code-bridge run --detach\nEOF",
+    "git commit -F - <<EOF\nlazytools-code-bridge run now queues\nEOF",
+    "cat <<-\"FIRST\" 3<<'SECOND END'\n\tclaude --cloud x\n\tFIRST\ncodex cloud exec x\nSECOND END",
+    "cat <<'EOF'\n'unterminated quote in prose\nclaude --cloud x\nEOF\n# codex cloud exec x",
+    "bash <<'EOF'\nlazytools-code-bridge run x\nEOF",
+    "codex cloud status abc",
+    "claude --version",
+])
 def test_reading_or_printing_a_launch_surface_is_not_a_launch(command):
     assert not _nested.blocks_command(command)
 
@@ -107,6 +125,14 @@ def test_inherited_job_marker_blocks_cli_launch_but_keeps_help_and_reads(tmp_pat
         cli.main(["run", "--help"])
     assert exc.value.code == 0
     assert cli.main(["jobs", "--all", "--json", *db]) == 0
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_inherited_job_marker_blocks_bridge_cloud_entry_point(engine, monkeypatch, capsys):
+    monkeypatch.setenv(_nested.JOB_ENV, "1")
+    monkeypatch.setattr(cli, "_cmd_run_cloud", lambda _: pytest.fail("nested run reached cloud launcher"))
+    assert cli.main(["run", "--where", "cloud", "--engine", engine, "--allow-cloud", "--task", "nested"]) == 2
+    assert _nested.DENIAL in capsys.readouterr().err
 
 
 def test_legacy_ticket_without_provider_reason_gets_a_reason(tmp_path, capsys):

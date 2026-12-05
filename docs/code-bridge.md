@@ -1018,6 +1018,15 @@ configured root is resolved beside the configuration file. The top-level
 selected root and its source. The compiled profile controls
 native reads, writes, shell and web exposure. The coder hand and typed ticket
 queue handle requests that reach the bridge's approval gate.
+Local job shells inherit the bridge job marker. The bridge CLI checks that
+marker before starting work, including cloud runs. The approval gate and
+Claude's Bash hook also recognize common launch commands and can refuse them
+early with an explanation. This best-effort shell matcher skips comments and
+heredoc bodies. Direct provider commands such as `codex cloud exec` and
+`claude --cloud` rely on the matcher for early refusal. Shell scripts,
+wrappers and syntax outside the matcher's coverage can reach the ordinary
+approval policy.
+
 The `bridge-gated` label identifies jobs using bridge approvals without a
 verified runtime release report. Projects task claims and the `auto` or
 `strict` approval setting are independent of this label.
