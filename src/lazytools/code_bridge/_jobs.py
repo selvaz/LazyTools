@@ -55,6 +55,10 @@ MAX_CONTINUATIONS = 10
 CLAIM_POLL_SECONDS = 2.0
 UNKNOWN_OUTCOME_MARKER = "turn was accepted but its outcome is unknown"
 CONTINUATION_PROMPT = "continue from the last commit; re-read the brief's Done-when; do not redo committed steps"
+UNCOMMITTED_CONTINUATION_PROMPT = (
+    "First review `git diff`, `git diff --cached`, and any new files listed by `git status`. "
+    "Commit the completed work from the previous turn, then re-read the brief's Done-when and continue."
+)
 COMMIT_CONTINUATION_PROMPT = (
     "The checkout still has uncommitted changes. Commit the completed work now. "
     "Respect any rejection reason you received for an earlier commit request, and do not add AI attribution lines."
@@ -963,9 +967,13 @@ def run_job(
                 remaining = None if max_wall is None else max_wall - (time.monotonic() - wall_started)
                 if remaining is not None and remaining <= 0:
                     return _finish("partial" if any(t["progress"] for t in turns) else "failed", "", "max wall reached")
+                if turn and prompt == UNCOMMITTED_CONTINUATION_PROMPT:
+                    turns[-1]["continued_with_uncommitted_changes"] = True
+                    print(f"job {job_id}: {_progress.UNCOMMITTED_CONTINUATION}", file=sys.stderr, flush=True)
                 _set_status("running")
                 meta = _store.read_meta(store, job_id) or {}
                 meta["continuations"] = turn
+                meta["turns"] = turns
                 _store.write_meta(store, job_id, meta)
                 started = time.time()
                 wall_expired = False
@@ -1013,6 +1021,9 @@ def run_job(
                     env.error.type == "TimeoutError" or "Turn timed out on durable thread" in env.error.message
                     or turn_limited
                 )
+                if (timed_out and can_write and not intentional_review and writer_job is None
+                        and (uncommitted := await asyncio.to_thread(_uncommitted_count, lock.cwd))):
+                    evidence.update(progress=True, uncommitted_paths=uncommitted)
                 handle = getattr(engine, "thread_id", None) or getattr(engine, "session_id", None)
                 refusal = independence_refusal(handle)
                 # The writer's conversation keeps its own policy binding.
@@ -1085,7 +1096,7 @@ def run_job(
                     return _finish("partial", "", "automatic continuations exhausted after progress")
                 if not turns[-1]["thread_id"]:
                     return _finish("partial", "", "progress recorded, but no durable thread is available to resume")
-                prompt = CONTINUATION_PROMPT
+                prompt = UNCOMMITTED_CONTINUATION_PROMPT if evidence.get("uncommitted_paths") else CONTINUATION_PROMPT
             raise AssertionError("unreachable")
 
         session_context: AbstractContextManager[Any] = nullcontext()

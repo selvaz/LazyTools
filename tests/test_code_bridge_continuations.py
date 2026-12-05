@@ -90,10 +90,9 @@ def test_commit_then_timeout_resumes_same_thread_and_finishes(workspace, monkeyp
     assert json.loads(capsys.readouterr().out)["continuations"] == 1
 
 
-def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
+def test_timeout_without_changes_fails_no_progress(workspace, monkeypatch):
     async def turn(engine, *args, **_options):
         engine.finish_turn()
-        (workspace / "dirty.txt").write_text("uncommitted")
         raise TimeoutError("turn deadline")
 
     monkeypatch.setattr(_jobs, "_run_agent", turn)
@@ -101,6 +100,60 @@ def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
     assert result.status == "failed"
     assert result.error.startswith("no progress:")
     assert row(workspace, result)["continuations"] == 0
+
+
+@pytest.mark.parametrize(("engine_name", "tracked"), [("claude", False), ("codex", True)])
+def test_writer_resumes_with_uncommitted_changes(workspace, monkeypatch, capsys, engine_name, tracked):
+    dirty = workspace / "dirty.txt"
+    if tracked:
+        dirty.write_text("original", encoding="utf-8")
+        git(workspace, "add", "dirty.txt")
+        git(workspace, "commit", "-m", "track file")
+    initial = git(workspace, "rev-parse", "HEAD")
+    calls = []
+
+    async def turn(engine, prompt, *args, **_options):
+        engine.finish_turn()
+        calls.append((prompt, engine.handle))
+        if len(calls) == 1:
+            dirty.write_text("uncommitted", encoding="utf-8")
+            if engine_name == "claude":
+                return Envelope.error_envelope(RuntimeError("Reached maximum number of turns (60)"))
+            raise TimeoutError("turn deadline")
+        assert git(workspace, "rev-parse", "HEAD") == initial
+        assert git(workspace, "status", "--porcelain")
+        git(workspace, "add", "dirty.txt")
+        git(workspace, "commit", "-m", "agent checkpoint")
+        return Envelope(payload="finished")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = _jobs.run_job(
+        engine_name=engine_name, cwd=str(workspace), root=str(workspace.parent),
+        task="Done-when: tests pass", db_path=workspace.parent / "jobs.sqlite", max_continuations=1,
+    )
+
+    assert result.status == "done"
+    assert calls[1] == (_jobs.UNCOMMITTED_CONTINUATION_PROMPT, calls[0][1])
+    assert calls[1][0].startswith("First review `git diff`")
+    first = row(workspace, result)["turns"][0]
+    assert first["commits"] == [] and first["outcome"] == "checkpoint"
+    assert first["continued_with_uncommitted_changes"]
+    assert "continued with uncommitted changes" in result.result_path.read_text(encoding="utf-8")
+    assert "continued with uncommitted changes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("profile", ["read", "edit-and-run"])
+def test_dirty_timeout_respects_writer_profile_and_zero_budget(workspace, monkeypatch, profile):
+    async def turn(engine, *args, **_options):
+        engine.finish_turn()
+        (workspace / "dirty.txt").write_text("uncommitted", encoding="utf-8")
+        raise TimeoutError("turn deadline")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace, max_continuations=0, profile=profile, launch_mode="legacy")
+    assert result.status == ("failed" if profile == "read" else "partial")
+    assert row(workspace, result)["continuations"] == 0
+    assert "continued with uncommitted changes" not in result.result_path.read_text(encoding="utf-8")
 
 
 def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatch):

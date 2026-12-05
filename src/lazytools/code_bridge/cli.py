@@ -2753,7 +2753,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-continuations",
         type=int,
         default=_jobs.DEFAULT_MAX_CONTINUATIONS,
-        help="Automatic continuations after a timeout with committed/pushed progress (0-10, default: 3).",
+        help="Automatic continuations after a turn/time limit with git progress, including uncommitted writer changes "
+             "(0-10, default: 3).",
     )
     run_p.add_argument(
         "--max-turns",
