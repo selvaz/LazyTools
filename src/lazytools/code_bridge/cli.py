@@ -329,8 +329,9 @@ def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
     return argv
 
 
-def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | None = None,
-                    cwd: Path | None = None) -> int:
+def _spawn_detached(
+    argv: list[str], log_path: Path, *, env: dict[str, str] | None = None, cwd: Path | None = None
+) -> int:
     """Start ``argv`` as a process that survives this one and its supervisor."""
     from lazytools.code_bridge._credentials import job_environment
 
@@ -444,7 +445,13 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
     launcher_pid = os.getpid()
     if args.wait_for_slot:
         _jobs.record_queued(
-            _db_path(args), job_id, task, args.engine, resolved_cwd, pid=launcher_pid, approval_mode=launch.approval_mode,
+            _db_path(args),
+            job_id,
+            task,
+            args.engine,
+            resolved_cwd,
+            pid=launcher_pid,
+            approval_mode=launch.approval_mode,
         )
     try:
         pid = _spawn_detached(_child_argv(args, job_id), log_path)
@@ -625,7 +632,9 @@ def _cmd_run_cloud(args: argparse.Namespace) -> int:
         if not args.task_id or job_id != _dispatch_launch.cloud_job_id(token):
             raise ValueError("Cloud job does not match its dispatch claim")
         try:
-            ProjectTaskService(_resolve_store_db(None)).check_cloud_submit(_task.principal(), args.task_id, token, owner)
+            ProjectTaskService(_resolve_store_db(None)).check_cloud_submit(
+                _task.principal(), args.task_id, token, owner
+            )
         except TaskServiceError as exc:
             raise ValueError(str(exc)) from exc
 
@@ -787,11 +796,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.where == _cloud.WHERE_CLOUD:
         # A cloud job may carry --task-id as a label (dispatch records it); the claim
         # fence (--claim-token) is checked by local launches only.
-        if (
-            args.launch_mode != "auto"
-            or args.profile not in _launch.LEGACY_PROFILES
-            or args.claim_token
-        ):
+        if args.launch_mode != "auto" or args.profile not in _launch.LEGACY_PROFILES or args.claim_token:
             print("error: core launch mode, profiles, and task claims require local placement", file=sys.stderr)
             return 2
         return _cmd_run_cloud(args)
@@ -1370,9 +1375,14 @@ def _cancel_with_timeout(argv: list[str], args: argparse.Namespace) -> int:
         if windows:
             job = WindowsProbeJob()
         worker = subprocess.Popen(
-            [sys.executable, "-c", "import sys; from lazytools.code_bridge.cli import main; "
-             "raise SystemExit(main(sys.argv[1:]))", *argv],
-            stdin=subprocess.DEVNULL, start_new_session=not windows,
+            [
+                sys.executable,
+                "-c",
+                "import sys; from lazytools.code_bridge.cli import main; raise SystemExit(main(sys.argv[1:]))",
+                *argv,
+            ],
+            stdin=subprocess.DEVNULL,
+            start_new_session=not windows,
             creationflags=0x00000004 if windows else 0,  # CREATE_SUSPENDED
         )
         if job is not None:
@@ -1451,8 +1461,14 @@ def _cmd_cloud_stop(args: argparse.Namespace) -> int:
 
 
 def _stop_cloud_target(
-    store: Any, registry: Any, provider: str, handle: str, owner_job: dict[str, Any] | None,
-    *, cancel_reason: str | None = None, final: bool = False,
+    store: Any,
+    registry: Any,
+    provider: str,
+    handle: str,
+    owner_job: dict[str, Any] | None,
+    *,
+    cancel_reason: str | None = None,
+    final: bool = False,
 ) -> dict[str, Any]:
     """Use the common provider-stop path and update local tracking when confirmed."""
     from lazytools.code_bridge import _cloud_stop
@@ -1465,7 +1481,11 @@ def _stop_cloud_target(
                 meta = _store.read_meta(store, job_id) or {}
                 meta.update(cancel_final=True, cancel_reason=cancel_reason)
                 _store.write_meta(store, job_id, meta)
-            message = f"cancelled by operator: {cancel_reason}" if cancel_reason is not None else "cloud stop requested by operator"
+            message = (
+                f"cancelled by operator: {cancel_reason}"
+                if cancel_reason is not None
+                else "cloud stop requested by operator"
+            )
             _cloud.mark_interrupted(store, registry, job_id, message)
             result["job_id"] = owner_job["job_id"]
         return result
@@ -1486,7 +1506,9 @@ def _cancel_cloud(store: Any, registry: Any, job: dict[str, Any], reason: str, *
         _cloud_print(f"job {job_id} remains {job.get('status')} locally", err=True)
         return 1
 
-    result = _cloud.redact_obj(_stop_cloud_target(store, registry, provider, ident, job, cancel_reason=reason, final=final))
+    result = _cloud.redact_obj(
+        _stop_cloud_target(store, registry, provider, ident, job, cancel_reason=reason, final=final)
+    )
     suffix = f": {result['reason']}" if result.get("reason") else ""
     _cloud_print(f"{provider} {ident}: {result['status']}{suffix}")
     if result.get("status") == "failed":
@@ -1625,7 +1647,10 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
         while True:
             try:
                 found, cursor = _events.poll(
-                    cursor, db_path=db_path, registry_db=args.registry_db, projects=args.project,
+                    cursor,
+                    db_path=db_path,
+                    registry_db=args.registry_db,
+                    projects=args.project,
                 )
             except _events.CursorError as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -1648,9 +1673,12 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
             return 2
     elif not args.job_ids:
         snapshot = _jobs.list_jobs(store, all_jobs=True)
-        watched = [str(job["job_id"]) for job in snapshot
-                   if any(str(job.get("task_id") or "").startswith(project + "/") for project in args.project)
-                   and str(job.get("status") or "") not in _TERMINAL]
+        watched = [
+            str(job["job_id"])
+            for job in snapshot
+            if any(str(job.get("task_id") or "").startswith(project + "/") for project in args.project)
+            and str(job.get("status") or "") not in _TERMINAL
+        ]
         history = {str(job["job_id"]) for job in snapshot if str(job["job_id"]) not in watched}
     else:
         watched = []
@@ -1664,24 +1692,26 @@ def _cmd_wait_any(args: argparse.Namespace) -> int:
                 watched.append(job_id)
         if args.follow:
             history = {
-                str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=True)
-                if str(job["job_id"]) not in watched
+                str(job["job_id"]) for job in _jobs.list_jobs(store, all_jobs=True) if str(job["job_id"]) not in watched
             }
 
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
     # The event computation is shared with the `bridge_events` MCP tool (`_events.poll`).
-    state = _events.WatchState(watched=watched, history=history,
-                               follow=args.follow or bool(args.project and not args.job_ids and not args.all_active),
-                               started_at=started_at,
-                               # --project adds dispatcher events to an --all-active
-                               # stream; it must not narrow that stream's job scope.
-                               projects=[] if args.all_active else args.project,
-                               dispatch_offsets={project: _events.dispatch_log_offset(project)
-                                                 for project in args.project})
+    state = _events.WatchState(
+        watched=watched,
+        history=history,
+        follow=args.follow or bool(args.project and not args.job_ids and not args.all_active),
+        started_at=started_at,
+        # --project adds dispatcher events to an --all-active
+        # stream; it must not narrow that stream's job scope.
+        projects=[] if args.all_active else args.project,
+        dispatch_offsets={project: _events.dispatch_log_offset(project) for project in args.project},
+    )
     while True:
         for project in args.project:
             dispatch_events, state.dispatch_offsets[project] = _events.read_dispatch_events(
-                project, state.dispatch_offsets[project],
+                project,
+                state.dispatch_offsets[project],
             )
             for event in dispatch_events:
                 _print_json(event)
@@ -1862,8 +1892,7 @@ def _cmd_land(args: argparse.Namespace, store: Any, registry: Any, job: dict[str
     return 0
 
 
-def sync_cloud_jobs(db_path: Path | None, *, manual: bool = False,
-                    reason: str | None = None) -> list[dict[str, Any]]:
+def sync_cloud_jobs(db_path: Path | None, *, manual: bool = False, reason: str | None = None) -> list[dict[str, Any]]:
     """Poll live cloud jobs, landing finished jobs that requested it."""
     store = _store.build_store(db_path)
     rows = _cloud_land.sync(db_path)
@@ -1961,14 +1990,21 @@ def _probe_cloud_preflight(root: Path, slug: str, config: _cloud.CloudConfig, ar
     expected = None if args.network is None else args.network == "on"
     db_path = _db_path(args)
     job = _cloud.submit_job(
-        engine="codex", cwd=root, task=_cloud_preflight.Probe(requirements, expected),
-        config=config, db_path=db_path, title="Cloud preflight probe",
+        engine="codex",
+        cwd=root,
+        task=_cloud_preflight.Probe(requirements, expected),
+        config=config,
+        db_path=db_path,
+        title="Cloud preflight probe",
     )
     job_id = str(job["job_id"])
     _cloud_print(f"{slug}: waiting for probe {job_id}")
     sys.stdout.flush()
     completed = _cloud.wait_job(
-        lambda: _store.build_store(db_path), job_id, timeout=_cloud.DEFAULT_CLOUD_WAIT_TIMEOUT, interval=5.0,
+        lambda: _store.build_store(db_path),
+        job_id,
+        timeout=_cloud.DEFAULT_CLOUD_WAIT_TIMEOUT,
+        interval=5.0,
     )
     if completed is None or completed.get("status") not in _cloud.TERMINAL_STATUSES:
         raise TimeoutError(f"probe {job_id} did not reach a terminal state; check its status before retrying")
@@ -2328,7 +2364,8 @@ def _cmd_provision_automatic_cards(args: argparse.Namespace) -> int:
             raise ValueError("A persistent projects store is required")
         credential = _credentials.load(path)
         ProjectTaskApprovals(ProjectTaskService(str(path))).provision_automatic_cards(
-            args.project_id, credential=credential,
+            args.project_id,
+            credential=credential,
         )
     except (OSError, ValueError, TaskServiceError) as exc:
         print(f"could not provision automatic approval cards: {exc}", file=sys.stderr)
@@ -2381,10 +2418,15 @@ def _cmd_issue_merge_card(args: argparse.Namespace) -> int:
         expires = datetime.fromisoformat(args.expires.replace("Z", "+00:00")) if args.expires else None
         if expires is not None and expires.tzinfo is None:
             expires = expires.replace(tzinfo=UTC)
-        card = _auto_merge.issue(path, repo=args.repo, base=args.base,
-                                 max_changed_lines=args.max_changed_lines,
-                                 forbidden_paths=tuple(args.forbid_path), expires_at=expires,
-                                 gate=tuple(args.gate or ()))
+        card = _auto_merge.issue(
+            path,
+            repo=args.repo,
+            base=args.base,
+            max_changed_lines=args.max_changed_lines,
+            forbidden_paths=tuple(args.forbid_path),
+            expires_at=expires,
+            gate=tuple(args.gate or ()),
+        )
     except (OSError, ValueError) as exc:
         print(f"could not issue merge card: {exc}", file=sys.stderr)
         return 1
@@ -2503,8 +2545,15 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             else:
                 print(event.time, event.pull, event.kind, event.detail, flush=True)
 
-        return _watch.run_watch(pulls, store, interval=args.interval, until=until, emit=emit,
-                                request_review=args.request_review, no_ci=args.no_ci)
+        return _watch.run_watch(
+            pulls,
+            store,
+            interval=args.interval,
+            until=until,
+            emit=emit,
+            request_review=args.request_review,
+            no_ci=args.no_ci,
+        )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -2549,8 +2598,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     else:
         for finding in findings:
             print(f"{finding.severity}: {finding.code} [{finding.subject}]: {finding.message}\n  fix: {finding.fix}")
-        print(f"doctor: {sum(item.severity == 'error' for item in findings)} error(s), "
-              f"{sum(item.severity == 'warning' for item in findings)} warning(s)")
+        print(
+            f"doctor: {sum(item.severity == 'error' for item in findings)} error(s), "
+            f"{sum(item.severity == 'warning' for item in findings)} warning(s)"
+        )
     return 1 if any(item.severity == "error" for item in findings) else 0
 
 
@@ -2570,8 +2621,10 @@ def _cmd_dispatch_status(args: argparse.Namespace) -> int:
     else:
         counts = ", ".join(f"{status}={count}" for status, count in payload["task_counts"].items()) or "no tasks"
         state = "running" if payload["running"] else "stopped"
-        print(f"{args.project}: {state}; {counts}; {len(payload['running_jobs'])} running job(s); "
-              f"{len(payload['pending_tickets'])} pending ticket(s)")
+        print(
+            f"{args.project}: {state}; {counts}; {len(payload['running_jobs'])} running job(s); "
+            f"{len(payload['pending_tickets'])} pending ticket(s)"
+        )
     return 0
 
 
@@ -2605,12 +2658,63 @@ def _cmd_dispatch_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_delegate(args: argparse.Namespace) -> int:
+    from lazytools.delegate import delegate
+
+    handle = delegate(
+        args.task,
+        args.repo,
+        approach=args.approach,
+        where=args.where,
+        profile=args.profile,
+        mode=args.mode,
+        pr=args.pr,
+        engine=args.engine,
+        model=args.model,
+        effort=args.effort,
+        tier=args.tier,
+    )
+    payload = {"id": handle.id, "kind": handle.kind}
+    _print_json(payload) if args.json else print(f"{handle.id} {handle.kind}")
+    return 0
+
+
+def _cmd_delegate_query(args: argparse.Namespace) -> int:
+    from lazytools.delegate import Handle
+
+    handle = Handle(args.delegate_id, args.kind)
+    payload = handle.wait(args.timeout) if args.command == "delegate-wait" else handle.status()
+    _print_json(payload)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lazytools-code-bridge",
         description="Asynchronous delegation of coding work to Codex / Claude Code, with human approvals over a durable ticket queue.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    delegate_p = sub.add_parser("delegate", help="Delegate through the pipeline or one bridge job.")
+    delegate_p.add_argument("task")
+    delegate_p.add_argument("--repo", required=True)
+    delegate_p.add_argument("--approach", choices=("pipeline", "job"), default="pipeline")
+    delegate_p.add_argument("--where", choices=("local", "cloud", "auto"), default="auto")
+    delegate_p.add_argument("--profile", choices=("edit-and-run", "read-only", "review"), default="edit-and-run")
+    delegate_p.add_argument("--mode", choices=("auto", "strict"), default="auto")
+    delegate_p.add_argument("--pr", type=int)
+    delegate_p.add_argument("--engine")
+    delegate_p.add_argument("--model")
+    delegate_p.add_argument("--effort")
+    delegate_p.add_argument("--tier")
+    delegate_p.add_argument("--json", action="store_true")
+    delegate_p.set_defaults(func=_cmd_delegate)
+    for command in ("delegate-status", "delegate-wait"):
+        query = sub.add_parser(command)
+        query.add_argument("delegate_id")
+        query.add_argument("--kind", choices=("pipeline", "job"), required=True)
+        query.add_argument("--timeout", type=float, default=None)
+        query.set_defaults(func=_cmd_delegate_query)
+
     from lazytools.code_bridge._navigator import add_navigate_parser
 
     add_navigate_parser(sub)
@@ -2630,8 +2734,12 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p = sub.add_parser("doctor", help="Check everything a project's tasks need before dispatching.")
     doctor_p.add_argument("--project", required=True, help="Projects board identifier.")
     doctor_p.add_argument("--repo-root", action="append", default=[], metavar="SLUG=PATH")
-    doctor_p.add_argument("--worktree-root", default=None, metavar="PATH",
-                          help="Dispatch worktree root (currently no doctor checks use it).")
+    doctor_p.add_argument(
+        "--worktree-root",
+        default=None,
+        metavar="PATH",
+        help="Dispatch worktree root (currently no doctor checks use it).",
+    )
     doctor_p.add_argument("--land", action="store_true", help="Also require authenticated GitHub CLI landing.")
     doctor_p.add_argument("--json", action="store_true")
     _add_registry_option(doctor_p)
@@ -2640,50 +2748,84 @@ def build_parser() -> argparse.ArgumentParser:
 
     dispatch_p = sub.add_parser("dispatch", help="Dispatch every ready task in a project.")
     dispatch_p.add_argument("--project", required=True, help="Projects board identifier.")
-    dispatch_p.add_argument("--parallel", type=int, metavar="N",
-                            help="Optional cap on active tasks, in addition to local and cloud slot limits.")
+    dispatch_p.add_argument(
+        "--parallel",
+        type=int,
+        metavar="N",
+        help="Optional cap on active tasks, in addition to local and cloud slot limits.",
+    )
     dispatch_p.add_argument("--once", action="store_true")
     dispatch_p.add_argument("--supervise", action="store_true", help="Restart after unexpected errors with backoff.")
     dispatch_p.add_argument("--dry-run", action="store_true")
-    dispatch_p.add_argument("--skip-doctor", action="store_true",
-                            help="Emergency override: dispatch without preflight (emits a warning event).")
-    dispatch_p.add_argument("--repo-root", action="append", default=[], metavar="SLUG=PATH",
-                            help="Map a task repository slug to its local checkout (repeatable).")
-    dispatch_p.add_argument("--worktree-root", default=None, metavar="PATH",
-                            help="Root for retained per-task git worktrees.")
+    dispatch_p.add_argument(
+        "--skip-doctor",
+        action="store_true",
+        help="Emergency override: dispatch without preflight (emits a warning event).",
+    )
+    dispatch_p.add_argument(
+        "--repo-root",
+        action="append",
+        default=[],
+        metavar="SLUG=PATH",
+        help="Map a task repository slug to its local checkout (repeatable).",
+    )
+    dispatch_p.add_argument(
+        "--worktree-root", default=None, metavar="PATH", help="Root for retained per-task git worktrees."
+    )
     _add_registry_option(dispatch_p)
-    dispatch_p.add_argument("--knowledge-db", type=Path, metavar="PATH",
-                            help="Store path for lessons from previous dispatches.")
+    dispatch_p.add_argument(
+        "--knowledge-db", type=Path, metavar="PATH", help="Store path for lessons from previous dispatches."
+    )
     lease = dispatch_p.add_mutually_exclusive_group()
-    lease.add_argument("--lease-seconds", type=int, metavar="N",
-                       help="Renewed claim lease (default 180 seconds).")
+    lease.add_argument("--lease-seconds", type=int, metavar="N", help="Renewed claim lease (default 180 seconds).")
     lease.add_argument("--lease-minutes", type=int, metavar="N", help="Set the renewed lease in minutes.")
-    dispatch_p.add_argument("--stale-minutes", type=int, default=_dispatch.DEFAULT_STALE_MINUTES, metavar="N",
-                            help="Stop running jobs with no engine activity for this many minutes (default 10).")
-    dispatch_p.add_argument("--launch-mode", choices=("auto", "governed", "legacy"), default=None,
-                            help="Passed to every task's run (default: the run default).")
-    dispatch_p.add_argument("--json", action="store_true",
-                            help="Print one JSON event per line with the keys wait-any events carry.")
-    dispatch_p.add_argument("--land", action="store_true",
-                            help="Push each published task branch to origin and open its PR (or update an open one).")
-    dispatch_p.add_argument("--auto-review", action="store_true",
-                            help="After --land, request an opposite-engine review and comment on the PR.")
-    dispatch_p.add_argument("--auto-merge", action="store_true",
-                            help="Merge a reviewed, green PR when an owner-issued merge card permits it.")
+    dispatch_p.add_argument(
+        "--stale-minutes",
+        type=int,
+        default=_dispatch.DEFAULT_STALE_MINUTES,
+        metavar="N",
+        help="Stop running jobs with no engine activity for this many minutes (default 10).",
+    )
+    dispatch_p.add_argument(
+        "--launch-mode",
+        choices=("auto", "governed", "legacy"),
+        default=None,
+        help="Passed to every task's run (default: the run default).",
+    )
+    dispatch_p.add_argument(
+        "--json", action="store_true", help="Print one JSON event per line with the keys wait-any events carry."
+    )
+    dispatch_p.add_argument(
+        "--land",
+        action="store_true",
+        help="Push each published task branch to origin and open its PR (or update an open one).",
+    )
+    dispatch_p.add_argument(
+        "--auto-review",
+        action="store_true",
+        help="After --land, request an opposite-engine review and comment on the PR.",
+    )
+    dispatch_p.add_argument(
+        "--auto-merge",
+        action="store_true",
+        help="Merge a reviewed, green PR when an owner-issued merge card permits it.",
+    )
     dispatch_p.set_defaults(func=_dispatch.dispatch)
 
     dispatch_status_p = sub.add_parser("dispatch-status", help="Show a project's dispatcher status.")
     dispatch_status_p.add_argument("--project", required=True, help="Projects board identifier.")
-    dispatch_status_p.add_argument("--last", type=int, default=50, metavar="N",
-                                   help="Number of recent dispatcher events (default 50).")
+    dispatch_status_p.add_argument(
+        "--last", type=int, default=50, metavar="N", help="Number of recent dispatcher events (default 50)."
+    )
     dispatch_status_p.add_argument("--json", action="store_true", help="Print the full MCP status payload.")
     _add_registry_option(dispatch_status_p)
     dispatch_status_p.set_defaults(func=_cmd_dispatch_status)
 
     dispatch_wait_p = sub.add_parser("dispatch-wait", help="Wait for actionable project activity.")
     dispatch_wait_p.add_argument("--project", required=True, help="Projects board identifier.")
-    dispatch_wait_p.add_argument("--timeout", type=int, default=300, metavar="SECONDS",
-                                 help="Wait for at most 300 seconds (default 300).")
+    dispatch_wait_p.add_argument(
+        "--timeout", type=int, default=300, metavar="SECONDS", help="Wait for at most 300 seconds (default 300)."
+    )
     dispatch_wait_p.add_argument("--cursor", default="", help="Cursor returned by the previous wait.")
     dispatch_wait_p.add_argument("--json", action="store_true", help="Print the full MCP wait payload.")
     _add_registry_option(dispatch_wait_p)
@@ -2706,12 +2848,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Polling interval in seconds (default 60; clamped to the configured minimum).",
     )
     watch_p.add_argument("--json", action="store_true", help="Print one JSON object per event.")
-    watch_p.add_argument("--request-review", default=None, metavar="TEXT",
-                         help="Post TEXT (e.g. '@codex review') once per new head the review bot left unreviewed "
-                              "for two polls. Off by default; the only write the watcher makes.")
-    watch_p.add_argument("--no-ci", action="store_true",
-                         help="The repository has no CI by policy: emit `ready` on a clean or non-blocking review "
-                              "and confirmed mergeability alone. CI that does report must still be green.")
+    watch_p.add_argument(
+        "--request-review",
+        default=None,
+        metavar="TEXT",
+        help="Post TEXT (e.g. '@codex review') once per new head the review bot left unreviewed "
+        "for two polls. Off by default; the only write the watcher makes.",
+    )
+    watch_p.add_argument(
+        "--no-ci",
+        action="store_true",
+        help="The repository has no CI by policy: emit `ready` on a clean or non-blocking review "
+        "and confirmed mergeability alone. CI that does report must still be green.",
+    )
     _add_db_option(watch_p)
     watch_p.set_defaults(func=_cmd_watch)
 
@@ -2829,8 +2978,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Governed requires matching release evidence. Legacy explicitly allows an ungoverned launch.",
     )
-    run_p.add_argument("--task-id", help="Projects task ID: for a local launch paired with --claim-token; "
-                       "a cloud job only records it.")
+    run_p.add_argument(
+        "--task-id", help="Projects task ID: for a local launch paired with --claim-token; a cloud job only records it."
+    )
     run_p.add_argument("--claim-token", help="Fence token returned by the projects task claim.")
     run_p.add_argument("--intentional-review", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--detached-binding", action="store_true", help=argparse.SUPPRESS)
@@ -2936,12 +3086,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     wait_any_p = sub.add_parser("wait-any", help="Block until an event occurs on any watched job.")
     wait_any_p.add_argument("job_ids", nargs="*", metavar="JOB_ID")
-    wait_any_p.add_argument("--project", action="append", default=[], metavar="PROJECT",
-                            help="Also watch a project's jobs and actionable dispatcher events (repeatable).")
-    wait_any_p.add_argument("--all-active", action="store_true", help="Watch all active jobs (a snapshot; with --loop, also jobs started later).")
+    wait_any_p.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        metavar="PROJECT",
+        help="Also watch a project's jobs and actionable dispatcher events (repeatable).",
+    )
+    wait_any_p.add_argument(
+        "--all-active",
+        action="store_true",
+        help="Watch all active jobs (a snapshot; with --loop, also jobs started later).",
+    )
     wait_any_p.add_argument("--timeout", type=float, default=None, help="Give up after this many seconds (exit 3).")
     wait_any_p.add_argument(
-        "--cursor", default=None, nargs="?", const="",
+        "--cursor",
+        default=None,
+        nargs="?",
+        const="",
         help="Return a resumable combined event payload; pass the prior cursor to resume (empty starts now).",
     )
     wait_any_p.add_argument(
@@ -2949,9 +3111,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wait_any_p.add_argument("--loop", action="store_true", help="Print events until every watched job is terminal.")
     wait_any_p.add_argument(
-        "--follow", action="store_true",
+        "--follow",
+        action="store_true",
         help="With --all-active and --loop: also watch jobs that start later and keep running when the current "
-             "jobs end (the orchestrator's single event stream; stop with --timeout or Ctrl-C).",
+        "jobs end (the orchestrator's single event stream; stop with --timeout or Ctrl-C).",
     )
     wait_any_p.add_argument(
         "--json", action="store_true", help="Emit the event as one JSON object (the default format)."
@@ -2985,8 +3148,12 @@ def build_parser() -> argparse.ArgumentParser:
     cancel_p.add_argument("job_id", help="Full job id or unique prefix.")
     cancel_p.add_argument("--reason", default="requested cancellation", help="Reason recorded with the interruption.")
     cancel_p.add_argument("--final", action="store_true", help="Fail the dispatcher task without retrying it.")
-    cancel_p.add_argument("--timeout", type=float, default=60,
-                          help="Maximum seconds to wait for cancellation (default: 60, timeout exits 3).")
+    cancel_p.add_argument(
+        "--timeout",
+        type=float,
+        default=60,
+        help="Maximum seconds to wait for cancellation (default: 60, timeout exits 3).",
+    )
     cancel_p.add_argument("--stale-before", type=float, help=argparse.SUPPRESS)
     _add_registry_option(cancel_p)
     cancel_p.set_defaults(func=_cmd_cancel)
@@ -3126,7 +3293,8 @@ def build_parser() -> argparse.ArgumentParser:
     publish_ticket = publish_p.add_mutually_exclusive_group()
     publish_ticket.add_argument("--ticket", metavar="ID", help="Use this typed publication ticket.")
     publish_ticket.add_argument(
-        "--retry-ticket", metavar="ID",
+        "--retry-ticket",
+        metavar="ID",
         help="Request fresh approval after push_failed, pr_create_failed, pr_head_mismatch, or pr_head_unavailable.",
     )
     publish_p.add_argument("--request-only", action="store_true", help="File or inspect the ticket without publishing.")
@@ -3152,13 +3320,16 @@ def build_parser() -> argparse.ArgumentParser:
     credential_init.set_defaults(func=_cmd_init_approver_credential)
 
     automatic_cards = credential_sub.add_parser(
-        "provision-automatic", help="Provision the owner's automatic approval cards for a project.",
+        "provision-automatic",
+        help="Provision the owner's automatic approval cards for a project.",
     )
     automatic_cards.add_argument("project_id")
     _add_registry_option(automatic_cards)
     automatic_cards.set_defaults(func=_cmd_provision_automatic_cards)
 
-    coder_cards = credential_sub.add_parser("provision-coder", help="Provision the owner's coder hand for this registry.")
+    coder_cards = credential_sub.add_parser(
+        "provision-coder", help="Provision the owner's coder hand for this registry."
+    )
     _add_registry_option(coder_cards)
     coder_cards.set_defaults(func=_cmd_provision_coder)
 
@@ -3176,8 +3347,12 @@ def build_parser() -> argparse.ArgumentParser:
     merge_card.add_argument("--max-changed-lines", type=int)
     merge_card.add_argument("--forbid-path", action="append", default=[], metavar="GLOB")
     merge_card.add_argument("--expires", metavar="ISO_DATETIME")
-    merge_card.add_argument("--gate", nargs="+", metavar="COMMAND",
-                            help="Owner-controlled executable and arguments required before merging.")
+    merge_card.add_argument(
+        "--gate",
+        nargs="+",
+        metavar="COMMAND",
+        help="Owner-controlled executable and arguments required before merging.",
+    )
     _add_registry_option(merge_card)
     merge_card.set_defaults(func=_cmd_issue_merge_card)
 

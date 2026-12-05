@@ -58,6 +58,9 @@ CODE_ACCESS = {
     "code_bridge_submit": "read",  # The requested job profile is checked at submission.
     "code_bridge_status": "read",
     "code_bridge_result": "read",
+    "delegate": "edit",
+    "delegate_status": "read",
+    "delegate_wait": "read",
 }
 
 
