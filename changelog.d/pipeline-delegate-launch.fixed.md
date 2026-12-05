@@ -1,1 +1,0 @@
-- Make pipeline delegation derive useful PR titles, report live phase and step progress, and reject missing gate or cloud-environment settings before spawning a writer.

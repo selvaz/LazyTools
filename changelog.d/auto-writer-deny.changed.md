@@ -1,1 +1,0 @@
-- Auto-mode writer requests use matching cards first. Commands that contain an unknown segment need card coverage for every segment. Deny uncovered unknown requests without opening a ticket. Classified requests without a matching card open a ticket for the CEO or owner and preserve the escalation reason.

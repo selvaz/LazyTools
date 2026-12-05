@@ -1,1 +1,0 @@
-- Let the pipeline Codex Cloud writer fall back to the code bridge's `[cloud.codex.envs]` repository mapping.

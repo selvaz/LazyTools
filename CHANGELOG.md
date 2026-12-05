@@ -8,6 +8,16 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-05
+
+### Changed
+- Auto-mode writer requests use matching cards first. Commands that contain an unknown segment need card coverage for every segment. Deny uncovered unknown requests without opening a ticket. Classified requests without a matching card open a ticket for the CEO or owner and preserve the escalation reason.
+- Moved the verified LazyTools ref to v0.18.2 (delegate() facade, pipeline local writer, bridge reliability fixes).
+- Let the pipeline Codex Cloud writer fall back to the code bridge's `[cloud.codex.envs]` repository mapping.
+
+### Fixed
+- Make pipeline delegation derive useful PR titles, report live phase and step progress, and reject missing gate or cloud-environment settings before spawning a writer.
+
 ## [0.18.2] - 2026-12-05
 
 ### Added
