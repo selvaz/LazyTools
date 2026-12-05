@@ -88,7 +88,6 @@ def _claude_client(
     on_usage: Callable[[Any], None] | None = None,
 ) -> Any:
     """Agent SDK client which adds job-scoped no-attribution settings."""
-    from claude_agent_sdk import HookMatcher
     from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
 
     async def deny_nested_launch(payload: dict[str, Any], _tool_id: str | None, _context: Any) -> dict[str, Any]:
@@ -109,6 +108,8 @@ def _claude_client(
         @staticmethod
         def _sdk_options(options: Any) -> Any:
             sdk_options = AgentSdkClient._sdk_options(options)
+            from claude_agent_sdk import HookMatcher
+
             settings = json.loads(sdk_options.settings) if sdk_options.settings else {}
             settings.update(CLAUDE_NO_ATTRIBUTION_SETTINGS)
             if auto and options.effective_policy is not None:

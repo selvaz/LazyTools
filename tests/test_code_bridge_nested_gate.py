@@ -1,6 +1,7 @@
 """Exercise nested launch rules and native engine seams with fake requests."""
 
 import json
+import sys
 
 import pytest
 from lazybridge.engines.coding import ApprovalRequest
@@ -60,6 +61,7 @@ def test_reading_or_printing_a_launch_surface_is_not_a_launch(command):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auto", [False, True])
 async def test_claude_blocks_launch_even_when_the_sdk_does_not_consult_the_gate(auto):
+    pytest.importorskip("claude_agent_sdk")
     from lazybridge.engines.claude_code.protocol import ClaudeSdkOptions
 
     opts = _engines._claude_client(auto=auto)._sdk_options(ClaudeSdkOptions())
@@ -70,6 +72,11 @@ async def test_claude_blocks_launch_even_when_the_sdk_does_not_consult_the_gate(
     assert result["hookSpecificOutput"]["permissionDecisionReason"] == _nested.DENIAL
     assert await bash({"tool_input": {"command": "lazytools-code-bridge --help"}}, "call", None) == {}
     assert opts.env[_nested.JOB_ENV] == "1"
+
+
+def test_fake_claude_client_can_be_built_without_the_optional_sdk(monkeypatch):
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
+    assert _engines._claude_client() is not None
 
 
 def test_inherited_job_marker_blocks_cli_launch_but_keeps_help_and_reads(tmp_path, monkeypatch, capsys):

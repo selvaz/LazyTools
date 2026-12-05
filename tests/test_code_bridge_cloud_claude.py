@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -158,6 +160,7 @@ def test_claude_jobs_disable_attribution_in_sdk_options_and_cloud_command(cc, mo
         env: dict | None = None
 
     monkeypatch.setattr(AgentSdkClient, "_sdk_options", staticmethod(lambda _: Options(env={})))
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", SimpleNamespace(HookMatcher=SimpleNamespace))
     sdk_options = _engines._claude_client()._sdk_options(None)
     sdk_settings = json.loads(sdk_options.settings)
     assert sdk_settings["permissions"] == {"deny": ["WebFetch"]}
