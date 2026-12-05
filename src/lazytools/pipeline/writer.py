@@ -149,10 +149,10 @@ class CodexCloud:
         is_state = action == "status" and re.match(rb"\s*\[[A-Z_]+\]", result.stdout)
         is_patch = action == "diff" and re.search(rb"^diff --git ", result.stdout, re.M)
         if result.returncode or not (is_state or is_patch):
-            output = result.stderr if is_patch else result.stdout + b"\n" + result.stderr
-            if authentication_failed(output.decode(errors="replace")):
+            output = result.stderr if is_state or is_patch else result.stdout + b"\n" + result.stderr
+            text = output.decode(errors="replace")
+            if authentication_failed(text):
                 raise ConfigurationError(CODEX_LOGIN)
-            quota_output = result.stderr if is_state else output
-            if limited := rate_limit(quota_output.decode(errors="replace"), self.clock()):
+            if limited := rate_limit(text, self.clock()):
                 raise limited
         return result

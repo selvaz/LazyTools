@@ -4,12 +4,12 @@ from subprocess import CompletedProcess
 from types import SimpleNamespace
 
 import pytest
-from lazybridge import Store
+from lazybridge import PlanPaused, Store
 
 from lazytools.pipeline.github_adapter import GitHub
 from lazytools.pipeline.pipeline import UnknownOutcome, Workflow, operation
 from lazytools.pipeline.reviewers import Reviewer
-from lazytools.pipeline.writer import CodexCloud, ConfigurationError
+from lazytools.pipeline.writer import CodexCloud, ConfigurationError, Stop
 
 
 @pytest.mark.parametrize(("code", "stderr"), [
@@ -43,13 +43,49 @@ def test_git_and_gate_report_github_login_failures(tmp_path):
         github.gate_accepts(17, "a" * 40, 1)
 
 
-def test_cloud_login_error_in_status_stdout_is_resumable(tmp_path):
+@pytest.mark.parametrize(("stdout", "stderr"), [
+    (b"Not logged in. Use codex login.", b""),
+    (b"[PENDING] Waiting for input", b"HTTP 401: access token has expired"),
+])
+def test_cloud_status_reports_authentication_errors_outside_the_state_reply(tmp_path, stdout, stderr):
     def shell(argv, **kwargs):
-        return CompletedProcess(argv, 1, b"[ERROR] Not logged in. Use codex login.", b"")
+        return CompletedProcess(argv, 1, stdout, stderr)
 
     cloud = CodexCloud("codex", "env", SimpleNamespace(root=tmp_path), lambda: 0, shell)
     with pytest.raises(ConfigurationError, match="codex login"):
         cloud.read("status", "task_fixture")
+
+
+@pytest.mark.parametrize(("status", "failed"), [
+    (b"[PENDING] Handle unauthenticated requests", False),
+    (b"[ERROR] Fix invalid token handling", True),
+    (b"[ERROR] Not logged in. Use codex login.", True),
+])
+def test_cloud_task_titles_preserve_status_and_writer_deadline(tmp_path, status, failed):
+    def shell(argv, **kwargs):
+        assert argv[2:] == ["status", "task_fixture"]
+        return CompletedProcess(argv, 1, status, b"")
+
+    now = 100.0
+    git = SimpleNamespace(root=tmp_path, published=lambda _: None)
+    cloud = CodexCloud("codex", "env", git, lambda: now, shell)
+    base = operation("fixture", 0, "main", "a" * 40, "codex/pipeline-v1-fixture", None)
+    key = "send:fixture:0"
+    with Store(db=str(tmp_path / "state.sqlite")) as store:
+        flow = Workflow(git, cloud, store, lambda: now, writer_deadline=10)
+        store.write(key, {"state": "sent", "at": now, "base": base, "receipt": "task_fixture"})
+        data = {"run": "fixture", "round": 0}
+        if failed:
+            with pytest.raises(Stop, match="ended in ERROR"):
+                flow.poll(data)
+            assert store.read(key)["state"] == "result"
+        else:
+            with pytest.raises(PlanPaused, match="is pending"):
+                flow.poll(data)
+            now += 10
+            with pytest.raises(UnknownOutcome, match="writer deadline exceeded"):
+                flow.poll(data)
+            assert store.read(key)["state"] == "unknown"
 
 
 def test_cloud_login_error_during_submit_still_requires_a_decision(tmp_path):
