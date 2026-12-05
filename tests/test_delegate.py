@@ -97,9 +97,9 @@ def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypat
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
     monkeypatch.setattr(launch, "_spawn_detached", lambda argv, log, **kw: seen.update(argv=argv, kw=kw))
-    run = launch._pipeline(options(approach="pipeline", engine="claude", model="m", effort="high"))
+    run = launch._pipeline(options(approach="pipeline", engine="claude"))
     spec = json.loads((tmp_path / ".runs" / "delegate" / run / "launch.json").read_text())
-    assert (spec["engine"], spec["model"], spec["effort"], spec["tier"]) == ("claude", "m", "high", None)
+    assert (spec["engine"], spec["model"], spec["effort"], spec["tier"]) == ("claude", None, None, None)
     assert seen["argv"][2:4] == [
         "lazytools.delegate.pipeline_worker",
         str(tmp_path / ".runs" / "delegate" / run / "launch.json"),
@@ -144,6 +144,65 @@ def test_pipeline_origin_is_confined(monkeypatch, tmp_path):
     monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "x/other.git\n", ""))
     with pytest.raises(ValueError, match="selvaz/LazyTools"):
         launch._require_lazytools_origin(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["local", "cloud"])
+@pytest.mark.parametrize("key", ["model", "effort"])
+def test_pipeline_refuses_model_and_effort(monkeypatch, where, key):
+    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    with pytest.raises(ValueError, match=f"does not accept {key}"):
+        launch._pipeline(options(approach="pipeline", where=where, engine="codex", **{key: "x"}))
+
+
+def test_worker_never_forwards_model_or_effort():
+    import inspect
+
+    from lazytools.delegate import pipeline_worker
+
+    source = inspect.getsource(pipeline_worker)
+    assert '"model"' not in source and '"effort"' not in source
+
+
+@pytest.mark.parametrize(
+    "binding, expected",
+    [
+        ({"title": "t"}, "codex"),  # cloud produce binding: no writer, no engine
+        ({"writer": "local", "engine": "claude"}, "claude"),
+        ({"writer": "local"}, None),
+    ],
+)
+def test_producing_engine_reads_cloud_and_local_bindings(tmp_path, monkeypatch, binding, expected):
+    from lazybridge import Store
+
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    state = tmp_path / ".runs" / "produce" / "run" / "state.sqlite"
+    state.parent.mkdir(parents=True)
+    with Store(db=str(state)) as store:
+        store.write("outcome", {"status": "produced", "pr": 17})
+        store.write("binding", binding)
+    assert launch._producing_engine(17) == expected
+
+
+@pytest.mark.parametrize(
+    "url, ok",
+    [
+        ("https://github.com/selvaz/LazyTools", True),
+        ("https://github.com/selvaz/LazyTools.git", True),
+        ("git@github.com:selvaz/LazyTools.git", True),
+        ("ssh://git@github.com/selvaz/LazyTools.git", True),
+        ("https://evilgithub.com/selvaz/LazyTools", False),
+        ("https://github.com/evil/selvaz/LazyTools", False),
+        ("https://github.com/selvaz/LazyTools-fork.git", False),
+        ("https://example.com/x/github.com/selvaz/LazyTools", False),
+    ],
+)
+def test_pipeline_origin_matches_exactly(monkeypatch, tmp_path, url, ok):
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, url + "\n", ""))
+    if ok:
+        launch._require_lazytools_origin(tmp_path)
+    else:
+        with pytest.raises(ValueError, match="selvaz/LazyTools"):
+            launch._require_lazytools_origin(tmp_path)
 
 
 def test_old_pipeline_binding_can_resume_without_new_routing_keys():

@@ -86,10 +86,11 @@ def _pipeline(o: dict[str, Any]) -> str:
     _require_lazytools_origin(Path(o["repo"]))
     if o.get("tier"):
         raise ValueError("pipeline delegation cannot safely route the reviewer by tier")
-    if o["where"] == "cloud":
-        selected = [key for key in ("model", "effort") if o.get(key)]
-        if selected:
-            raise ValueError(f"cloud pipeline writer cannot honour {', '.join(selected)}")
+    selected = [key for key in ("model", "effort") if o.get(key)]
+    if selected:
+        raise ValueError(
+            f"pipeline delegation does not accept {', '.join(selected)}; the reviewer uses its own defaults"
+        )
     if o.get("pr") and not o.get("engine"):
         o["engine"] = _producing_engine(int(o["pr"]))
         if not o["engine"]:
@@ -118,8 +119,13 @@ def _require_lazytools_origin(repo: Path) -> None:
         ["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True
     )
     url = result.stdout.strip() if result.returncode == 0 else ""
-    normalized = url.removesuffix(".git").rstrip("/")
-    if not (normalized.endswith("github.com/selvaz/LazyTools") or normalized == "git@github.com:selvaz/LazyTools"):
+    normalized = url.rstrip("/").removesuffix(".git")
+    exact = {
+        "git@github.com:selvaz/LazyTools",
+        "ssh://git@github.com/selvaz/LazyTools",
+        "https://github.com/selvaz/LazyTools",
+    }
+    if normalized not in exact:
         raise ValueError("pipeline delegation currently supports only the selvaz/LazyTools origin")
 
 
@@ -132,6 +138,9 @@ def _producing_engine(pr: int) -> str | None:
             outcome = store.read("outcome")
             if isinstance(outcome, dict) and outcome.get("pr") == pr:
                 binding = store.read("binding")
-                if isinstance(binding, dict) and binding.get("engine") in ("codex", "claude"):
-                    return str(binding["engine"])
+                if isinstance(binding, dict):
+                    if binding.get("engine") in ("codex", "claude"):
+                        return str(binding["engine"])
+                    if "engine" not in binding and "writer" not in binding:
+                        return "codex"  # cloud produce bindings omit both keys
     return None

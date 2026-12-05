@@ -296,10 +296,10 @@ def run(args: argparse.Namespace) -> int:
         if local:
             bridge_db = default_db_path().resolve()
             binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db))
-            binding.update({key: value for key, value in {
-                "model": args.model, "effort": args.effort, "tier": args.tier,
-                "strict": args.strict or None,
-            }.items() if value is not None})
+            routing = {"tier": args.tier, "strict": args.strict or None}
+            if producing:  # the land binding never carries writer model/effort
+                routing.update(model=args.model, effort=args.effort)
+            binding.update({key: value for key, value in routing.items() if value is not None})
             writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db, model=args.model,
                                          effort=args.effort, tier=args.tier, strict=args.strict, env=launch_env)
         if not store.compare_and_swap("binding", None, binding) and not _binding_matches(store.read("binding"), binding):
@@ -310,7 +310,7 @@ def run(args: argparse.Namespace) -> int:
         flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
                 land_plan(flow, args.pr, Reviewer(
-                    args.reviewer, work, github, time, model=args.model, effort=args.effort, tier=args.tier
+                    args.reviewer, work, github, time, tier=args.tier
                 ), writer_engine=engine))
         return invoke(plan, store, task)
     finally:

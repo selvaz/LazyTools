@@ -49,7 +49,7 @@ def main(spec_path: str) -> int:
         common = ["--workspace", o["workspace"], "--writer", o["where"], "--repo-root", o["repo"]]
         if o.get("engine"):
             common += ["--engine", o["engine"]]
-        for key in ("model", "effort", "tier"):
+        for key in ("tier",):
             if o.get(key):
                 common += [f"--{key}", str(o[key])]
         if o["mode"] == "strict":
