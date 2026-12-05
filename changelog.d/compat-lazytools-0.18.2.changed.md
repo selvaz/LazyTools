@@ -1,1 +1,0 @@
-- Moved the verified LazyTools ref to v0.18.2 (delegate() facade, pipeline local writer, bridge reliability fixes).
