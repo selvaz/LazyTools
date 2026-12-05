@@ -16,7 +16,7 @@ allows the repository owner.
 
 | Setting | CLI option | Environment variable | Default |
 | --- | --- | --- | --- |
-| Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | Current directory |
+| Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | `~/.lazytools/pipeline` |
 | Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Supply an environment ID |
 | Versioned merge gate script | `--gate PATH` on `land` | `LAZYTOOLS_PIPELINE_GATE` | Supply the path to `safe_merge.sh` |
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |

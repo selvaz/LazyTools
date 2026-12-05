@@ -51,8 +51,9 @@ def arguments(argv=None):
     choice.add_argument("--not-sent", action="store_true")
     for mode in (produce, land, decision):
         mode.add_argument(
-            "--workspace", type=Path, default=os.getenv("LAZYTOOLS_PIPELINE_WORKSPACE") or ".",
-            help="Directory holding .runs (default: LAZYTOOLS_PIPELINE_WORKSPACE or current directory)",
+            "--workspace", type=Path,
+            default=os.getenv("LAZYTOOLS_PIPELINE_WORKSPACE") or Path.home() / ".lazytools" / "pipeline",
+            help="Directory holding .runs (default: LAZYTOOLS_PIPELINE_WORKSPACE or ~/.lazytools/pipeline)",
         )
     for mode in (produce, land):
         mode.add_argument(

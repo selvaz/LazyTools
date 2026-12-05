@@ -36,6 +36,20 @@ def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypat
     assert land.reviewer == "codex"
 
 
+def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    monkeypatch.setattr(run.Path, "home", lambda: home)
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_WORKSPACE", raising=False)
+    expected = home / ".lazytools" / "pipeline"
+    for location in ("first", "second"):
+        cwd = tmp_path / location
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        assert run.arguments(["land", "17"]).workspace.resolve() == expected
+        assert run.arguments(["produce", "example", "brief.md", "--title", "Example"]).workspace.resolve() == expected
+        assert run.arguments(["decide", "example", "--not-sent"]).workspace.resolve() == expected
+
+
 def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(Path(run.__file__).resolve().parents[2]))
