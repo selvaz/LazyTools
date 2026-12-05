@@ -1,1 +1,0 @@
-- `lazytools-code-bridge run --detach --wait-for-slot` keeps its queue waiter in the detached worker and bounds the wait with `--slot-timeout` (six hours by default). Queued jobs stay visible and cancellable while waiting, then start when their engine slot frees (F126).

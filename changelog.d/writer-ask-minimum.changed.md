@@ -1,1 +1,0 @@
-- Every writer job (local, cloud and dispatcher-launched) now starts with one shared "ask the minimum" preamble; review and read-only jobs do not. Refreshed the shipped skills (auto mode, explicit model choice, bridge-only writes, owner-only escalation, bounded waits) and documented the preamble in `docs/code-bridge.md`.

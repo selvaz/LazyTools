@@ -1,1 +1,0 @@
-- Call the local mode that uses bridge approvals without a verified runtime release `bridge-gated`. Continue to accept `--launch-mode legacy` and existing job and session records (F118).
