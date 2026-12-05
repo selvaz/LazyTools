@@ -12,7 +12,7 @@ from lazybridge._process_owner import current_owner_fields, owner_is_alive
 
 from .github_adapter import REVIEW_MARKER, sha
 from .reviewers import findings_text, redact_private, review_comment, saved_findings
-from .writer import Base, ConfigurationError, RateLimited, Stop, Transient, Writer
+from .writer import Base, ConfigurationError, NotSent, RateLimited, Stop, Transient, Writer
 
 MAX_FIXES = 2
 WRITER_DEADLINE = 3 * 3600
@@ -109,6 +109,10 @@ class Workflow:
             receipt = self.writer.submit(data["brief"], Base(**claim["base"]))
             if not receipt:
                 raise Stop("No receipt returned")
+        except NotSent as error:
+            # Nothing was launched: release the claim so the run can resume.
+            self.store.compare_and_swap(key, claim, {**claim, "state": "not-sent"})
+            raise error.cause from None
         except Exception as error:
             reason = str(error) if isinstance(error, (Stop, Transient)) else f"submit raised {type(error).__name__}"
             self.store.compare_and_swap(key, claim, {**claim, "state": "unknown", "reason": reason})

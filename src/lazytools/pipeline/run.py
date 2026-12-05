@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -201,6 +202,22 @@ def decide(workspace: Path, run: str, receipt: str | None) -> int:
     return DONE
 
 
+TEMP_KEYS = ("TEMP", "TMP", "TMPDIR")
+
+
+def require_checkout(root: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], cwd=root, env=env, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ConfigurationError("Cannot run git to check --repo-root") from None
+    if result.returncode:
+        raise ConfigurationError(f"--repo-root {root} is not a usable git checkout")
+
+
 def run(args: argparse.Namespace) -> int:
     workspace = args.workspace.resolve()
     if args.mode == "decide":
@@ -213,8 +230,10 @@ def run(args: argparse.Namespace) -> int:
         repo_root = args.repo_root.expanduser().resolve()
         if not repo_root.is_dir():
             raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
-        if shutil.which("lazytools-code-bridge") is None:
-            raise ConfigurationError("lazytools-code-bridge was not found on PATH. Install lazytools before using the local writer")
+        require_checkout(repo_root)
+        # The writer launches this exact interpreter module.
+        if importlib.util.find_spec("lazytools.code_bridge") is None:
+            raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
     elif not args.cloud_environment:
         raise ConfigurationError("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT")
     if producing:
@@ -238,8 +257,9 @@ def run(args: argparse.Namespace) -> int:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
     preflight_github()
+    launch_env = dict(os.environ)  # the bridge must not inherit the run directory as TEMP
     work = directory(workspace, args.mode, args.run if producing else str(args.pr))
-    for key in ("TEMP", "TMP", "TMPDIR"):
+    for key in TEMP_KEYS:
         os.environ[key] = work.as_posix()
     engine = args.engine if local else "codex"
     github = GitHub(work, gate, bash=bash, writer_engine=engine)
@@ -255,7 +275,10 @@ def run(args: argparse.Namespace) -> int:
         if local:
             bridge_db = default_db_path().resolve()
             binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db))
-            writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db)
+            writer: Writer = LocalWriter(
+                repo_root, engine, github, store, bridge_db,
+                env=launch_env,
+            )
         if not store.compare_and_swap("binding", None, binding) and store.read("binding") != binding:
             raise Stop("Run arguments differ from the binding saved on its first wake")
         if not local:

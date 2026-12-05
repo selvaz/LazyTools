@@ -10,7 +10,8 @@ from lazybridge import Store
 
 from lazytools.pipeline import run
 from lazytools.pipeline.local_writer import LocalWriter
-from lazytools.pipeline.writer import Base, ConfigurationError, Published, RateLimited, Stop, Transient
+from lazytools.pipeline.pipeline import Workflow
+from lazytools.pipeline.writer import Base, ConfigurationError, NotSent, Published, RateLimited, Stop, Transient
 
 PARENT = "1" * 40
 HEAD = "2" * 40
@@ -43,7 +44,7 @@ def local(tmp_path):
 def test_submit_starts_one_detached_auto_writer(local, engine):
     local.engine = engine
 
-    def launch(argv, *, cwd):
+    def launch(argv, *, cwd, **_):
         assert argv[1:4] == ["-m", "lazytools.code_bridge", "run"]
         assert {"--detach", "--json", "--wait-for-slot"} <= set(argv)
         assert "--strict" not in argv
@@ -160,7 +161,7 @@ def test_cli_constructs_local_writer_without_cloud_environment(monkeypatch, tmp_
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path / "source"))
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     (tmp_path / "source").mkdir()
-    monkeypatch.setattr(run.shutil, "which", lambda name: "bridge" if name == "lazytools-code-bridge" else None)
+    monkeypatch.setattr(run, "require_checkout", Mock())
     monkeypatch.setattr(run, "stored_logins", Mock())
     monkeypatch.setattr(run, "preflight_github", Mock())
     monkeypatch.setattr(run, "resolve_codex", Mock(side_effect=AssertionError))
@@ -194,12 +195,86 @@ def test_cli_local_land_accepts_repo_flag_and_selects_opposite_reviewer(monkeypa
     assert args.reviewer == "codex"
 
 
-def test_local_preflight_requires_bridge_on_path_and_existing_root(monkeypatch, tmp_path):
-    monkeypatch.setattr(run.shutil, "which", lambda name: None)
+def test_local_preflight_requires_existing_git_checkout_and_importable_bridge(monkeypatch, tmp_path):
     brief = tmp_path / "brief.md"
     brief.write_text("Add an example.", encoding="utf-8")
     base = ["produce", "example", str(brief), "--title", "Example", "--writer", "local", "--workspace", str(tmp_path)]
     with pytest.raises(ConfigurationError, match="existing directory"):
         run.run(run.arguments([*base, "--repo-root", str(tmp_path / "missing")]))
-    with pytest.raises(ConfigurationError, match="lazytools-code-bridge"):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(ConfigurationError, match="git checkout"):
+        run.run(run.arguments([*base, "--repo-root", str(plain)]))
+    assert not (tmp_path / "produce").exists() or not list((tmp_path / "produce").rglob("state.sqlite"))
+    monkeypatch.setattr(run, "require_checkout", Mock())
+    monkeypatch.setattr(run.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(ConfigurationError, match="lazytools.code_bridge"):
         run.run(run.arguments([*base, "--repo-root", str(tmp_path)]))
+
+
+def test_require_checkout_accepts_a_git_repository(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    run.require_checkout(tmp_path)
+
+
+def test_prelaunch_fetch_failure_stays_resumable(local, tmp_path):
+    def git(action, *args, **kwargs):
+        if action == "fetch":
+            raise Transient("Git fetch failed (exit 128)")
+        return CompletedProcess([], 0, b"", b"")
+
+    local.github.git.side_effect = git
+    with pytest.raises(NotSent) as error:
+        local.submit("Add an example.", BASE)
+    assert isinstance(error.value.cause, Transient)
+    local.launch.assert_not_called()
+
+
+def test_workflow_marks_prelaunch_failure_not_sent(local):
+    from lazytools.pipeline import pipeline
+
+    local.github.git.side_effect = Transient("Git rev-parse failed (exit 128)")
+    flow = Workflow(local.github, local, local.store, writer_deadline=3600, writer_label="Local bridge job")
+    data = {"brief": "x", "base": {"source": "trunk", "parent": PARENT, "branch": BRANCH, "expected": None,
+                                   "operation": OPERATION}, "run": "example", "round": 1}
+    for _ in range(2):  # both attempts stay resumable, never "unknown"
+        with pytest.raises(Transient):
+            flow.send(data)
+        assert local.store.read(pipeline.send_key(data))["state"] == "not-sent"
+
+
+def test_bridge_exit_two_refusal_is_a_configuration_error(local):
+    local.launch.return_value = CompletedProcess([], 2, b"", b"engine missing")
+    with pytest.raises(NotSent) as error:
+        local.submit("Add an example.", BASE)
+    assert isinstance(error.value.cause, ConfigurationError)
+
+
+def test_launch_failure_after_start_stays_unknown(local):
+    local.launch.return_value = CompletedProcess([], 1, b"", b"")
+    with pytest.raises(Stop):
+        local.submit("Add an example.", BASE)
+
+
+def test_launcher_gets_the_original_temp(monkeypatch, tmp_path):
+    original = tmp_path / "original-temp"
+    original.mkdir()
+    for key in run.TEMP_KEYS:
+        monkeypatch.setenv(key, str(original))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path))
+    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
+    monkeypatch.setattr(run, "require_checkout", Mock())
+    monkeypatch.setattr(run, "stored_logins", Mock())
+    monkeypatch.setattr(run, "preflight_github", Mock())
+    brief = tmp_path / "brief.md"
+    brief.write_text("Add an example.", encoding="utf-8")
+    monkeypatch.setattr(run, "produce_plan", Mock())
+    monkeypatch.setattr(run, "invoke", Mock(return_value=run.WAITING))
+    args = run.arguments(["produce", "example", str(brief), "--title", "Example", "--writer", "local",
+                          "--workspace", str(tmp_path / "ws")])
+    run.run(args)
+    writer = run.produce_plan.call_args.args[0].writer
+    for key in run.TEMP_KEYS:
+        assert writer.env[key] == str(original)
+        assert run.os.environ[key] != str(original)

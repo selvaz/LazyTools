@@ -12,7 +12,7 @@ from typing import Any
 from lazybridge import Store
 
 from .github_adapter import GitHub, ci_path, review_text, sha
-from .writer import Base, Published, Stop, Transient, command, rate_limit
+from .writer import Base, ConfigurationError, NotSent, Published, Stop, Transient, command, rate_limit
 
 JOB_ID = r"[a-f0-9]{32}"
 ACTIVE = {"queued", "running", "awaiting_approval", "checkpoint"}
@@ -31,8 +31,9 @@ def read_job(db: Path, receipt: str) -> dict[str, Any] | None:
 class LocalWriter:
     def __init__(
         self, repo_root: Path, engine: str, github: GitHub, store: Store, db: Path,
-        *, launch=command, job=read_job, clock=time,
+        *, launch=command, job=read_job, clock=time, env=None,
     ):
+        self.env = env
         self.repo_root = repo_root
         self.engine = engine
         self.github = github
@@ -51,7 +52,7 @@ class LocalWriter:
             raise Stop("Invalid local writer operation ID")
         return f"local-{base.operation}-"
 
-    def submit(self, brief: str, base: Base) -> str:
+    def _prepare(self, brief: str, base: Base) -> tuple[str, Path]:
         parent = sha(base.parent)
         self._check_destination(base.branch)
         git = self.github.git
@@ -71,6 +72,16 @@ class LocalWriter:
             "The pipeline publishes the branch and checks GitHub CI. Do not push or merge. "
             "Use only public information. Do not edit CI or workflow files.\n"
         )
+        return prompt, checkout
+
+    def submit(self, brief: str, base: Base) -> str:
+        # Failures here happen before any launch, so the send stays resumable.
+        try:
+            prompt, checkout = self._prepare(brief, base)
+        except (Stop, Transient) as error:
+            raise NotSent(error) from None
+        except Exception as error:
+            raise NotSent(Transient(f"Local writer setup failed ({type(error).__name__})")) from None
         # Read the brief through the bridge's @file path to avoid OS argument length limits.
         # The detached launcher snapshots it before returning.
         with TemporaryDirectory(prefix="local-brief-", dir=self.github.root) as tmp:
@@ -83,9 +94,13 @@ class LocalWriter:
                     "--launch-mode", "auto", "--wait-for-slot", "--no-freshness-check",
                     "--cwd", str(checkout), "--root", str(checkout), "--db", str(self.db),
                     "--task", "@" + str(task),
-                ], cwd=self.github.root)
+                ], cwd=self.github.root, **({"env": self.env} if self.env is not None else {}))
             except Transient:
                 raise Stop("Local bridge submit outcome unknown after a transport failure") from None
+        if result.returncode == 2 and not result.stdout.strip():
+            # The bridge refuses with exit 2 before it spawns a job.
+            raise NotSent(ConfigurationError(
+                "The local code bridge refused to start a job (exit 2). Check the engine, its extra and the launch policy"))
         try:
             receipt = json.loads(result.stdout.splitlines()[0])["job_id"]
             if not isinstance(receipt, str) or not re.fullmatch(JOB_ID, receipt):
