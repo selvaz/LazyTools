@@ -1,0 +1,1 @@
+- Moved the verified LazyCEO ref to v0.3.0 (LazyTools 0.18.1 + LazyBridge 1.12 migration).
