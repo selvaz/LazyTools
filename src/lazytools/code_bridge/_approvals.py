@@ -706,7 +706,7 @@ class BridgeGate(TieredGate):
                 return narrowed
         if shell and isinstance(command, str) and (words := _tokenize(command.replace("\\", "/"))):
             args = _nested.bridge_arguments([word.text for word in words])
-            if args and (args in (["--help"], ["-h"]) or args[0] in _nested.READ_COMMANDS):
+            if args and (_nested.help_requested(args) or args[0] in _nested.READ_COMMANDS):
                 return Rule("allow", request.name, arg_pattern="read-only bridge command")
         if self.writer and (
             request.kind in {"command", "file_change", "permissions"}

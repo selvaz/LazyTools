@@ -42,7 +42,8 @@ async def test_nested_launch_hard_denial_precedes_tickets(kind, name, command):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", [
-    "lazytools-code-bridge --help", "lazytools-code-bridge status task123", "lazytools-code-bridge jobs",
+    "lazytools-code-bridge --help", "lazytools-code-bridge run --help", "py -m lazytools.code_bridge run --help",
+    "lazytools-code-bridge status task123", "lazytools-code-bridge jobs",
     "python -m lazytools.code_bridge result task123", "py -m lazytools.code_bridge models",
 ])
 async def test_read_only_bridge_command_can_run_without_ticket(command):

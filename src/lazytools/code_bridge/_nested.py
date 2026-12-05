@@ -41,8 +41,12 @@ def bridge_arguments(argv: list[str]) -> list[str] | None:
     return None
 
 
+def help_requested(args: list[str]) -> bool:
+    return "--help" in args or "-h" in args
+
+
 def blocks_bridge_args(args: list[str]) -> bool:
-    if not args or "--help" in args or "-h" in args:
+    if not args or help_requested(args):
         return False
     return (args[0] in LAUNCH_COMMANDS or args[:2] == ["cloud-preflight", "probe"]
             or (args[0] == "models" and "--probe-claude" in args))
