@@ -145,7 +145,7 @@ def test_poll_honors_rate_limit_on_push(local):
 
 
 @pytest.mark.parametrize("args", [["produce", "example", "brief.md", "--title", "Example"], ["land", "17"]])
-@pytest.mark.parametrize(("writer", "required"), [("cloud", "--cloud-environment"), ("local", "--repo-root")])
+@pytest.mark.parametrize(("writer", "required"), [("cloud", "--repo-root"), ("local", "--repo-root")])
 def test_cli_validates_the_selected_writer(args, writer, required, monkeypatch, capsys):
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_REPO_ROOT", raising=False)
