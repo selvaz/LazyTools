@@ -29,6 +29,9 @@ def _run(args: list[str], root: Path) -> tuple[int, dict[str, Any]]:
             event = value
             break
     status = str(event.get("status") or ("failed" if result.returncode else "done"))
+    if status in {"waiting", "busy"}:
+        event = {**event, "driver_status": status}
+        status = "stopped"
     _write(
         root,
         status,
@@ -57,6 +60,7 @@ def main(spec_path: str) -> int:
         code, event = _run(["produce", o["run"], o["brief"], "--title", title, *common], root)
         if code or event.get("status") != "produced":
             return code
+        _write(root, "running", phase="land", pr=event["pr"])
         return _run(["land", str(event["pr"]), *common], root)[0]
     except Exception as exc:
         _write(root, "failed", error=f"{type(exc).__name__}: {exc}")

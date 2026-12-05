@@ -367,8 +367,8 @@ class CodeBridgeTools:
         if where in ("cloud", "auto") and not allow_cloud:
             raise ValueError("cloud-capable delegation requires allow_cloud=true")
         parent = record_operation(operation, resolved)
-        if parent is not None and (where != "local" or approach == "pipeline"):
-            raise PolicyDenied(operation, "Scoped tasks may start only local single-job delegations.")
+        if parent is not None:
+            raise PolicyDenied(operation, "Scoped tasks must use code_bridge_submit instead of delegate.")
 
         handle = delegate(
             task,
@@ -389,6 +389,8 @@ class CodeBridgeTools:
         """Read a delegation from its existing durable store."""
         from lazytools.delegate import Handle
 
+        if kind == "job":
+            return self._query("status", delegate_id)
         record_operation("delegate_status", Path(self._root), access="read")
         return Handle(delegate_id, kind).status()
 
@@ -396,6 +398,9 @@ class CodeBridgeTools:
         """Wait, bounded by timeout, for a delegation."""
         from lazytools.delegate import Handle
 
+        if kind == "job":
+            # Confinement is checked before Handle can poll or mutate a cloud record.
+            self._query("status", delegate_id)
         record_operation("delegate_wait", Path(self._root), access="read")
         return Handle(delegate_id, kind).wait(timeout)
 

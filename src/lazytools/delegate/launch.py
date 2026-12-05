@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from lazytools.code_bridge import _cloud, _cloud_place
+from lazytools.code_bridge._credentials import job_environment
 from lazytools.code_bridge.cli import _spawn_detached
 
 from .pipeline_handle import workspace
@@ -26,6 +27,11 @@ def launch(**options: Any) -> str:
 
 def _placement(options: dict[str, Any]) -> str:
     requested = options["where"]
+    if options["profile"] in ("read-only", "review"):
+        if requested == "cloud":
+            raise ValueError(f"profile={options['profile']!r} cannot be used with cloud placement")
+        if requested == "auto":
+            return "local"
     if requested != "auto":
         return requested
     config = _cloud.load_config()
@@ -34,6 +40,12 @@ def _placement(options: dict[str, Any]) -> str:
 
 
 def _job(o: dict[str, Any]) -> str:
+    if o["where"] == "cloud":
+        if not o.get("engine"):
+            raise ValueError("cloud job delegation requires an explicit engine")
+        selected = [key for key in ("model", "effort", "tier") if o.get(key)]
+        if selected:
+            raise ValueError(f"cloud job delegation cannot honour {', '.join(selected)}")
     cmd = [
         sys.executable,
         "-m",
@@ -49,7 +61,7 @@ def _job(o: dict[str, Any]) -> str:
         o["where"],
     ]
     if o["where"] == "local":
-        profile = {"read-only": "read", "review": "review", "edit-and-run": "default"}[o["profile"]]
+        profile = {"read-only": "review", "review": "review", "edit-and-run": "default"}[o["profile"]]
         cmd += ["--profile", profile]
     for key in ("engine", "model", "effort", "tier"):
         if o.get(key):
@@ -60,7 +72,9 @@ def _job(o: dict[str, Any]) -> str:
         cmd += ["--strict"]
     if o["where"] == "cloud":
         cmd += ["--allow-cloud"]
-    result = subprocess.run(cmd, text=True, capture_output=True)
+    result = subprocess.run(
+        cmd, text=True, capture_output=True, stdin=subprocess.DEVNULL, env=job_environment(os.environ)
+    )
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
         raise RuntimeError(f"code-bridge delegation failed: {detail}")
@@ -69,6 +83,13 @@ def _job(o: dict[str, Any]) -> str:
 
 
 def _pipeline(o: dict[str, Any]) -> str:
+    _require_lazytools_origin(Path(o["repo"]))
+    if o.get("tier"):
+        raise ValueError("pipeline delegation cannot safely route the reviewer by tier")
+    if o["where"] == "cloud":
+        selected = [key for key in ("model", "effort") if o.get(key)]
+        if selected:
+            raise ValueError(f"cloud pipeline writer cannot honour {', '.join(selected)}")
     if o.get("pr") and not o.get("engine"):
         o["engine"] = _producing_engine(int(o["pr"]))
         if not o["engine"]:
@@ -90,6 +111,16 @@ def _pipeline(o: dict[str, Any]) -> str:
         cwd=Path(o["repo"]),
     )
     return run
+
+
+def _require_lazytools_origin(repo: Path) -> None:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True
+    )
+    url = result.stdout.strip() if result.returncode == 0 else ""
+    normalized = url.removesuffix(".git").rstrip("/")
+    if not (normalized.endswith("github.com/selvaz/LazyTools") or normalized == "git@github.com:selvaz/LazyTools"):
+        raise ValueError("pipeline delegation currently supports only the selvaz/LazyTools origin")
 
 
 def _producing_engine(pr: int) -> str | None:

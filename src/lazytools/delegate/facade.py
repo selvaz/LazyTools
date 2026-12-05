@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from lazytools.code_bridge import _jobs, _store
@@ -13,7 +14,9 @@ Approach = Literal["pipeline", "job"]
 Where = Literal["local", "cloud", "auto"]
 Profile = Literal["edit-and-run", "read-only", "review"]
 Mode = Literal["auto", "strict"]
-_TERMINAL = {"done", "partial", "failed", "interrupted", "produced", "merged", "ready", "needs-decision", "blocked"}
+_TERMINAL = {
+    "done", "partial", "failed", "interrupted", "produced", "merged", "ready", "needs-decision", "blocked", "stopped"
+}
 
 
 @dataclass(frozen=True)
@@ -85,9 +88,10 @@ def delegate(
         raise ValueError("mode='strict' cannot be used with where='cloud'")
     if pr is not None and (type(pr) is not int or pr < 1):
         raise ValueError("pr must be a positive integer")
+    resolved_repo = str(Path(repo).expanduser().resolve())
     identifier = launch(
         task=task,
-        repo=repo,
+        repo=resolved_repo,
         approach=approach,
         where=where,
         profile=profile,
