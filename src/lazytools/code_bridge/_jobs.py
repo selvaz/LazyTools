@@ -53,6 +53,7 @@ from lazytools.projects.task_store import TaskServiceError
 ENGINES: tuple[str, ...] = ("codex", "claude")
 DEFAULT_MAX_CONTINUATIONS = 3
 MAX_CONTINUATIONS = 10
+DEFAULT_SLOT_TIMEOUT = 6 * 60 * 60
 CLAIM_POLL_SECONDS = 2.0
 UNKNOWN_OUTCOME_MARKER = "turn was accepted but its outcome is unknown"
 CONTINUATION_PROMPT = "continue from the last commit; re-read the brief's Done-when; do not redo committed steps"
@@ -470,6 +471,7 @@ def run_job(
     max_continuations: int = DEFAULT_MAX_CONTINUATIONS,
     max_wall: float | None = None,
     wait_for_slot: bool = False,
+    slot_timeout: float = DEFAULT_SLOT_TIMEOUT,
     on_slot_wait: Callable[[_concurrency.EngineBusy], None] | None = None,
     profile: str = "default",
     network: str | None = None,
@@ -505,6 +507,9 @@ def run_job(
         raise ValueError(f"--max-continuations must be an integer from 0 to {MAX_CONTINUATIONS}")
     if max_wall is not None and (not math.isfinite(max_wall) or max_wall <= 0):
         raise ValueError("--max-wall must be a finite number greater than 0")
+    if not math.isfinite(slot_timeout) or slot_timeout <= 0:
+        raise ValueError("--slot-timeout must be a finite number greater than 0")
+    slot_timeout = float(slot_timeout)
     wall_started = time.monotonic()
     registry_db = _registry.isolated_path(db_path, registry_db)
     resolved_cwd = _engines.resolve_cwd(cwd, root)
@@ -572,8 +577,20 @@ def run_job(
         slot = _concurrency.EngineSlot(
             engine_name, slot_config.limits.get(engine_name), slot_config.slot_dir, db_path=store_path
         )
-        slot.acquire(job_id, wait=wait_for_slot, on_wait=on_slot_wait,
-                     deadline=None if max_wall is None else wall_started + max_wall)
+        slot_deadline = wall_started + slot_timeout if wait_for_slot else None
+        timeout_option = "--slot-timeout"
+        if max_wall is not None:
+            wall_deadline = wall_started + max_wall
+            if slot_deadline is None or wall_deadline < slot_deadline:
+                slot_deadline = wall_deadline
+                timeout_option = "--max-wall"
+        slot.acquire(
+            job_id,
+            wait=wait_for_slot,
+            on_wait=on_slot_wait,
+            deadline=slot_deadline,
+            timeout_option=timeout_option,
+        )
     except BaseException as exc:
         if wait_for_slot:
             reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
@@ -1182,7 +1199,9 @@ def _mark_interrupted(store: Any, registry: Any, old_job_id: str, *, db_path: Pa
     )
 
 
-def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
+def find_job(
+    store: Any, registry: Any, job_id: str, *, fail_dead_waiter: bool = True,
+) -> dict[str, Any] | None:
     """One job's record, merged with this bridge's own metadata."""
     job = registry.find(job_id)
     if job is None:
@@ -1193,7 +1212,8 @@ def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
             return None
         job = matches[0]
     meta = _store.read_meta(store, str(job.get("job_id", ""))) or {}
-    return _fail_dead_waiter(store, registry, {**meta, **job})
+    merged = {**meta, **job}
+    return _fail_dead_waiter(store, registry, merged) if fail_dead_waiter else merged
 
 
 def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
@@ -1206,7 +1226,12 @@ def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[st
     ):
         return job
     job_id = str(job["job_id"])
-    reason = f"queued launch process {pid} died while waiting for an engine slot"
+    cancelling = bool(job.get("cancel_pending"))
+    reason = (
+        f"cancelled by operator: {job.get('cancel_reason') or 'requested cancellation'}"
+        if cancelling else f"queued launch process {pid} died while waiting for an engine slot"
+    )
+    status = "interrupted" if cancelling else "failed"
     key = f"{_store.JOB_PREFIX}{job_id}"
     current = store.read(key)
     meta = _store.read_meta(store, job_id) or {}
@@ -1214,12 +1239,13 @@ def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[st
         not isinstance(current, dict)
         or current.get("status") != "queued"
         or meta.get("pid") != pid
-        or not store.compare_and_swap(key, current, {**current, "status": "failed", "error": reason})
+        or not store.compare_and_swap(key, current, {**current, "status": status, "error": reason})
     ):
         latest = registry.find(job_id)
         return {**(_store.read_meta(store, job_id) or {}), **(latest or job)}
     now = time.time()
     meta.update({"updated_at": now, "completed_at": now})
+    meta.pop("cancel_pending", None)
     _store.write_meta(store, job_id, meta)
     return {**meta, **registry.find(job_id)}
 
@@ -1244,6 +1270,7 @@ def list_jobs(store: Any, *, all_jobs: bool = False) -> list[dict[str, Any]]:
 
 __all__ = [
     "DEFAULT_TICKET_TTL",
+    "DEFAULT_SLOT_TIMEOUT",
     "ENGINES",
     "RunResult",
     "find_job",

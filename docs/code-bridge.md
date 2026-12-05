@@ -1347,9 +1347,18 @@ claude = 2   # absent or 0 = unlimited
   running job id(s) and pid(s). `run --wait-for-slot` records the launch as
   `queued` and holds the repository lock while waiting. Waiting jobs get slots
   in the order they join the engine queue. With `--detach`, the launcher records
-  the job before spawning the worker, which writes any waiting message to its
-  log. A queued launch that is refused, interrupted while waiting, or reaches
-  `--max-wall` before starting leaves a `failed` record with the reason.
+  the job before spawning the worker; that worker is detached before it starts
+  waiting, so closing the launching shell does not discard the queue entry.
+  On Windows this survival guarantee applies only when Job Object breakaway
+  succeeds. If the supervisor forbids breakaway, the launcher warns on stderr
+  and records `detach_breakaway: false`; closing the launcher may then stop the
+  queued worker. The
+  queued record remains visible to `jobs` with its engine and can be stopped by
+  `cancel`. The worker writes any waiting message to its log. A queued launch
+  that is refused, interrupted while waiting, or reaches `--slot-timeout`
+  (default: 21,600 seconds / 6 hours) before starting leaves a `failed` record
+  with the reason. `--max-wall`, when set to a shorter duration, still caps the
+  entire job including its queue wait.
 - `--detach` refuses in the launcher, where you see it, unless
   `--wait-for-slot` is given; the child holds the slot for as long as it runs.
 - `--tier` routing excludes an engine at its limit, so a busy Codex sends the
