@@ -281,6 +281,7 @@ def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
         argv += ["--routing-record", json.dumps(args.routing)]
     if getattr(args, "wait_for_slot", False):
         argv += ["--wait-for-slot"]
+        argv += ["--slot-timeout", str(args.slot_timeout)]
     if args.strict:
         argv += ["--strict"]
     if args.profile != "default":
@@ -868,6 +869,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             max_continuations=args.max_continuations,
             max_wall=args.max_wall,
             wait_for_slot=args.wait_for_slot,
+            slot_timeout=args.slot_timeout,
             on_slot_wait=_slot_wait,
             profile=args.profile,
             network=args.network,
@@ -2802,6 +2804,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="If the engine is at its machine-wide concurrency limit (default: codex 1, claude unlimited; "
         "[concurrency] in ~/.lazytools/code-bridge.toml), queue until a slot frees instead of refusing.",
+    )
+    run_p.add_argument(
+        "--slot-timeout",
+        type=float,
+        default=_jobs.DEFAULT_SLOT_TIMEOUT,
+        help="Maximum seconds to wait for an engine slot (default: 21600, or 6 hours).",
     )
     run_p.add_argument(
         "--strict",

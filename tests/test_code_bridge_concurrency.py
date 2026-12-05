@@ -138,6 +138,28 @@ def test_wait_for_slot_queues_until_the_running_job_ends(env):
     assert box["result"].status == "done"
 
 
+def test_wait_for_slot_times_out_and_leaves_a_failed_record(env):
+    _, (_, repo_b), db = env
+    holder = hold("codex", "job-ahead")
+    try:
+        with pytest.raises(ValueError, match="--slot-timeout reached while waiting"):
+            run(repo_b, db, wait_for_slot=True, slot_timeout=0.05)
+    finally:
+        holder.release()
+
+    [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+    assert job["status"] == "failed"
+    assert "--slot-timeout reached while waiting for an engine slot" in job["error"]
+    assert not list(slot_dir().glob("codex-*.queue"))
+
+
+@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan")])
+def test_slot_timeout_must_be_positive_and_finite(env, value):
+    _, (_, repo_b), db = env
+    with pytest.raises(ValueError, match="--slot-timeout must be a finite number greater than 0"):
+        run(repo_b, db, wait_for_slot=True, slot_timeout=value)
+
+
 def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
     _, (_, repo_b), db = env
     objective = "Review the queued launch and preserve its brief"
@@ -747,6 +769,8 @@ def test_cli_detach_refuses_early_and_queues_with_wait_for_slot(env, monkeypatch
     finally:
         holder.release()
     assert "--wait-for-slot" in spawned[0]
+    timeout_index = spawned[0].index("--slot-timeout")
+    assert spawned[0][timeout_index + 1] == str(_jobs.DEFAULT_SLOT_TIMEOUT)
     store = _store.build_store(db)
     [job] = _store.all_job_records(store)
     assert job["status"] == "queued"

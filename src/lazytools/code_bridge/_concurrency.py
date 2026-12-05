@@ -363,6 +363,7 @@ class EngineSlot:
         poll_seconds: float | None = None,
         on_wait: Callable[[EngineBusy], None] | None = None,
         deadline: float | None = None,
+        timeout_option: str = "--max-wall",
     ) -> None:
         """:meth:`try_acquire`, or with ``wait`` keep retrying until a slot frees up."""
         announced = False
@@ -371,7 +372,7 @@ class EngineSlot:
         try:
             while True:
                 if deadline is not None and time.monotonic() >= deadline:
-                    raise ValueError("--max-wall reached while waiting for an engine slot; no job started")
+                    raise ValueError(f"{timeout_option} reached while waiting for an engine slot; no job started")
                 if wait and not self._queue_head():
                     delay = poll_seconds if poll_seconds is not None else WAIT_POLL_SECONDS
                     if deadline is not None:
