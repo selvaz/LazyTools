@@ -25,6 +25,7 @@ from lazybridge.policy.codex_admission import LAUNCH_PATH, REQUIRED_PROBES
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _credentials, _jobs, _launch, _lockfile, _registry, _review_tools, _store, _task, cli
 from lazytools.code_bridge._mcp import CodeBridgeTools
+from lazytools.code_bridge._preamble import with_writer_preamble
 from lazytools.connectors.projects import ProjectsTools
 from lazytools.projects.task_service import ProjectTaskService
 from lazytools.projects.task_store import TaskServiceError
@@ -483,7 +484,7 @@ def test_revision_change_refuses_continuation_and_native_resume(tmp_path, monkey
     assert len(record(result.job_id)["turns"]) == 1
     resumed = _jobs.run_job(**kwargs)
     assert "launch binding changed" in resumed.error
-    assert calls == ["Run"] and len(script.engines) == 1
+    assert calls == [with_writer_preamble("Run")] and len(script.engines) == 1
 
 
 @pytest.mark.parametrize(("engine", "id_arg"), [("claude", "session_id"), ("codex", "thread_id")])
