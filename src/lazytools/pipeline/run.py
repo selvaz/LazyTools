@@ -233,17 +233,23 @@ def require_checkout(root: Path) -> None:
         raise ConfigurationError(f"--repo-root {root} is not a usable git checkout")
 
 
-def resolve_cloud_environment(configured: str | None, repo_root: Path) -> str:
+def resolve_cloud_environment(configured: str | None, repo_root: Path | None) -> str:
     if configured:
         return configured
+    if repo_root is None:
+        raise ConfigurationError(
+            "Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT to select an environment from the bridge repo map"
+        )
     try:
         slug = _cloud.repo_slug(repo_root)
         return _cloud.provider("codex").env_for(slug, _cloud.load_config())
-    except _cloud.CloudError:
+    except _cloud.CloudEnvUnmapped:
         raise ConfigurationError(
             "Set --cloud-environment, LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT, "
             "or map this repository in [cloud.codex.envs]"
         ) from None
+    except (_cloud.CloudError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+        raise ConfigurationError(f"Cannot resolve the Codex Cloud environment: {error}") from None
 
 
 def run(args: argparse.Namespace) -> int:
@@ -263,7 +269,7 @@ def run(args: argparse.Namespace) -> int:
         if importlib.util.find_spec("lazytools.code_bridge") is None:
             raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
     else:
-        repo_root = args.repo_root.expanduser().resolve() if args.repo_root else Path.cwd()
+        repo_root = args.repo_root.expanduser().resolve() if args.repo_root else None
         args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
     if producing:
         gate = bash = None

@@ -69,6 +69,38 @@ def test_cloud_environment_rejects_unmapped_repo(monkeypatch, tmp_path):
         run.resolve_cloud_environment(args.cloud_environment, tmp_path)
 
 
+def test_cloud_environment_reports_invalid_bridge_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(run._cloud, "repo_slug", lambda root: "owner/repo")
+    invalid = lambda: (_ for _ in ()).throw(ValueError("config.toml: not valid TOML"))  # noqa: E731
+    monkeypatch.setattr(run._cloud, "load_config", invalid)
+    with pytest.raises(run.ConfigurationError, match=r"Cannot resolve.*not valid TOML"):
+        run.resolve_cloud_environment(None, tmp_path)
+
+
+@pytest.mark.parametrize("argv", [
+    ["produce", "example", "brief.md", "--title", "Example"],
+    ["land", "17"],
+])
+def test_cloud_writer_requires_repo_root_for_bridge_map(monkeypatch, argv):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_REPO_ROOT", raising=False)
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    with pytest.raises(run.ConfigurationError, match=r"--repo-root.*LAZYTOOLS_PIPELINE_REPO_ROOT"):
+        run.run(run.arguments(argv))
+
+
+@pytest.mark.parametrize(("argv", "next_error"), [
+    (["produce", "example", "missing.md", "--title", "Example"], "readable UTF-8 brief"),
+    (["land", "17"], "existing versioned safe_merge.sh"),
+])
+def test_cloud_writer_resolves_bridge_map_from_repo_root(monkeypatch, tmp_path, argv, next_error):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
+    seen = []
+    monkeypatch.setattr(run, "resolve_cloud_environment", lambda configured, root: seen.append(root) or "mapped")
+    with pytest.raises(run.ConfigurationError, match=next_error):
+        run.run(run.arguments([*argv, "--repo-root", str(tmp_path)]))
+    assert seen == [tmp_path]
+
+
 def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path):
     home = tmp_path / "home"
     monkeypatch.setattr(run.Path, "home", lambda: home)
