@@ -1,2 +1,0 @@
-- Ported the checkpointed draft PR pipeline into LazyTools with the lazytools-pipeline CLI, portable runtime settings, and a runbook.
-- Improved pipeline recovery from stale PR heads and CI outages, validated local reviewer and gate setup before saving run state, and made the default workspace independent of the current directory.

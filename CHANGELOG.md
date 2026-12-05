@@ -8,6 +8,29 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-05
+
+### Added
+- Added a unified `delegate()` facade with matching CLI and orchestration MCP tools for pipeline and single-job delegation.
+- Added a local pipeline writer that runs detached Codex or Claude jobs through the code bridge and publishes their committed branches.
+- Ported the checkpointed draft PR pipeline into LazyTools with the lazytools-pipeline CLI, portable runtime settings, and a runbook.
+- Improved pipeline recovery from stale PR heads and CI outages, validated local reviewer and gate setup before saving run state, and made the default workspace independent of the current directory.
+
+### Changed
+- Call the local mode that uses bridge approvals without a verified runtime release `bridge-gated`. Continue to accept `--launch-mode legacy` and existing job and session records (F118).
+- Moved the verified LazyCEO ref to v0.3.0 (LazyTools 0.18.1 + LazyBridge 1.12 migration).
+- Moved the verified LazyTools ref to v0.18.1 (read-only Codex reviews can read again, #582).
+- Every writer job (local, cloud and dispatcher-launched) now starts with one shared "ask the minimum" preamble; review and read-only jobs do not. Refreshed the shipped skills (auto mode, explicit model choice, bridge-only writes, owner-only escalation, bounded waits) and documented the preamble in `docs/code-bridge.md`.
+
+### Fixed
+- Deny nested bridge and provider cloud launches at the bridge approval gate and Claude shell hook. Block nested bridge CLI launches from local job environments, and include a reason in every approval ticket shown by the bridge (F121).
+- Fixed the code bridge's default confinement root to use the Git top-level
+  directory of `--cwd`, so jobs can start from an unrelated shell directory
+  (F117).
+- Reap local bridge subprocess trees at turn end and diagnose terminal jobs that still own a repository lock. Reclaim stale locks when the recorded process is gone or its PID has been reused (F124).
+- Resume writers that hit a turn or time limit with uncommitted changes, and ask them to review and commit their work before continuing (F123).
+- `lazytools-code-bridge run --detach --wait-for-slot` keeps its queue waiter in the detached worker and bounds the wait with `--slot-timeout` (six hours by default). Queued jobs stay visible and cancellable while waiting, then start when their engine slot frees (F126).
+
 ## [0.18.1] - 2026-12-05
 
 ### Changed
