@@ -31,12 +31,15 @@ import subprocess
 import sys
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from lazybridge.policy import PolicyDenied
 
 from lazytools.code_bridge._credentials import job_environment
 from lazytools.connectors.code_support._policy import _RUNTIME_ENV, authorize, code_tool, current_task, record_operation
+
+if TYPE_CHECKING:
+    from lazytools.delegate.facade import Approach, Mode, Profile, Where
 
 SUBMIT_TIMEOUT = 900.0
 QUERY_TIMEOUT = 600.0
@@ -373,10 +376,10 @@ class CodeBridgeTools:
         handle = delegate(
             task,
             str(resolved),
-            approach=approach,
-            where=where,
-            profile=profile,
-            mode=mode,
+            approach=cast("Approach", approach),
+            where=cast("Where", where),
+            profile=cast("Profile", profile),
+            mode=cast("Mode", mode),
             pr=pr,
             engine=engine,
             model=model,
@@ -392,7 +395,7 @@ class CodeBridgeTools:
         if kind == "job":
             return self._query("status", delegate_id)
         record_operation("delegate_status", Path(self._root), access="read")
-        return Handle(delegate_id, kind).status()
+        return Handle(delegate_id, cast("Approach", kind)).status()
 
     def delegate_wait(self, delegate_id: str, kind: str, timeout: float | None = None) -> dict[str, Any]:
         """Wait, bounded by timeout, for a delegation."""
@@ -402,7 +405,7 @@ class CodeBridgeTools:
             # Confinement is checked before Handle can poll or mutate a cloud record.
             self._query("status", delegate_id)
         record_operation("delegate_wait", Path(self._root), access="read")
-        return Handle(delegate_id, kind).wait(timeout)
+        return Handle(delegate_id, cast("Approach", kind)).wait(timeout)
 
     def code_bridge_status(self, job_id: str) -> dict[str, Any]:
         """One job's current record (cloud jobs are polled first)."""

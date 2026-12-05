@@ -108,7 +108,7 @@ def _pipeline(o: dict[str, Any]) -> str:
     _spawn_detached(
         [sys.executable, "-m", "lazytools.delegate.pipeline_worker", str(spec)],
         root / "worker.log",
-        env=os.environ,
+        env=dict(os.environ),
         cwd=Path(o["repo"]),
     )
     return run
