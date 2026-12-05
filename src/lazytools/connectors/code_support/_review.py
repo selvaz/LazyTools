@@ -518,7 +518,7 @@ async def _turn(
     reg = _session_registry(registry)
     alias = check_session_name("codex", cwd, session_name, reg)
     resumed = _decode_handle(thread_id, cwd, base)
-    launch = local_launch(operation, "codex", cwd)
+    launch = local_launch(operation, "codex", cwd, web=operation == "codex_ask")
     legacy = launch.mode == "ungoverned-legacy"
     if not legacy and review_target is not None:
         raise PolicyDenied(operation, "The native Codex review harness has no governed launch evidence.")

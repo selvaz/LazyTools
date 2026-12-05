@@ -1,0 +1,1 @@
+- Keep Codex's shell tool available for read-only code reviews and consultations so it can inspect repository files inside the read-only sandbox. Codex consultations also regain native web search when their policy grants the web tool.
