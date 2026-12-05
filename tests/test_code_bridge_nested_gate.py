@@ -43,9 +43,9 @@ async def test_nested_launch_hard_denial_precedes_tickets(kind, name, command):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", [
-    "lazytools-code-bridge --help", "lazytools-code-bridge run --help", "py -m lazytools.code_bridge run --help",
+    "lazytools-code-bridge --help", "lazytools-code-bridge run --help",
     "lazytools-code-bridge status task123", "lazytools-code-bridge jobs",
-    "python -m lazytools.code_bridge result task123", "py -m lazytools.code_bridge models",
+    "lazytools-code-bridge result task123", "lazytools-code-bridge models",
 ])
 async def test_read_only_bridge_command_can_run_without_ticket(command):
     gate = BridgeGate(channel=NoTicket(), rules=(), writer=True)
@@ -53,11 +53,18 @@ async def test_read_only_bridge_command_can_run_without_ticket(command):
     assert decision.action == "allow"
 
 
-def test_untrusted_path_does_not_get_read_only_bridge_permission():
-    gate = BridgeGate(channel=NoTicket(), rules=(), writer=True)
+@pytest.mark.parametrize("command", [
+    "./lazytools-code-bridge --help",
+    "python -m lazytools.code_bridge status task123",
+    "py -m lazytools.code_bridge run --help",
+    "python -I -m lazytools.code_bridge jobs",
+])
+@pytest.mark.parametrize("policy", [{"writer": True}, {"profile": "review"}])
+def test_untrusted_invocation_does_not_get_read_only_bridge_permission(command, policy):
+    gate = BridgeGate(channel=NoTicket(), rules=(), **policy)
     request = ApprovalRequest(provider="claude-code", kind="tool", name="Bash",
-                              arguments={"command": "./lazytools-code-bridge --help"})
-    assert gate._match(request).tier == "ask"
+                              arguments={"command": command})
+    assert gate._match(request).tier != "allow"
 
 
 @pytest.mark.parametrize("command", ["echo 'lazytools-code-bridge run'", "codex cloud status abc", "claude --version"])

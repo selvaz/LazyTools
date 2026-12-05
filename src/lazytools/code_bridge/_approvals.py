@@ -704,11 +704,10 @@ class BridgeGate(TieredGate):
             narrowed = self._match_policy_request(request, self.effective_policy)
             if narrowed is not None:
                 return narrowed
-        if (shell and isinstance(command, str) and (words := _tokenize(command.replace("\\", "/")))
-                and "/" not in words[0].text):
-            # A checkout-local executable can use the same basename. Keep
-            # the ordinary runner policy for explicit executable paths.
-            args = _nested.bridge_arguments([word.text for word in words])
+        if (shell and isinstance(command, str) and (words := _tokenize(command))
+                and words[0].text == "lazytools-code-bridge"):
+            # Explicit paths and Python module invocations can resolve to checkout code.
+            args = [word.text for word in words[1:]]
             if args and (_nested.help_requested(args) or args[0] in _nested.READ_COMMANDS):
                 return Rule("allow", request.name, arg_pattern="read-only bridge command")
         if self.writer and (
