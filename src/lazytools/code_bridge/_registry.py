@@ -154,11 +154,14 @@ class Registry:
         return self.card_queue()
 
     def card_queue(self, queue_type: type[ApprovalQueue] = ApprovalQueue) -> ApprovalQueue:
+        return queue_type(self._open_store(), action_tiers=_coder.TIERS)
+
+    def _open_store(self) -> Store:
         if self._store is None:
             if self.path is None:
                 raise ValueError("The bridge approval registry must be persistent")
             self._store = registry_store(self.path)
-        return queue_type(self._store, action_tiers=_coder.TIERS)
+        return self._store
 
     def _existing_store(self) -> Store | None:
         if self._store is None and self.path is not None and self.path.is_file():
@@ -323,6 +326,7 @@ class Registry:
             self.legacy.expire_ticket(ticket.approval_id)
 
     def compound_ticket_class(self, kinds: tuple[str, ...]) -> str:
+        self._open_store()
         with transaction(self.path) as store:
             _, delegated = _coder.ceo_delegation(store)
         # Owner decisions take precedence, then retain the existing class and segment order.

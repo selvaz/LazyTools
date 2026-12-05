@@ -657,3 +657,36 @@ def test_compound_cards_and_tickets(writer, monkeypatch):
     assert [ticket.payload["arguments"]["command"] for ticket in tickets] == [c for c, _ in held]
     assert tickets[1].payload["ticket_class"] == "push_default_branch"
     assert tickets[-1].payload["ticket_class"] == "push_default_branch"
+
+
+@pytest.mark.parametrize("command, segment_classes", [
+    ("git rm -- old.txt", None),
+    ("git status && git rm -- old.txt", ["checks_in_checkout", "delete_files"]),
+])
+def test_auto_writer_without_hand_files_classified_ticket_on_fresh_registry(
+    writer, monkeypatch, command, segment_classes,
+):
+    repo, db, _, _ = writer
+    registry_db = repo.parent / "fresh" / "registry.sqlite"
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        assert gate.channel.hand is None
+        assert not registry_db.exists()
+        decision = await gate(request(repo, command))
+        assert decision.action == "deny"
+        assert decision.message == "Approval ticket expired without a decision; do not retry the same command"
+        return Envelope(payload="done")
+
+    result = run((repo, db, registry_db, []), monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    (ticket_id,) = meta["registry_ticket_ids"]
+    ticket = registry.inspect(ticket_id)
+    assert ticket is not None and ticket.request is not None and ticket.operator_only
+    assert ticket.request.payload["ticket_class"] == "delete_files"
+    assert ticket.request.payload["arguments"]["command"] == command
+    assert ticket.request.payload.get("segment_ticket_classes") == segment_classes
+    with _registry.registry_store(registry_db) as store:
+        assert len(store.items(prefix=DEFAULT_PREFIX)) == 1
