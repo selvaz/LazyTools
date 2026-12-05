@@ -901,7 +901,7 @@ def run_job(
         gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if bridge_gated else (),
                           cwd=str(resolved_cwd), temp_dir=temp_arg,
                           effective_policy=launch.policy, legacy_callbacks=bridge_gated,
-                          writer=writer)
+                          writer=writer, auto=launch.auto)
         engine_gate = RejectionReasonGate(gate)
 
         from lazybridge.engines.sessions import default_session_registry

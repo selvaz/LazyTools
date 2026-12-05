@@ -40,7 +40,7 @@ class NoTicket:
     "cat <<'EOF'; claude --cloud x\nordinary text\nEOF",
 ])
 async def test_nested_launch_hard_denial_precedes_tickets(kind, name, command):
-    gate = BridgeGate(channel=NoTicket(), rules=(), writer=True)
+    gate = BridgeGate(channel=NoTicket(), rules=(), writer=True, auto=True)
     request = ApprovalRequest(provider="codex" if kind == "command" else "claude-code", kind=kind,
                               name=name, arguments={"command": command})
     decision = await gate(request)

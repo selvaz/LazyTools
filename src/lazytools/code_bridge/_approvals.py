@@ -40,6 +40,11 @@ from lazybridge.ext.approval import Rule, TieredGate
 
 from lazytools.code_bridge import _nested
 
+AUTO_WRITER_DENIAL = (
+    "Not covered by auto mode: run each command separately, in the foreground, "
+    "inside the checkout; write files with Write/Edit."
+)
+
 if TYPE_CHECKING:
     from lazybridge.policy import EffectivePolicy
 
@@ -675,10 +680,13 @@ class BridgeGate(TieredGate):
     profile: str = "default"
     effective_policy: EffectivePolicy | None = None
     legacy_callbacks: bool = False
+    auto: bool = False
 
     async def _decide(self, request: ApprovalRequest, rule: Rule | None) -> Any:
         if rule is not None and rule.tier == "deny" and rule.arg_pattern == _nested.DENIAL:
             return ApprovalDecision.deny(_nested.DENIAL), None
+        if request.reason and not request.arguments.get("reason"):
+            request = replace(request, arguments={**request.arguments, "reason": request.reason})
         if request.kind == "tool" and request.name == "Bash" and rule is not None:
             label = (
                 f"matched {rule.tier} rule: {rule.arg_pattern}"
@@ -687,6 +695,17 @@ class BridgeGate(TieredGate):
             )
             arguments = {key: value for key, value in request.arguments.items() if key != "gate_rule"}
             request = replace(request, arguments={"gate_rule": label, **arguments})
+        if self.auto and self.writer and rule is not None and rule.arg_pattern == "writer approval":
+            ask_auto = getattr(self.channel, "ask_auto", None)
+            if ask_auto is None:
+                return ApprovalDecision.deny(AUTO_WRITER_DENIAL), None
+            bind = getattr(self.channel, "bind", None)
+            if bind is None:
+                covered = await ask_auto("Auto-mode writer card check")
+            else:
+                with bind(request):
+                    covered = await ask_auto("Auto-mode writer card check")
+            return (ApprovalDecision.allow() if covered else ApprovalDecision.deny(AUTO_WRITER_DENIAL)), None
         bind = getattr(self.channel, "bind", None)
         if bind is None:
             return await super()._decide(request, rule)
@@ -844,6 +863,7 @@ class BridgeGate(TieredGate):
 
 __all__ = [
     "CLASSIFIERS",
+    "AUTO_WRITER_DENIAL",
     "BridgeGate",
     "ClassifiedRule",
     "RejectionReasonGate",

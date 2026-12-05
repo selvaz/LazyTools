@@ -1,0 +1,1 @@
+- Deny auto-mode writer escalations that have no covering card instead of opening routine owner tickets, preserve escalation reasons on remaining tickets, and give Claude jobs the per-job temporary environment.

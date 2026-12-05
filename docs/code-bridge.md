@@ -965,7 +965,11 @@ local execution requires a policy release.
 - **Claude Code.** LazyBridge's ask rules and the bridge's sensitive command
   classes route commands such as `git push`, `gh pr create`, and `git rm` to
   the bridge gate. A matching card can cover the request. Uncovered requests
-  become one-use tickets. Explicit deny rules,
+  become one-use tickets in strict mode. In auto mode, a writer request that
+  reaches the gate is allowed when a card covers it; otherwise it is denied
+  with instructions to split commands, keep them in the foreground and inside
+  the checkout, and use Write/Edit for files. It does not open an owner ticket.
+  Explicit deny rules,
   such as the rules for force pushes and PR merges, stop matching calls in
   Claude. File tools remain confined to the job's allowed roots.
 - **Codex.** The app-server's auto reviewer decides sandbox escalations.
@@ -983,10 +987,17 @@ local execution requires a policy release.
   `GH_HOST` in the job environment.
   The lead publishes the committed branch afterwards using `publish`
   or `apply` as appropriate.
+  Writer requests that do reach the bridge gate use the same card-or-deny rule
+  as Claude; this is one delegation policy for both engines.
 - **Governed launches.** The policy release limits which tools the job can use.
   The current governed Codex adapter enforces its verified shell denial and
   `never` approval policy, so it has no sandbox escalations to auto-review.
   Governed Claude retains the compiled tool allowlist and file hooks.
+
+Every editable bridge job receives a dedicated temporary directory. `TMPDIR`,
+`TEMP`, and `TMP` point to that directory for the engine process and its child
+processes; Claude's Write/Edit roots include it as well. The directory is
+removed after the job.
 
 ## Writer preamble
 

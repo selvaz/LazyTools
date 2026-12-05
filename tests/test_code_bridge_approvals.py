@@ -8,6 +8,7 @@ with only the human replaced by a recording channel.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from typing import cast
 
 import pytest
@@ -34,9 +35,14 @@ class RecordingChannel:
     def __init__(self, answer: bool = True) -> None:
         self.answer = answer
         self.prompts: list[str] = []
+        self.card_checks: list[str] = []
 
     async def ask(self, prompt: str) -> bool:
         self.prompts.append(prompt)
+        return self.answer
+
+    async def ask_auto(self, prompt: str) -> bool:
+        self.card_checks.append(prompt)
         return self.answer
 
 
@@ -62,6 +68,57 @@ def decide(gate: BridgeGate, request: ApprovalRequest) -> tuple[str, bool]:
     before = len(channel.prompts)
     decision = asyncio.run(gate(request))
     return decision.action, len(channel.prompts) > before
+
+
+def test_auto_writer_denies_uncovered_compound_request_without_a_ticket():
+    channel = RecordingChannel(answer=False)
+    gate = BridgeGate(channel=channel, rules=CODING_RULES, writer=True, auto=True)
+    decision = asyncio.run(gate(claude_bash("mkdir -p out && pytest tests/x.py > out/log &")))
+
+    assert decision.action == "deny"
+    assert decision.message == (
+        "Not covered by auto mode: run each command separately, in the foreground, "
+        "inside the checkout; write files with Write/Edit."
+    )
+    assert channel.prompts == []
+
+
+def test_strict_writer_still_asks_for_uncovered_compound_request():
+    channel = RecordingChannel(answer=False)
+    gate = BridgeGate(channel=channel, rules=CODING_RULES, writer=True, auto=False)
+
+    assert decide(gate, claude_bash("mkdir -p out && pytest tests/x.py > out/log &")) == ("deny", True)
+
+
+def test_auto_writer_keeps_card_covered_request_allowed():
+    channel = RecordingChannel(answer=True)
+    gate = BridgeGate(channel=channel, rules=CODING_RULES, writer=True, auto=True)
+
+    assert decide(gate, claude_bash("git push origin feature/work")) == ("allow", False)
+    assert channel.card_checks
+
+
+def test_ticket_filing_reason_uses_the_engine_escalation_reason():
+    request = ApprovalRequest(
+        provider="claude-code", kind="tool", name="Bash",
+        arguments={"command": "arbitrary-command"}, reason="Claude classified this as sensitive",
+    )
+    class CapturingChannel(RecordingChannel):
+        bound: ApprovalRequest | None = None
+
+        @contextmanager
+        def bind(self, bound):
+            self.bound = bound
+            yield
+
+    channel = CapturingChannel(answer=False)
+    gate = BridgeGate(channel=channel, rules=CODING_RULES, writer=True)
+
+    asyncio.run(gate(request))
+
+    # The bound request is what ApprovalChannel receives when it files a ticket.
+    assert channel.bound is not None
+    assert channel.bound.arguments["reason"] == "Claude classified this as sensitive"
 
 
 # --------------------------------------------------------------------------- #
