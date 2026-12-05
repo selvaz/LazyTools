@@ -27,6 +27,85 @@ reference: LazyTools `docs/code-bridge.md`.
 Every lifecycle command must use the same Store: default
 `~/.lazytools/code-bridge.sqlite`, or `LAZYTOOLS_CODE_BRIDGE_DB`, or `--db`.
 
+## Unified delegation
+
+`delegate()` selects either the checkpointed draft-PR pipeline or one bridge
+job. Use the pipeline for writer → draft PR → CI → opposite-engine review →
+fixes → handoff. The lead runs the merge gate and merges. The pipeline
+currently accepts only checkouts whose origin is `selvaz/LazyTools`; other
+repositories use `approach="job"`. Also use a job when only one bridge job is
+needed.
+
+The exact CLI forms are:
+
+```text
+lazytools-code-bridge delegate TASK --repo REPO [--approach pipeline|job] [--where local|cloud|auto] [--profile edit-and-run|read-only|review] [--mode auto|strict] [--pr N] [--engine ENGINE] [--model MODEL] [--effort EFFORT] [--tier TIER] [--title TITLE] [--json]
+lazytools-code-bridge delegate-status DELEGATE_ID --kind pipeline|job
+lazytools-code-bridge delegate-wait DELEGATE_ID --kind pipeline|job [--timeout SECONDS]
+```
+
+For a pipeline, `TASK` is literal brief text: `@brief.md` is not expanded.
+Pass the file contents instead. A job forwards `TASK` to `run`, where a leading
+`@` reads a file. MCP accepts only literal text and rejects a leading `@`.
+
+`--pr` and `--title` apply only to pipelines; jobs ignore both. Retrieve a
+cloud job's result with `apply JOB_ID`; delegated jobs have no automatic
+landing options. For a new pipeline, `--title` is optional but recommended;
+without it the title is derived from `TASK`.
+
+Pipeline `--pr N` skips production and lands existing PR N; the delegate id is
+`N`. `TASK` is saved for the delegation record but is not given to the land
+plan. Revisions instead use CI failures or review findings. The PR must be
+open, in this repository, and use a `codex/pipeline-v1-*` head branch. Supply
+`--engine` unless this pipeline workspace contains its producing run.
+
+`delegate-status` and `delegate-wait` always emit JSON, take no `--json`, and
+always exit 0. Scripts must inspect `status` and `timed_out`; failures,
+`blocked`, `needs-decision`, `stopped`, and timeout do not change the exit code.
+Pipeline `ready` means handoff to the lead. An unknown pipeline id (including
+one stored under another `LAZYTOOLS_PIPELINE_WORKSPACE`) reports `starting`
+indefinitely. `delegate-wait` is unbounded when `--timeout` is omitted.
+
+The MCP signatures are
+`delegate(task, repo, approach="pipeline", where="auto",
+profile="edit-and-run", mode="auto", pr=None, engine=None, model=None,
+effort=None, tier=None, title=None, allow_cloud=False)`,
+`delegate_status(delegate_id, kind)`, and
+`delegate_wait(delegate_id, kind, timeout=None)`. MCP requires
+`allow_cloud=True` for `where="cloud"` or `where="auto"` (also for read-only
+or review profiles even though they resolve locally). It refuses a repository
+outside the code root, a task starting with `@`, and delegation inside a scoped
+task.
+
+The Python signature is
+`lazytools.delegate.delegate(task, repo, *, approach="pipeline",
+where="auto", profile="edit-and-run", mode="auto", pr=None, engine=None,
+model=None, effort=None, tier=None, title=None) -> Handle`. The returned
+handle has `id`, `kind`, `status()`, `wait(timeout=None)`, and `result()`.
+`result()` requires a terminal state.
+
+Placement accepts `local`, `cloud`, and `auto`. Read-only and review profiles
+become jobs and cannot run in the cloud. Strict mode cannot run in the cloud.
+A cloud job requires an explicit engine and refuses `model`, `effort`, and
+`tier`. A pipeline refuses `model`, `effort`, and `tier`; its cloud writer is
+Codex only. Pipeline launch checks the merge gate in
+`LAZYTOOLS_PIPELINE_GATE`. Cloud pipeline launch resolves its environment
+from the bridge repository map or
+`LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` before starting.
+
+CLI and Python delegation default to `where="auto"` and have no cloud
+acknowledgement flag. If auto chooses cloud, delegation supplies the bridge's
+cloud acknowledgement itself. Omitting `--where` can therefore send work off
+the machine; use `--where local` / `where="local"` when work must stay local.
+Only MCP callers pass `allow_cloud=True`.
+
+Pipeline state is under
+`$LAZYTOOLS_PIPELINE_WORKSPACE/.runs` (default
+`~/.lazytools/pipeline/.runs`). The delegation sidecar is
+`delegate/DELEGATE_ID/status.json`; checkpoint ledgers are
+`produce/DELEGATE_ID/state.sqlite` and `land/PR/state.sqlite`. Job handles use
+the normal code-bridge Store.
+
 ## Launching
 
 ```text
@@ -144,7 +223,7 @@ repo = "owner/repo"
 branch = "main"
 ```
 
-**Rules that always hold.**
+**Rules for `run` that always hold.**
 
 - `--allow-cloud` is mandatory: the agent's commands run on the provider's
   machine, outside the local gate. Cloud results reach the repository only
@@ -183,7 +262,7 @@ branch = "main"
 - Check what landed before merging: `result JOB_ID` shows the pushed SHA and
   PR URL. Read the diff yourself; landing is not acceptance.
 
-**Placement: `--where auto`.** Runs in the cloud when the local time is inside
+**Placement: `run --where auto`.** Runs in the cloud when the local time is inside
 a configured `[cloud] busy_windows` range or no local engine slot is free,
 locally otherwise; the decision and reason are printed on stderr.
 `route --tier writing --where auto --cwd REPO` previews it. Without `--where`,
@@ -210,3 +289,15 @@ could not run is an error, never a clean review.
   add `--apply` to delete.
 - Remove worktrees created by `apply` once merged
   (`git worktree remove <dir>`, then delete the branch).
+
+## Pitfalls
+
+- A detached job may read `done` while its process still holds the engine slot
+  and repository lock. Before relaunching, check for a live process whose
+  command line contains the job id. Foreground `run` does not put its generated
+  id on its command line, so no match alone does not prove the lock is free.
+- A cloud `--land` job normally reads `done` after `status`, `result`, or
+  delegate polling; those only refresh it. Use `wait` (or `wait-any` /
+  `cloud-sync`) to trigger landing, or run `apply JOB_ID --land`. If landing
+  fails, inspect `land_error`. This also handles `--open-pr`, where no PR exists
+  before landing.

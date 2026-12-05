@@ -1,0 +1,1 @@
+- Teach the shipped agent-operations skill the unified delegation and draft-PR pipeline workflow, including job-state recovery pitfalls.

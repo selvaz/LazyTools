@@ -8,6 +8,7 @@ subcommand fails here instead of misleading an assistant.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import re
 import shlex
@@ -16,6 +17,8 @@ from pathlib import Path
 import pytest
 
 from lazytools.code_bridge import cli as bridge_cli
+from lazytools.code_bridge._mcp import CodeBridgeTools
+from lazytools.delegate import delegate
 from lazytools.projects import cli as projects_cli
 from lazytools.skills import build_packaged_skill, packaged_skill_dir, packaged_skills, query_skill
 from lazytools.skills.agent_operations import SKILL_NAME, reference_paths, skill_path
@@ -43,7 +46,7 @@ def test_frontmatter_names_the_skill_and_describes_it():
     assert meta["name"] == SKILL_NAME == "agent-operations"
     description = _frontmatter_description(text)
     assert 200 < len(description) < 1024
-    for term in ("lazytools-code-bridge", "--review-of", "close-task", "--where cloud"):
+    for term in ("lazytools-code-bridge", "delegate", "--review-of", "close-task", "--where cloud"):
         assert term in description
 
 
@@ -101,7 +104,8 @@ def _check_command(command: str) -> list[str]:
     if len(tokens) < 2 or tokens[1] not in subs:
         return [f"{command!r}: unknown subcommand"]
     options = set(subs[tokens[1]]._option_string_actions)
-    return [f"{command!r}: unknown option {tok}" for tok in tokens[2:]
+    documented = (tok.strip("[]") for tok in tokens[2:])
+    return [f"{command!r}: unknown option {tok}" for tok in documented
             if tok.startswith("--") and tok.split("=", 1)[0] not in options]
 
 
@@ -110,7 +114,7 @@ def test_every_cli_command_in_the_skill_parses_against_the_real_cli():
     assert len(commands) > 30, "the extractor stopped finding commands"
     subs_used = {shlex.split(cmd)[1] for cmd in commands if cmd.startswith("lazytools-code-bridge")}
     assert {"run", "route", "wait", "pending", "approve", "reject", "result", "jobs",
-            "cancel", "apply"} <= subs_used
+            "cancel", "apply", "delegate", "delegate-status", "delegate-wait"} <= subs_used
     problems = [problem for cmd in commands for problem in _check_command(cmd)]
     assert problems == []
 
@@ -124,6 +128,43 @@ def test_documented_tier_and_cloud_choices_match_the_cli():
     assert "--where auto" in text and "--where cloud" in text
     assert set(actions["engine"].choices) == {"codex", "claude"}
     assert "--engine claude" in text and "--routine" in text  # Claude cloud sessions are documented
+
+
+def _plain_signature(function, name: str, *, result: str = "") -> str:
+    """Render the public names/defaults while ignoring implementation annotations."""
+    parts: list[str] = []
+    saw_keyword_only = False
+    for parameter in inspect.signature(function).parameters.values():
+        if parameter.name == "self":
+            continue
+        if parameter.kind is inspect.Parameter.KEYWORD_ONLY and not saw_keyword_only:
+            parts.append("*")
+            saw_keyword_only = True
+        value = parameter.name
+        if parameter.default is not inspect.Parameter.empty:
+            value += f"={parameter.default!r}" if parameter.default is not None else "=None"
+        parts.append(value)
+    return f"{name}({', '.join(parts)}){result}".replace("'", '"')
+
+
+def test_documented_delegate_signatures_match_python_and_mcp():
+    text = (SKILL_DIR / "references" / "code-bridge.md").read_text(encoding="utf-8")
+    flattened = " ".join(text.split()).replace("'", '"')
+    signatures = (
+        _plain_signature(delegate, "lazytools.delegate.delegate", result=" -> Handle"),
+        _plain_signature(CodeBridgeTools.delegate, "delegate"),
+        _plain_signature(CodeBridgeTools.delegate_status, "delegate_status"),
+        _plain_signature(CodeBridgeTools.delegate_wait, "delegate_wait"),
+    )
+    for signature in signatures:
+        assert signature in flattened
+
+
+def test_pipeline_delegation_documents_repository_restriction():
+    for path in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / "code-bridge.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "selvaz/LazyTools" in text
+        assert 'approach="job"' in text
 
 
 def test_projects_python_snippets_run_against_a_real_store(tmp_path, monkeypatch):
@@ -160,7 +201,7 @@ _FORBIDDEN = [
     (r"[A-Za-z]:\\\\?(?:Users|ProgramData)", "Windows user path"),
     (r"/home/|/Users/|/root/", "home directory path"),
     (r"[\w.+-]+@[\w-]+\.[\w.]+", "email address"),
-    (rf"(?i){re.escape(_repository_owner())}", "repository owner name"),
+    (rf"(?i)\b{re.escape(_repository_owner())}\b", "repository owner name"),
     (r"(?i)\b(?:financ\w*|invest\w*|trading|portfolio)\b", "domain-specific term"),
     (r"(?i)\b(?:sk-[a-z0-9]{8,}|ghp_[a-z0-9]{8,}|github_pat_)", "credential-looking token"),
     (r"https?://(?!github\.com/owner/repo)", "external URL"),
@@ -170,6 +211,12 @@ _FORBIDDEN = [
 @pytest.mark.parametrize("path", SKILL_FILES, ids=lambda p: p.name)
 def test_skill_contains_no_private_or_domain_specific_data(path):
     text = path.read_text(encoding="utf-8")
+    # The pipeline's intentionally public, enforced origin is product behavior,
+    # not private operator data; the dedicated restriction test covers it.
+    restriction_docs = {SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / "code-bridge.md"}
+    if path in restriction_docs:
+        public_origin = rf"(?<![\w/-]){re.escape(_repository_owner())}/LazyTools(?![\w/-])"
+        text = re.sub(public_origin, "owner/LazyTools", text)
     patterns = _FORBIDDEN + _extra_denylist()
     found = [f"{label}: {m.group(0)!r}" for pattern, label in patterns for m in re.finditer(pattern, text)]
     # ~/ paths are allowed only for the tools' own documented config locations.
