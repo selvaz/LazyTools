@@ -14,7 +14,7 @@ SKILL_DIR = agent_skill_path("orchestrator").parent
 TASK_HOST_TOOLS = {"tasks_next_ready", "tasks_claim", "tasks_complete", "tasks_route_clear",
                    "approvals_pending", "approvals_decide", "tasks_queue_metrics"}
 # Words with a tool prefix that are config keys, arguments or placeholders.
-NOT_TOOLS = {"projects_store_db", "projects_task_principal", "projects_xxx", "pr_url"}
+NOT_TOOLS = {"dispatch_launch_mode", "projects_store_db", "projects_task_principal", "projects_xxx", "pr_url"}
 TOOL_NAME = re.compile(
     r"\b((?:projects|bridge|dispatch|pr|lessons|receipts|code_bridge|code_sessions)_[a-z_]+|capabilities_search)\b"
 )

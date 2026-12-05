@@ -1,6 +1,6 @@
 # MCP <-> CLI / Python equivalence
 
-Verified against LazyTools `main` at `ebdba40` (v0.17.0) on 2026-11-29 (`lazytools-orchestration-mcp --allow-unsafe --list-tools`, every `lazytools-code-bridge <cmd> --help`, `lazytools-projects --help`, the provider sources).
+Tool signatures and CLI flags verified against LazyTools v0.18.3 at `adad7fc` on 2026-12-05 (`lazytools-orchestration-mcp --allow-unsafe --list-tools`, every `lazytools-code-bridge <cmd> --help`, `lazytools-projects --help`, the provider sources).
 
 How the sides relate:
 - Code-bridge MCP tools (`code_bridge_*`, `bridge_*`, `pr_*`) run the `lazytools-code-bridge` CLI in a child process, so behaviour is identical for the flags they pass.
@@ -57,6 +57,7 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 | Preflight | `dispatch_doctor(project, repo_roots?, land?, cwd?, worktree_root?)` -> `{ok, findings}` | `doctor --project P [--repo-root SLUG=PATH] [--worktree-root PATH] [--land] [--json] [--db] [--registry-db] [--knowledge-db]` | = |
 | Start | `dispatch_start(project, repo_roots?, worktree_root?, land?, cwd?)` (always `--supervise --json`, detached; launch mode from server config, see Gap G2 below) | `dispatch --project P --supervise --json [--land] [--repo-root] [--worktree-root] [--parallel N] [--once] [--dry-run] [--knowledge-db] [--lease-*] [--stale-minutes] [--launch-mode]` | ~ Gap G2 |
 | Status | `dispatch_status(project, last_n=50)` | `dispatch-status --project P [--last N] [--json]` | = |
+| Wait for actionable activity | `dispatch_wait(project, timeout_s=300, cursor="")` | `dispatch-wait --project P [--timeout S] [--cursor C] [--json]` | = |
 | Stop | `dispatch_stop(project)` | `dispatch-stop --project P` (never kill the process) | = |
 | Lessons | `lessons_search(query, limit?)`, `lessons_record(topic, what_worked, gotchas?)` | - (dispatch reads/writes them with `--knowledge-db`) | - Gap G5 |
 
@@ -65,6 +66,9 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 | Operation | MCP tool | CLI | |
 |---|---|---|---|
 | Submit a job | `code_bridge_submit(task, cwd?, engine?, where?, tier?, model?, branch?, pr?, open_pr?, land?, rebase_ok?, review_of?, allow_cloud?, profile?, network? ("on"/"off"), launch_mode?, task_id?, claim_token?, session?)` (local jobs always detached; pr/open_pr/land/rebase_ok are cloud-only) | `run --cwd C --task T [--engine] [--where] [--tier] [--model] [--effort] [--branch] [--pr] [--open-pr] [--land] [--title] [--allow-cloud] [--profile] [--network] [--session] [--detach] [--wait-for-slot] [--strict] [--require-fresh] [--timeout] [--max-wall] ...` | ~ Gap G8 |
+| Unified delegation | `delegate(task, repo, approach="pipeline", where="auto", profile="edit-and-run", mode="auto", pr?, engine?, model?, effort?, tier?, title?, allow_cloud=False)` | `delegate TASK --repo REPO [--approach pipeline|job] [--where local|cloud|auto] [--profile edit-and-run|read-only|review] [--mode auto|strict] [--pr N] [--engine E] [--model M] [--effort E] [--tier T] [--title T]` | Gap: MCP requires `allow_cloud=true` for auto/cloud and refuses scoped tasks; CLI has no such flag. |
+| Delegation status | `delegate_status(delegate_id, kind)` | `delegate-status --kind pipeline|job ID` | = |
+| Wait for delegation | `delegate_wait(delegate_id, kind, timeout=None)` | `delegate-wait --kind pipeline|job ID [--timeout S]` | = |
 | Status / result | `code_bridge_status(job_id)`, `code_bridge_result(job_id)` | `status JOB --json`, `result JOB --json` | = |
 | List jobs | `bridge_jobs(all?)` | `jobs [--all] --json` | = |
 | Event stream | `bridge_events(cursor?, timeout_s?)` (cursor; max wait 60 s; read-only; kinds approval, done, failed, interrupted, cancelled, landed) | `wait-any --all-active --loop --follow --json` (blocking stream); `wait JOB` (one job). Both also finish cloud jobs (land, push, PR, review comment) | = (G16 closed: `bridge_cloud_sync`) |
@@ -100,7 +104,7 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 
 `approver-credential init | provision-automatic | provision-coder | autonomy (--show | --mode supervised|total [--preset])`, owner `approve`/`reject` without `--ceo`, `setup-skill`, `prune-sessions`. An agent never runs these unless the owner asks in chat.
 
-## Gaps (operations on one side only), state at v0.17.0
+## Gaps (operations on one side only), state at v0.18.3
 
 Closed since 0.16.0: G1 (`dispatch_doctor`), G3 (`dispatch-status`), G4 (`dispatch-stop`), G6 (`projects_get_task`), G13 partly (`bridge_cloud_sync`, `bridge_resync`; `cloud-envs`, `cloud-preflight`, `cloud-setup`, `cloud-stop` stay CLI), G14 (env `LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB` read by CLI and MCP, passed to the dispatcher), G16 (use `bridge_cloud_sync`).
 
