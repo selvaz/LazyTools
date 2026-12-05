@@ -29,6 +29,16 @@ from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient, Write
 DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
 
 
+def _binding_matches(saved, current) -> bool:
+    """Permit pre-facade bindings that do not contain the newly optional routing keys."""
+    optional = {"writer", "engine", "model", "effort", "tier", "strict"}
+    return saved == current or (
+        isinstance(saved, dict)
+        and all(current.get(key) == value for key, value in saved.items())
+        and set(current) - set(saved) <= optional
+    )
+
+
 class ArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
         self.print_usage(sys.stderr)
@@ -82,6 +92,10 @@ def arguments(argv=None):
             help="Local source checkout (default: LAZYTOOLS_PIPELINE_REPO_ROOT)",
         )
         mode.add_argument("--engine", choices=("codex", "claude"), default="codex", help="Local writer engine")
+        mode.add_argument("--model")
+        mode.add_argument("--effort")
+        mode.add_argument("--tier")
+        mode.add_argument("--strict", action="store_true")
         mode.add_argument(
             "--cloud-environment", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT"),
             help="Codex Cloud environment ID (default: LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT)",
@@ -266,7 +280,14 @@ def run(args: argparse.Namespace) -> int:
     store = Store(db=str(work / "state.sqlite"))
     try:
         if producing:
-            binding = {"title": args.title, "brief_sha256": hashlib.sha256(brief.encode()).hexdigest()}
+            binding = {
+                "title": args.title,
+                "brief_sha256": hashlib.sha256(brief.encode()).hexdigest(),
+            }
+            if args.writer != "cloud":
+                binding["writer"] = args.writer
+            if args.engine != "codex":
+                binding["engine"] = engine
             task = {"run": args.run}
         else:
             binding = {"reviewer": args.reviewer, "gate": str(github.gate)}
@@ -275,18 +296,22 @@ def run(args: argparse.Namespace) -> int:
         if local:
             bridge_db = default_db_path().resolve()
             binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db))
-            writer: Writer = LocalWriter(
-                repo_root, engine, github, store, bridge_db,
-                env=launch_env,
-            )
-        if not store.compare_and_swap("binding", None, binding) and store.read("binding") != binding:
+            routing = {"tier": args.tier, "strict": args.strict or None}
+            if producing:  # the land binding never carries writer model/effort
+                routing.update(model=args.model, effort=args.effort)
+            binding.update({key: value for key, value in routing.items() if value is not None})
+            writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db, model=args.model,
+                                         effort=args.effort, tier=args.tier, strict=args.strict, env=launch_env)
+        if not store.compare_and_swap("binding", None, binding) and not _binding_matches(store.read("binding"), binding):
             raise Stop("Run arguments differ from the binding saved on its first wake")
         if not local:
             writer = CodexCloud(codex, args.cloud_environment, github, time)
         label = "Local bridge job" if local else "Cloud task"
         flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
-                land_plan(flow, args.pr, Reviewer(args.reviewer, work, github, time), writer_engine=engine))
+                land_plan(flow, args.pr, Reviewer(
+                    args.reviewer, work, github, time, tier=args.tier
+                ), writer_engine=engine))
         return invoke(plan, store, task)
     finally:
         store.close()

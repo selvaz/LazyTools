@@ -230,16 +230,23 @@ def qualify_reviewer(provider, codex):
         raise ConfigurationError("Claude reviewer executable was not found. Check the Claude Agent SDK installation") from None
 
 
-def codex_reviewer(argv, cwd, registry, alias, *, system=SYSTEM, structured=True):
+def codex_reviewer(argv, cwd, registry, alias, *, system=SYSTEM, structured=True, model=None, effort=None):
     if structured:
         require_review_schema("codex")
     client = ConfinedCodex(command=argv, on_thread=lambda thread: registry.bind("codex", cwd, alias, thread))
-    return review_runner(CodexEngine(client=client, **reviewer_options(cwd, registry, alias, system)), structured)
+    return review_runner(CodexEngine(
+        client=client, model=model, reasoning_effort=effort, **reviewer_options(cwd, registry, alias, system)
+    ), structured)
 
 
-def reviewer_agent(provider, cwd, registry, alias, *, system=SYSTEM, structured=True):
+def reviewer_agent(provider, cwd, registry, alias, *, system=SYSTEM, structured=True, model=None, effort=None, tier=None):
+    if tier is not None:
+        raise ConfigurationError("Pipeline reviewers cannot safely route by tier")
     if provider == "codex":
-        return codex_reviewer(codex_command(cwd=cwd), cwd, registry, alias, system=system, structured=structured)
+        return codex_reviewer(
+            codex_command(cwd=cwd), cwd, registry, alias, system=system, structured=structured,
+            model=model, effort=effort,
+        )
     if provider != "claude":
         raise ValueError(f"Unknown reviewer provider {provider!r}")
     if structured:
@@ -249,7 +256,12 @@ def reviewer_agent(provider, cwd, registry, alias, *, system=SYSTEM, structured=
     options["config"] = replace(config, claude=replace(
         config.claude, permission_mode="dontAsk", allowed_tools=("Read", "Grep"),
     ))
-    engine = ClaudeCodeEngine(file_roots=[cwd], web=False, client=ConfinedClaude(), **options)
+    routing = {}
+    if model is not None:
+        routing["model"] = model
+    if effort is not None:
+        routing["reasoning_effort"] = effort
+    engine = ClaudeCodeEngine(file_roots=[cwd], web=False, client=ConfinedClaude(), **routing, **options)
     return review_runner(engine, structured)
 
 
@@ -365,9 +377,11 @@ def saved_findings(comments, login):
 
 
 class Reviewer:
-    def __init__(self, provider, work, github, clock, factory=reviewer_agent):
+    def __init__(self, provider, work, github, clock, factory=reviewer_agent, *, model=None, effort=None, tier=None):
         self.provider, self.work, self.github = provider, work, github
         self.clock, self.factory = clock, factory
+        self.routing = {key: value for key, value in {"model": model, "effort": effort, "tier": tier}.items()
+                        if value is not None}
 
     async def review(self, pr, prior):
         patch, files = self.github.evidence(pr)
@@ -390,7 +404,7 @@ class Reviewer:
 
         reset = False
         if session_id():
-            agent = self.factory(self.provider, cwd, registry, alias)
+            agent = self.factory(self.provider, cwd, registry, alias, **self.routing)
             result = await agent.run(capped(evidence))
             if result.ok or schema_error(result.error) or not UNREADABLE.search(result.error.message):
                 return await self.finish_turn(agent, result, files, head, False, session_id)
@@ -401,7 +415,7 @@ class Reviewer:
         if reset or items:
             reset = True
             evidence = "Previous review session unavailable. Prior findings from this PR:\n" + findings_text(items) + "\n\n" + evidence
-        agent = self.factory(self.provider, cwd, registry, alias)
+        agent = self.factory(self.provider, cwd, registry, alias, **self.routing)
         result = await agent.run(capped(evidence))
         return await self.finish_turn(agent, result, files, head, reset, session_id)
 
