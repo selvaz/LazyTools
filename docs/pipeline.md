@@ -18,6 +18,7 @@ allows the repository owner.
 | --- | --- | --- | --- |
 | Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | `~/.lazytools/pipeline` |
 | Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Supply an environment ID |
+| Pending writer deadline in seconds | `--writer-deadline SECONDS` on `produce` and `land` | `LAZYTOOLS_PIPELINE_WRITER_DEADLINE` | 10,800 (3 hours) |
 | Versioned merge gate script | `--gate PATH` on `land` | `LAZYTOOLS_PIPELINE_GATE` | Supply the path to `safe_merge.sh` |
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |
 | Qualified Codex reviewer SHA-256 | | `LAZYTOOLS_PIPELINE_CODEX_SHA256` | Built-in qualification below |
@@ -268,32 +269,49 @@ if ($LASTEXITCODE -ne 0) { throw 'Claude T6 did not pass' }
 
 ## Restart and handoff
 
-| Runner exit | Meaning |
-| --- | --- |
-| 0 | Draft produced or GitHub reports the reviewed head merged |
-| 2 | Waiting for Cloud, quota, CI, GitHub mergeability or a bounded transient retry |
-| 3 | Blocked with a reason |
-| 5 | A live process owns the Plan checkpoint |
-| 6 | Ready for lead merge on the reported SHA |
+| Exit | Meaning | Operator action |
+| --- | --- | --- |
+| 0 | Draft produced, reviewed head merged, or decision recorded | Resume the original command after recording a decision. A produced draft or confirmed merge is complete for this command. |
+| 1 | Invalid runner or waker arguments | Correct the command or setting shown on stderr. |
+| 2 | Runner waiting for Cloud, quota, CI, GitHub mergeability or a transient retry | Let the waker continue, or rerun the runner after the reported wait. |
+| 3 | Runner blocked with a reason | Correct a setup error and retry. Escalate a saved terminal reason to the lead. |
+| 4 | Waker reached its wake count or wall-clock limit | Read the limit on stderr and start the same command again to resume the checkpoint. |
+| 5 | A live process owns the Plan checkpoint | Let the owner finish. The waker retries this status within its limits. |
+| 6 | Ready for lead merge on the reported SHA | Review the SHA and use the owner gate procedure below. |
+| 7 | A lead decision is required for a send | Inspect the send ledger and follow the decision procedure below. |
 
-Keep the workspace `.runs/` directory and the original arguments.
-Restart a killed runner with the same command. The waker stops on
-ready and blocked outcomes. Run `lazytools-pipeline` (or
-`python -m lazytools.pipeline.run`) once to inspect a Plan without
-repeating the wake loop.
-CI can pause for a second complete green read at least 30 seconds later.
-A new or pending check starts the stability wait over for that head.
+The waker polls every 30 seconds by default and honors later retry times
+reported by the runner. Set `--max-wakes` to cap runner invocations (default
+720) and `--max-wall` to cap elapsed seconds (default 28,800, or 8 hours).
+Put waker options before `produce` or `land`. The first limit reached ends
+the waker. The wall-clock limit includes waiting and runner execution and
+can stop an in-flight runner. A Cloud task may continue after the waker
+exits. Keep the workspace `.runs/` directory and use the original arguments
+to resume. Run `lazytools-pipeline` or `python -m lazytools.pipeline.run`
+for a single wake.
 
-For an unknown submission, inspect the send record in
-.runs/produce/<run>/state.sqlite or .runs/land/<pr>/state.sqlite. It retains
-the run and round, claim timestamp, pinned source, branch and operation ID. The lead may
-consult a bounded recent Cloud task listing to investigate. Rewritten titles
-cannot establish identity. After confirming the original runner is inactive,
-record exactly one of the following decisions and resume the original
-produce or land command. The first attaches an independently verified task
-ID and resumes polling. The second permits a new send for that round after
-the lead has verified the original submission never created a provider task.
-If the evidence is inconclusive, leave the run blocked.
+The writer deadline runs from the send ledger’s `at` timestamp for each
+submission, including corrections. On a wake at or after the deadline, the
+runner checks Cloud status. A task that has already completed follows the
+usual publication path. If the task is still pending, the send becomes
+`unknown` and retains its receipt and the deadline reason. The runner emits
+`needs-decision` and the waker exits with code 7. The send stays paused until
+the lead records a decision. CI can pause for a second complete green read
+at least 30 seconds later. A new or pending check restarts that stability wait.
+
+For an unknown send, inspect `.runs/produce/<run>/state.sqlite` or
+`.runs/land/<pr>/state.sqlite`. Its send record retains the run and round,
+send timestamp, pinned source, branch and operation ID. For an expired
+writer with a saved receipt, check that exact task and let it finish before
+reattaching the receipt with `decide --sent`. Reattaching keeps the original
+send timestamp, so a still-pending task will require another decision.
+For a submission without a receipt, the lead can investigate a bounded
+recent Cloud task listing. Rewritten titles alone cannot establish identity.
+After confirming the original runner is inactive, attach an independently
+verified task ID and resume the original command. Use `--not-sent` only if
+the lead independently verifies the attempt never created a task. That
+decision permits a new submission for the round. If the evidence is
+inconclusive, leave the run awaiting a decision.
 
 ~~~powershell
 Get-PipelineCloudTasks
