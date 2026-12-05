@@ -29,6 +29,7 @@ from lazytools.code_bridge import _nested, _usage
 from lazytools.code_bridge._launch import BRIDGE_GATED
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from claude_agent_sdk.types import HookContext, HookInput, HookJSONOutput
     from lazybridge.engines.coding import ApprovalGate
     from lazybridge.engines.sessions import SessionRegistry
 
@@ -90,8 +91,12 @@ def _claude_client(
     """Agent SDK client which adds job-scoped no-attribution settings."""
     from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
 
-    async def deny_nested_launch(payload: dict[str, Any], _tool_id: str | None, _context: Any) -> dict[str, Any]:
-        command = payload.get("tool_input", {}).get("command")
+    async def deny_nested_launch(
+        payload: HookInput, _tool_id: str | None, _context: HookContext,
+    ) -> HookJSONOutput:
+        if payload["hook_event_name"] != "PreToolUse":
+            return {}
+        command = payload["tool_input"].get("command")
         if isinstance(command, str) and _nested.blocks_command(command):
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": _nested.DENIAL,

@@ -73,11 +73,15 @@ async def test_claude_blocks_launch_even_when_the_sdk_does_not_consult_the_gate(
 
     opts = _engines._claude_client(auto=auto)._sdk_options(ClaudeSdkOptions())
     bash = next(matcher.hooks[0] for matcher in opts.hooks["PreToolUse"] if matcher.matcher == "Bash")
-    payload = {"tool_input": {"command": "py -m lazytools.code_bridge run --where cloud"}}
-    result = await bash(payload, "call", None)
+    payload = {"hook_event_name": "PreToolUse", "tool_input": {
+        "command": "py -m lazytools.code_bridge run --where cloud",
+    }}
+    context = {"signal": None}
+    result = await bash(payload, "call", context)
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert result["hookSpecificOutput"]["permissionDecisionReason"] == _nested.DENIAL
-    assert await bash({"tool_input": {"command": "lazytools-code-bridge --help"}}, "call", None) == {}
+    payload["tool_input"]["command"] = "lazytools-code-bridge --help"
+    assert await bash(payload, "call", context) == {}
     assert opts.env[_nested.JOB_ENV] == "1"
 
 
