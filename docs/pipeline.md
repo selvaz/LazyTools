@@ -14,6 +14,14 @@ available for live runs. The reviewing account must be allowed to post
 independent-review receipts by the merge gate. By default the gate
 allows the repository owner.
 
+Each `produce` or `land` wake checks for `git` and `gh`, then runs
+`gh auth status --hostname github.com --active` before opening the run
+ledger. The pipeline clears token environment variables before this check
+and uses the machine's stored logins. If a login expires, renew it as the
+account that runs the waker. Use `gh auth login --hostname github.com` for
+GitHub, `codex login` for Codex Cloud, or `/login` in Claude Code for the
+Claude reviewer.
+
 | Setting | CLI option | Environment variable | Default |
 | --- | --- | --- | --- |
 | Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | `~/.lazytools/pipeline` |
@@ -274,7 +282,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Claude T6 did not pass' }
 | 0 | Draft produced, reviewed head merged, or decision recorded | Resume the original command after recording a decision. A produced draft or confirmed merge is complete for this command. |
 | 1 | Invalid runner or waker arguments | Correct the command or setting shown on stderr. |
 | 2 | Runner waiting for Cloud, quota, CI, GitHub mergeability or a transient retry | Let the waker continue, or rerun the runner after the reported wait. |
-| 3 | Runner blocked with a reason | Correct a setup error and retry. Escalate a saved terminal reason to the lead. |
+| 3 | Runner blocked with a reason. The waker stops. | Fix the login or tool issue and rerun the same command. Escalate a saved terminal reason to the lead. |
 | 4 | Waker reached its wake count or wall-clock limit | Read the limit on stderr and start the same command again to resume the checkpoint. |
 | 5 | A live process owns the Plan checkpoint | Let the owner finish. The waker retries this status within its limits. |
 | 6 | Ready for lead merge on the reported SHA | Review the SHA and use the owner gate procedure below. |
@@ -289,6 +297,15 @@ can stop an in-flight runner. A Cloud task may continue after the waker
 exits. Keep the workspace `.runs/` directory and use the original arguments
 to resume. Run `lazytools-pipeline` or `python -m lazytools.pipeline.run`
 for a single wake.
+
+After the transient retry delays of 15, 30 and 60 seconds are exhausted,
+the runner reports exit 3 and clears that step's retry record. A login
+failure can report exit 3 immediately. After fixing the problem, reuse the
+same workspace and run ID or PR number. The runner resumes the failed step
+and reuses any saved writer receipt. If a submit was attempted and no
+receipt was saved, follow the lead decision procedure for exit 7 below.
+Final stops such as a changed pinned SHA, a destination branch mismatch or
+an exhausted correction budget require the lead to investigate the ledger.
 
 The writer deadline runs from the send ledger’s `at` timestamp for each
 submission, including corrections. On a wake at or after the deadline, the
