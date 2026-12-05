@@ -34,7 +34,7 @@ Every name below was checked against LazyTools `main` at commit `ebdba40` (v0.17
 - `projects_list(owner="all")` -> open projects; pick those with a deadline in the next 7 days and the one the owner named official.
 - `projects_schedule(P)` -> tasks with `task_index`, exact `text`, status, dates (the only read with indexes). `projects_board_summary(P)` -> one-line counts. `projects_gantt(owner="all")` -> paste `text` as is, attach `html_path`; never redraw it.
 - Map the work to an official task, or add one (section 3) **before** launching any job.
-- **Development goes through the system.** Code changes are board tasks run by the dispatcher (cloud for repo-only work); you plan, review and land. Hand edits only for trivial fixes. One board: the official one; trial results are written back the same day.
+- **Development goes through the system.** Code changes are board tasks run by the dispatcher (cloud for repo-only work); you plan, review and land. Hand edits only for trivial fixes. Writer work runs only through the bridge (`lazytools-code-bridge run`, `quick`) or the dispatcher; read-only reviews are exempt. One board: the official one; trial results are written back the same day.
 - **Read stored fields, not titles.** Many Gantt items are titles only: the dry run lists them `ready`. Before dispatching, use MCP `projects_get_task` to read every open task with `projects_get_task(P, task_id)` (fields: `revision, status, checks, dependency_ids, touches, repo, requested_placement, requested_profile, requested_network, tier, title, text, acceptance_criteria`); complete the runnable ones and `hold=True` the rest.
 
 ## 2. Plan a new project
@@ -79,6 +79,12 @@ Checks: run each on the base first; it must fail only for what the task fixes (n
 
 Claude auth: when Claude's CLI login has expired, telemetry reports `claude_auth_expired`, `route` prints `claude excluded: claude_auth_expired`, and doctor raises `claude-auth-expired` (#521). The fix is an owner action (`claude`, then `/login`).
 
+## 4a. Writer defaults (LazyTools 0.18+)
+
+- **Auto mode + cards** is the default local writer mode (since 0.18.0): routine edits and commands run on the owner's delegated cards, sensitive requests still become tickets. `run --strict` gives the previous approval profile; it only selects the local writer profile and has no effect on a cloud job, whose commands always run outside the local gate (`--allow-cloud`).
+- **Explicit model choice:** `--engine` + `--model` + `--effort` (no `--tier`) bypass the quota router. With `--tier`, explicit `--model` / `--effort` override the router's pick and the override is recorded in the job's routing record (`routing.override`). `--effort` and `--needs` are not accepted for cloud jobs.
+- **Ask the minimum:** every writer job (local, cloud, dispatcher) automatically starts with the shared preamble (`docs/code-bridge.md`, "Writer preamble"): decide routine choices, record assumptions in the report, stop only for owner-only matters, and then ask once with a proposed default per question. Read-only, review and cloud-review jobs do not get it. Do not paste it into briefs.
+
 ## 4b. Speed path for small low-risk changes (`quick`, LazyTools >= main after #519)
 
 Use it for one repo, a small change, low risk (a pin, a doc line, a small fix with a test). Use the full procedure (sections 2-8) for production, releases, multi-task projects and anything touching permissions.
@@ -108,6 +114,8 @@ Measured (29/11): request to PR in 5 min 13 s for a small fix with one repair, z
 ## 6. Decide tickets (you are the CEO, the owner is above you)
 
 `bridge_pending()` / `pending --json` -> read the authoritative `command` and `reason`, not the gist.
+
+**Ask the minimum.** Decide the delegated ticket classes yourself; send the owner only the owner-only classes below (credentials or secrets, production systems or data, payments or external posts, pushes to the default branch, merges, force pushes, deletes outside the checkout, a self-contradicting brief), in one batched message with a proposed default for each.
 - Approve: `bridge_approve(ticket, reason)` = `approve TICKET --ceo --reason ...`. The tool refuses with "owner decision required" unless the owner's policy delegates that class to the CEO in the current mode. Never route around a refusal; tell the owner. **A tool success is not authority**: in `total` mode the tool would accept pushes to the default branch, production tasks, deletes and merges; you still reject the list below.
 - Reject: `bridge_reject(ticket, reason)` (always allowed); give a reason the agent can act on ("stage explicit paths instead of -A").
 - **Always reject, and tell the owner:** history rewrites of pushed commits, force push, push to the default branch, merges (`gh pr merge`), deletes outside the job checkout, anything touching production (scheduled tasks, live DBs, runtime folders), package installs into shared envs, payments or external posts (`gh pr/issue comment`, `gh issue create`), `git add -A`/`.`, commands you cannot fully read. Class table: `references/tickets-and-autonomy.md`.
@@ -178,7 +186,7 @@ Delegation and briefs
 
 Failure handling and verification
 - Local `run` outside the dispatcher needs `--launch-mode legacy` too (a fresh store defaults to a governed launch, refused on Windows). Reason: three benchmark launches failed in seconds on it.
-- Watch tickets with a background command that has NO timeout and exits on the first new ticket (loop on `pending --json`); handle it, then relaunch at once. Never rely on a monitor with an expiry. Also check `jobs` for `awaiting_approval` on every status look. Reason: on 29/11 two jobs waited ~40 min after a 30-minute monitor expired unnoticed.
+- Never wait unbounded: every long wait has a deadline (`--timeout`) or a monitor that reports back. Watch tickets with a background command that exits on the first new ticket (loop on `pending --json`); handle it, then relaunch at once, and re-arm any monitor that can expire. Also check `jobs` for `awaiting_approval` on every status look. Reason: on 29/11 two jobs waited ~40 min after a 30-minute monitor expired unnoticed.
 - Before the first fix, build a fast repro that reports ALL failures and measure where time goes; run the long end-to-end once at the end. Reason: one fix per 50-minute run wastes days.
 - Live-test any new orchestration loop end to end and list every duty of the role it takes over (launch, settle, watch tickets). Reason: unit-tested parts hid missing glue.
 - A long MCP write call that returns a strange error (`NoneType ... strip`) may still be running: inspect the repo and job before retrying. Reason: duplicate runs corrupt work.
@@ -200,7 +208,7 @@ Merging and releasing
 - Do not let a review bot drive endless fix loops: cap rounds, fix real defects, note residual risk in one line. Reason: the lead owns the process.
 - Keep tool litter (scratch files the engine must write) out of the repo via ignore rules, not per-agent deletes. Reason: each delete files an approval ticket.
 - Schedule one-shot cloud triggers from a fresh `date -u` plus 2 minutes, and pass the repo's real default branch (`gh repo view --json defaultBranchRef`) to cloud runs. Reason: past times do not fire; a wrong branch yields "no diff".
-- Pass every approval you cannot decide in one batch message and never re-ask what was approved earlier. Reason: the owner's time is the bottleneck.
+- Decide every delegated ticket class yourself (section 6) and escalate to the owner only the owner-only classes: in one batch message, one proposed default per item, and never re-ask what was approved earlier. Reason: the owner's time is the bottleneck.
 
 ## Trial environment
 
