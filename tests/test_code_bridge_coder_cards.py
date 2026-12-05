@@ -16,7 +16,17 @@ from lazybridge.engines.coding import ApprovalRequest
 from lazybridge.ext.approval import DEFAULT_PREFIX, ApprovalQueue, ApprovalTicket, CardApproval
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _coder_actions, _credentials, _jobs, _lockfile, _registry, _store, _tempdir, cli
+from lazytools.code_bridge import (
+    _approvals,
+    _coder_actions,
+    _credentials,
+    _jobs,
+    _lockfile,
+    _registry,
+    _store,
+    _tempdir,
+    cli,
+)
 from test_code_bridge import _run_in_thread, _wait_for_one_ticket
 from test_code_bridge_continuations import git
 
@@ -52,12 +62,12 @@ def writer(tmp_path, monkeypatch, provision_bridge_approver):
     return repo, db, registry_db, flags
 
 
-def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="default"):
+def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="default", strict=True):
     repo, db, registry_db, _ = writer
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     return _jobs.run_job(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="Exercise the coder hand",
-        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile, strict=True,
+        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile, strict=strict,
     )
 
 
@@ -74,11 +84,12 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
 
     thread, box = _run_in_thread(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="run a risky tool",
-        db_path=db, registry_db=registry_db, timeout=30, strict=True,
+        db_path=db, registry_db=registry_db, timeout=30,
     )
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_db))
         ticket = _wait_for_one_ticket(queue, thread=thread, box=box)
+        assert ticket.request.payload["ticket_class"] == "delete_files"
         registry = _registry.Registry(_store.build_store(db), registry_db)
         assert registry.decide(ticket, "rejected", "owner", "use a safer command")
         thread.join(timeout=10)
@@ -90,7 +101,8 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     assert "Rejected by owner: use a safer command" in result.error
 
 
-def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):
+@pytest.mark.parametrize("strict", [False, True])
+def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch, strict):
     repo, db, registry_db, _ = writer
 
     async def turn(engine, prompt, name, **_options):
@@ -103,7 +115,7 @@ def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):
         assert "edit" in gate.channel.hand.policies[repo].tool_classes
         return Envelope(payload="done")
 
-    result = run(writer, monkeypatch, turn)
+    result = run(writer, monkeypatch, turn, strict=strict)
     assert result.status == "done", result.error
     registry = _registry.Registry(_store.build_store(db), registry_db)
     meta = _store.read_meta(registry.job_store, result.job_id)
@@ -522,6 +534,36 @@ def test_edit_through_in_checkout_link_to_production_is_a_production_task(writer
     assert workspace.classify(write(production / "settings.yml")) == "production_task"
     assert workspace.classify(write(alias / "settings.yml")) == "production_task"
     assert workspace.classify(write(repo / "notes.txt")) == "edit_in_checkout"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("command", [
+    "mkdir -p out && (pytest tests/x.py > out/log &) ; sleep 100; tail out/log",
+    "git status && arbitrary-command",
+])
+def test_unknown_compound_writer_request(writer, monkeypatch, strict, command):
+    repo, db, registry_db, _ = writer
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        decision = await gate(request(repo, command))
+        assert decision.action == "deny"
+        expected = "Approval ticket expired without a decision" if strict else _approvals.AUTO_WRITER_DENIAL
+        assert decision.message is not None and decision.message.startswith(expected)
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=strict)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    tickets = [registry.inspect(ticket) for ticket in meta["registry_ticket_ids"]]
+    if strict:
+        assert len(tickets) == 1
+        assert tickets[0].request.payload["ticket_class"] == "unknown"
+        assert tickets[0].request.payload["arguments"]["command"] == command
+    else:
+        assert tickets == []
+        assert registry.card_audit(meta) == []
 
 
 def test_compound_cards_and_tickets(writer, monkeypatch):

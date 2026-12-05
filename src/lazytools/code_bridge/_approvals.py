@@ -603,7 +603,7 @@ class ClassifiedRule(Rule):
 
 @dataclass
 class RejectionReasonGate:
-    """Add a registry ticket's rejection detail to an otherwise ordinary deny."""
+    """Add the approval channel's denial detail to an otherwise ordinary deny."""
 
     gate: Any
 
@@ -626,6 +626,8 @@ class RejectionReasonGate:
             _wait_outcome.reset(token)
         if decision.action != "deny" or outcome is None:
             return decision
+        if outcome.status == "auto_denied":
+            return replace(decision, message=AUTO_WRITER_DENIAL)
         if outcome.status == "expired":
             message = "Approval ticket expired without a decision; do not retry the same command"
             return replace(decision, message=message)
@@ -680,7 +682,6 @@ class BridgeGate(TieredGate):
     profile: str = "default"
     effective_policy: EffectivePolicy | None = None
     legacy_callbacks: bool = False
-    auto: bool = False
 
     async def _decide(self, request: ApprovalRequest, rule: Rule | None) -> Any:
         if rule is not None and rule.tier == "deny" and rule.arg_pattern == _nested.DENIAL:
@@ -695,17 +696,6 @@ class BridgeGate(TieredGate):
             )
             arguments = {key: value for key, value in request.arguments.items() if key != "gate_rule"}
             request = replace(request, arguments={"gate_rule": label, **arguments})
-        if self.auto and self.writer and rule is not None and rule.arg_pattern == "writer approval":
-            ask_auto = getattr(self.channel, "ask_auto", None)
-            if ask_auto is None:
-                return ApprovalDecision.deny(AUTO_WRITER_DENIAL), None
-            bind = getattr(self.channel, "bind", None)
-            if bind is None:
-                covered = await ask_auto("Auto-mode writer card check")
-            else:
-                with bind(request):
-                    covered = await ask_auto("Auto-mode writer card check")
-            return (ApprovalDecision.allow() if covered else ApprovalDecision.deny(AUTO_WRITER_DENIAL)), None
         bind = getattr(self.channel, "bind", None)
         if bind is None:
             return await super()._decide(request, rule)

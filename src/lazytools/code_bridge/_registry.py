@@ -27,7 +27,6 @@ from lazybridge.ext.approval import (
     redact_approval_payload,
 )
 from lazybridge.policy import policy_scope
-from lazybridge.policy.cards import card_action_paths, card_matches
 
 from lazytools.code_bridge import _coder, _coder_actions, _credentials, _store
 from lazytools.connectors.projects.tools import _resolve_store_db
@@ -42,7 +41,7 @@ _request: ContextVar[ApprovalRequest] = ContextVar("bridge_approval_request")
 
 @dataclass(frozen=True)
 class WaitOutcome:
-    status: Literal["rejected", "expired", "closed"]
+    status: Literal["rejected", "expired", "closed", "auto_denied"]
     actor: str | None = None
     reason: str | None = None
     ceo: bool = False
@@ -338,6 +337,8 @@ class ApprovalChannel:
     fenced_queue: Callable[[], AbstractContextManager[ApprovalQueue]] | None = None
     accepting: bool = True
     name: str = "projects-registry"
+    auto: bool = False
+    workspace: _coder_actions.Workspace | None = None
 
     @staticmethod
     def _record_outcome(outcome: WaitOutcome) -> None:
@@ -353,26 +354,16 @@ class ApprovalChannel:
         finally:
             _request.reset(token)
 
-    async def ask_auto(self, prompt: str) -> bool:
-        """Spend a covering card, but never create an owner ticket."""
-        decision = self._submit(_request.get(), prompt, cards_only=True)
-        return isinstance(decision, CardApproval)
-
-    def _submit(
-        self, request: ApprovalRequest, prompt: str, *, cards_only: bool = False,
-    ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval | None:
-        hand = self.hand
-        segments = _coder_actions.compound_requests(request, hand.workspace.cwd) if hand else None
+    def _submit(self, request: ApprovalRequest, prompt: str) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval | None:
+        workspace = self.hand.workspace if self.hand else self.workspace
+        segments = _coder_actions.compound_requests(request, workspace.cwd) if workspace else None
         if segments is None:
-            return self._submit_one(request, prompt, cards_only=cards_only)
-        assert hand is not None
-        kinds = tuple(hand.workspace.classify(segment) for segment in segments)
+            return self._submit_one(request, prompt, workspace=workspace)
+        assert workspace is not None
+        kinds = tuple(workspace.classify(segment) for segment in segments)
         decision = None
         for segment, kind in zip(segments, kinds, strict=True):
-            decision = self._submit_one(
-                segment, prompt, kind=kind, ticket_request=request,
-                segment_classes=kinds, cards_only=cards_only,
-            )
+            decision = self._submit_one(segment, prompt, kind=kind, ticket_request=request, segment_classes=kinds)
             if not isinstance(decision, CardApproval):
                 return decision
         assert decision is not None
@@ -380,13 +371,16 @@ class ApprovalChannel:
 
     def _submit_one(
         self, request: ApprovalRequest, prompt: str, *, ticket_request: ApprovalRequest | None = None,
-        segment_classes: tuple[str, ...] = (), kind: str | None = None, cards_only: bool = False,
+        segment_classes: tuple[str, ...] = (), kind: str | None = None, workspace: _coder_actions.Workspace | None = None,
     ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval | None:
         self.validate()
         hand = self.hand
         selection = hand.selection if hand else None
         if kind is None:
-            kind = hand.workspace.classify(request) if hand else "unknown"
+            kind = workspace.classify(request) if workspace else "unknown"
+        # Reject the entire compound before spending any segment's card.
+        if self.auto and (kind == "unknown" or "unknown" in segment_classes):
+            return None
         card_class = kind if selection else _coder.ACTION
         action = None
         policy = None
@@ -437,27 +431,12 @@ class ApprovalChannel:
                 policy_scope(policy, approval_actor=self.actor) as requester,
             ):
                 assert requester is not None
-                if cards_only:
-                    paths = card_action_paths(
-                        action, folder=policy.folder, tool_classes=policy.tool_classes,
-                        network=policy.network,
-                    )
-                    if paths is None or not any(
-                        card_matches(
-                            card, action, paths, action_class=card_class,
-                            tier=_coder.TIERS[card_class], task_id=typed.task_id,
-                        )
-                        for card in policy.approval_cards
-                    ):
-                        return None
                 decision = queue.submit_typed_request(typed, requester=requester, prompt=prompt, ttl=self.ttl)
             if isinstance(decision, CardApproval):
                 return decision
             ticket = decision
         else:
             ticket = None
-        if cards_only:
-            return None
         if ticket_request is not None:
             if ticket is not None:
                 self.registry.close(ticket, "Compound command requires a single ticket")
@@ -505,7 +484,9 @@ class ApprovalChannel:
         decision = self._submit(_request.get(), prompt)
         if isinstance(decision, CardApproval):
             return True
-        assert decision is not None  # ordinary asks always permit ticket creation
+        if decision is None:
+            self._record_outcome(WaitOutcome("auto_denied"))
+            return False
         ticket, executor = decision
         try:
             self.on_waiting()
