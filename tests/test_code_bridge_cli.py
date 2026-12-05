@@ -7,6 +7,7 @@ from argparse import Namespace
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _store, cli
+from lazytools.code_bridge._preamble import with_writer_preamble
 from lazytools.code_bridge.cli import main
 
 
@@ -108,7 +109,7 @@ def test_run_task_from_file(tmp_path, monkeypatch, capsys):
         ["run", "--engine", "claude", "--cwd", str(repo), "--task", f"@{task_file}", "--root", str(tmp_path), "--db", str(db_path)]
     )
     assert code == 0
-    assert script.prompts == ["the task text from a file"]
+    assert script.prompts == [with_writer_preamble("the task text from a file")]
 
 
 def test_jobs_status_and_result_roundtrip(tmp_path, monkeypatch, capsys):

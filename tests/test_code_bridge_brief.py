@@ -11,6 +11,7 @@ import pytest
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _brief, _jobs, _store, cli
 from lazytools.code_bridge._brief import check_brief
+from lazytools.code_bridge._preamble import with_writer_preamble
 from test_code_bridge_routing import bridge as _routing_bridge  # noqa: F401  (registers the shared `bridge` fixture)
 from test_code_bridge_routing import seed
 
@@ -439,7 +440,7 @@ def test_default_run_prints_findings_and_still_launches(tmp_path, repo, monkeypa
     assert any("error missing-goal" in line for line in lines)
     assert any("warn brief-too-short" in line for line in lines)
     assert all("\n" not in line for line in lines)
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
     assert job_count(tmp_path) == 1
     # stdout keeps its contract: the job id first, and nothing from the check.
     assert "brief-check" not in captured.out
@@ -505,7 +506,7 @@ def test_strict_with_only_warnings_launches(tmp_path, repo, monkeypatch, capsys)
     only_warnings = GOOD.replace("## Report", "## Notes")
     assert cli.main(run_args(tmp_path, repo, only_warnings, "--strict")) == 0
     assert any("warn missing-report" in line for line in brief_lines(capsys.readouterr().err))
-    assert script.prompts == [only_warnings]
+    assert script.prompts == [with_writer_preamble(only_warnings)]
 
 
 def test_path_rule_applies_to_claude_not_codex(tmp_path, repo, monkeypatch, capsys):
@@ -516,7 +517,7 @@ def test_path_rule_applies_to_claude_not_codex(tmp_path, repo, monkeypatch, caps
     assert str(outside) in capsys.readouterr().err
     assert script.engines == [] and job_count(tmp_path) == 0
     assert cli.main(run_args(tmp_path, repo, task, "--strict", engine="codex")) == 0
-    assert script.prompts == [task]
+    assert script.prompts == [with_writer_preamble(task)]
 
 
 def test_task_from_file_is_checked(tmp_path, repo, monkeypatch, capsys):
@@ -525,10 +526,10 @@ def test_task_from_file_is_checked(tmp_path, repo, monkeypatch, capsys):
     brief.write_text(without(GOOD, "Done when"), encoding="utf-8")
     assert cli.main(run_args(tmp_path, repo, f"@{brief}", "--strict")) == 0
     assert "warn missing-done-when" in capsys.readouterr().err
-    assert script.prompts == [without(GOOD, "Done when")]
+    assert script.prompts == [with_writer_preamble(without(GOOD, "Done when"))]
     brief.write_text(GOOD, encoding="utf-8")
     assert cli.main(run_args(tmp_path, repo, f"@{brief}", "--strict")) == 0
-    assert script.prompts == [without(GOOD, "Done when"), GOOD]
+    assert script.prompts == [with_writer_preamble(without(GOOD, "Done when")), with_writer_preamble(GOOD)]
 
 
 def test_no_brief_check_skips_the_check_and_says_so(tmp_path, repo, monkeypatch, capsys):
@@ -536,7 +537,7 @@ def test_no_brief_check_skips_the_check_and_says_so(tmp_path, repo, monkeypatch,
     assert cli.main(run_args(tmp_path, repo, "do it", "--strict", "--no-brief-check")) == 0
     err = capsys.readouterr().err
     assert brief_lines(err) == ["brief-check: skipped (--no-brief-check)"]
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
 
 
 def test_unresolvable_cwd_is_reported_like_any_other_cwd_error(tmp_path, repo, monkeypatch, capsys):
@@ -647,7 +648,7 @@ def test_child_marked_brief_checked_stays_silent(tmp_path, repo, monkeypatch, ca
     script = fakes.install(monkeypatch)
     assert cli.main(run_args(tmp_path, repo, "do it", "--strict", "--brief-checked")) == 0
     assert brief_lines(capsys.readouterr().err) == []
-    assert script.prompts == ["do it"]
+    assert script.prompts == [with_writer_preamble("do it")]
 
 
 # ------------------------------------------------------ wiring: review jobs

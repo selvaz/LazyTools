@@ -44,6 +44,7 @@ from lazytools.code_bridge import (
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
 from lazytools.code_bridge._lockfile import JobLock
 from lazytools.code_bridge._policy import NATIVE_READ_RULES
+from lazytools.code_bridge._preamble import with_writer_preamble
 from lazytools.code_bridge._review_choice import choose_reviewer
 from lazytools.code_bridge._review_tools import review_tools
 from lazytools.code_bridge._turn_cleanup import TurnCleanup
@@ -947,7 +948,8 @@ def run_job(
         async def run_turns(agent_options: dict[str, Any]) -> RunResult:
             from lazybridge import Envelope
 
-            prompt = task
+            # The one place a local writer's first prompt is built; reviews and read-only jobs stay bare.
+            prompt = with_writer_preamble(task) if can_write and not intentional_review and not review_of else task
             turns: list[dict[str, Any]] = []
             commit_continuation = False
             original_report: str | None = None
