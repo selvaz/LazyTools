@@ -16,10 +16,10 @@ from typing import Never
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
 
-from .github_adapter import GitHub
+from .github_adapter import GITHUB_LOGIN, GitHub
 from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_plan, produce_plan
 from .reviewers import Reviewer, qualify_reviewer, resolve_codex
-from .writer import TASK, CodexCloud, ConfigurationError, Stop
+from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient, command
 
 DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
 
@@ -97,6 +97,20 @@ def stored_logins():
         os.environ.pop(name, None)
     os.environ.update(GH_HOST="github.com", GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
                       GH_NO_EXTENSION_UPDATE_NOTIFIER="1", NO_COLOR="1")
+
+
+def preflight_github() -> None:
+    if not shutil.which("git"):
+        raise ConfigurationError("Git executable was not found on PATH. Install Git before resuming the pipeline.")
+    gh = shutil.which("gh")
+    if not gh:
+        raise ConfigurationError("GitHub CLI (gh) was not found on PATH. Install it before resuming the pipeline.")
+    try:
+        result = command([gh, "auth", "status", "--hostname", "github.com", "--active"], timeout=30)
+    except Transient as error:
+        raise ConfigurationError(f"Cannot check the stored GitHub CLI login. {error}") from None
+    if result.returncode:
+        raise ConfigurationError(GITHUB_LOGIN)
 
 
 def resolve_bash(configured: str | None) -> str:
@@ -198,6 +212,7 @@ def run(args: argparse.Namespace) -> int:
     if not producing:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
+    preflight_github()
     work = directory(workspace, args.mode, args.run if producing else str(args.pr))
     for key in ("TEMP", "TMP", "TMPDIR"):
         os.environ[key] = work.as_posix()

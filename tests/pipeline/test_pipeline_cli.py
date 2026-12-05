@@ -136,6 +136,39 @@ def test_land_setup_error_leaves_workspace_untouched(monkeypatch, tmp_path, caps
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("git", "Git executable was not found"),
+    ("gh", "GitHub CLI (gh) was not found"),
+    ("auth", "gh auth login --hostname github.com"),
+])
+def test_github_preflight_blocks_before_creating_workspace(monkeypatch, tmp_path, capsys, failure, reason):
+    workspace = tmp_path / "workspace"
+    brief = tmp_path / "brief.md"
+    brief.write_text("Change the fixture.", encoding="utf-8")
+    monkeypatch.setattr(run.shutil, "which", lambda tool: None if tool == failure else str(tmp_path / tool))
+    monkeypatch.setattr(run, "resolve_codex", lambda: "codex")
+    environment = dict(run.os.environ, GH_TOKEN="ambient-test-token", GITHUB_TOKEN="other-test-token")
+    monkeypatch.setattr(run.os, "environ", environment)
+    calls = []
+
+    def shell(argv, *, timeout):
+        calls.append(argv)
+        assert "GH_TOKEN" not in environment
+        assert "GITHUB_TOKEN" not in environment
+        assert environment["GH_PROMPT_DISABLED"] == "1"
+        assert not workspace.exists()
+        return CompletedProcess(argv, 1, b"", b"stored credential missing")
+
+    monkeypatch.setattr(run, "command", shell)
+    code = run.main(["produce", "example", str(brief), "--title", "Example",
+                     "--workspace", str(workspace), "--cloud-environment", "test"])
+    assert code == run.BLOCKED
+    assert reason in json.loads(capsys.readouterr().out)["reason"]
+    assert not workspace.exists()
+    expected = [[str(tmp_path / "gh"), "auth", "status", "--hostname", "github.com", "--active"]]
+    assert calls == (expected if failure == "auth" else [])
+
+
 def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, capsys):
     gate = tmp_path / "safe_merge.sh"
 
