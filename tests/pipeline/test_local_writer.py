@@ -10,7 +10,7 @@ from lazybridge import Store
 
 from lazytools.pipeline import run
 from lazytools.pipeline.local_writer import LocalWriter
-from lazytools.pipeline.writer import Base, Published, RateLimited, Stop, Transient
+from lazytools.pipeline.writer import Base, ConfigurationError, Published, RateLimited, Stop, Transient
 
 PARENT = "1" * 40
 HEAD = "2" * 40
@@ -159,8 +159,11 @@ def test_cli_constructs_local_writer_without_cloud_environment(monkeypatch, tmp_
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path / "source"))
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
+    (tmp_path / "source").mkdir()
+    monkeypatch.setattr(run.shutil, "which", lambda name: "bridge" if name == "lazytools-code-bridge" else None)
     monkeypatch.setattr(run, "stored_logins", Mock())
-    monkeypatch.setattr(run, "codex_executable", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(run, "preflight_github", Mock())
+    monkeypatch.setattr(run, "resolve_codex", Mock(side_effect=AssertionError))
     for key in ("TEMP", "TMP", "TMPDIR"):
         monkeypatch.setenv(key, str(tmp_path))
     brief = tmp_path / "brief.md"
@@ -189,3 +192,14 @@ def test_cli_local_land_accepts_repo_flag_and_selects_opposite_reviewer(monkeypa
     assert args.repo_root == tmp_path
     assert args.engine == "claude"
     assert args.reviewer == "codex"
+
+
+def test_local_preflight_requires_bridge_on_path_and_existing_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(run.shutil, "which", lambda name: None)
+    brief = tmp_path / "brief.md"
+    brief.write_text("Add an example.", encoding="utf-8")
+    base = ["produce", "example", str(brief), "--title", "Example", "--writer", "local", "--workspace", str(tmp_path)]
+    with pytest.raises(ConfigurationError, match="existing directory"):
+        run.run(run.arguments([*base, "--repo-root", str(tmp_path / "missing")]))
+    with pytest.raises(ConfigurationError, match="lazytools-code-bridge"):
+        run.run(run.arguments([*base, "--repo-root", str(tmp_path)]))

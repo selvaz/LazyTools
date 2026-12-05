@@ -97,13 +97,8 @@ def arguments(argv=None):
         parser.error("PR number must be positive")
     if args.mode == "decide" and args.sent is not None and not re.fullmatch(f"(?:{TASK}|{JOB_ID})", args.sent):
         parser.error("--sent requires a Codex Cloud task ID or a full code-bridge job ID")
-    if args.mode in {"produce", "land"}:
-        if args.writer == "cloud" and not args.cloud_environment:
-            raise ConfigurationError("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT for the cloud writer")
-        if args.writer == "local" and args.repo_root is None:
-            raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the local writer")
-        if args.mode == "land" and args.reviewer is None:
-            args.reviewer = "codex" if args.writer == "local" and args.engine == "claude" else "claude"
+    if args.mode == "land" and args.reviewer is None:
+        args.reviewer = "codex" if args.writer == "local" and args.engine == "claude" else "claude"
     return args
 
 
@@ -213,6 +208,8 @@ def run(args: argparse.Namespace) -> int:
     producing = args.mode == "produce"
     local = args.writer == "local"
     if local:
+        if args.repo_root is None:
+            raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the local writer")
         repo_root = args.repo_root.expanduser().resolve()
         if not repo_root.is_dir():
             raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
