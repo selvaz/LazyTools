@@ -76,7 +76,7 @@ def test_review_resuming_the_writer_conversation_is_refused_before_the_engine(br
 def test_engine_reporting_the_writer_id_is_refused_after_the_turn(bridge, capsys, monkeypatch, engine):
     writer = run(bridge, engine)
 
-    async def turn(fake, prompt, name, tools=None):
+    async def turn(fake, prompt, name, tools=None, **_options):
         fake._set(f"{engine}-id-1")
         return Envelope(task=prompt, payload="looks good")
 

@@ -151,6 +151,7 @@ class CodeBridgeTools:
         claim_token: str | None = None,
         session: str | None = None,
         max_turns: int = 60,
+        strict: bool = False,
     ) -> dict[str, Any]:
         """Submit a coding job; returns at once with its ``job_id``."""
         from lazytools.code_bridge import _cloud, _cloud_place, _engines, _launch
@@ -199,6 +200,8 @@ class CodeBridgeTools:
         argv = ["run", "--where", placement.where, "--cwd", cwd or ".", "--root", self._root, "--json"]
         if placement.where == "local":
             argv += ["--max-turns", str(max_turns)]
+        if strict:
+            argv.append("--strict")
         argv += ["--profile", profile, "--launch-mode", launch_mode]
         if task.strip():
             argv += ["--task", task]
@@ -336,7 +339,8 @@ class CodeBridgeTools:
                     "under the code root); engine ('codex'|'claude'; required unless review_of); where "
                     "('local'|'cloud'|'auto'; default from config; auto = cloud inside a configured busy window or "
                     "when no local slot is free); tier ('basic'|'writing'|'thinking'|'critical'; picks the Claude "
-                    "cloud model, or the local model); model; branch. Cloud only (needs allow_cloud=true, which "
+                    "cloud model, or the local model); model; branch; strict (bool, use the previous local writer "
+                    "approval behavior and reject brief errors). Cloud only (needs allow_cloud=true, which "
                     "acknowledges that the cloud agent runs outside the local approval gate and sees only the git "
                     "remote): pr (int, work on that PR's head branch), open_pr (land into a new branch + PR), "
                     "land (land automatically when finished: commit, push, update/open the PR), rebase_ok, "

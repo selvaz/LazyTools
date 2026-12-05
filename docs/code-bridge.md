@@ -947,6 +947,42 @@ Without Claude probing, exit 0 covers Codex and local policy checks only.
 `--json` emits one object with `models`, `probe_claude`, `mismatches` and
 `errors`; unknown capabilities are `null`.
 
+## Auto mode
+
+Local jobs with edit or shell grants use auto mode by default. The native
+engine handles routine work. Use `run --strict` or `code_bridge_submit(strict=True)`
+to select the previous writer approval profiles. The flag also rejects briefs
+with errors unless the brief check is skipped. Read and review jobs keep their
+existing profiles. `status` and `jobs` show the approval mode, with
+`approval_mode` in JSON. The separate `--launch-mode` option controls whether
+local execution requires a policy release.
+
+- **Claude Code.** LazyBridge's ask rules and the bridge's sensitive command
+  classes route commands such as `git push`, `gh pr create`, and `git rm` to
+  the bridge gate. A matching card can cover the request. Uncovered requests
+  become one-use tickets. Explicit deny rules,
+  such as the rules for force pushes and PR merges, stop matching calls in
+  Claude. File tools remain confined to the job's allowed roots.
+- **Codex.** The app-server's auto reviewer decides sandbox escalations.
+  Those decisions bypass the bridge gate and appear in the job log and in
+  `result` under `codex_auto_reviews` in JSON. Ungoverned edit-only auto jobs
+  use `approval_policy=on-request` with the shell tool disabled because
+  Codex rejects `auto_review` with `approval_policy=never`.
+  The worker sets each configured remote's push URL to
+  `lazytools-push-disabled:` in the job environment and retains the
+  empty-prefix push rewrite. It starts Codex only if Git accepts the override
+  for existing explicit push URLs. It sets `credential.helper` to an empty
+  value, disables the SSH command and terminal prompts, and leaves repository
+  Git config untouched.
+  It also sets invalid values for `GH_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+  `GH_HOST` in the job environment.
+  The lead publishes the committed branch afterwards using `publish`
+  or `apply` as appropriate.
+- **Governed launches.** The policy release limits which tools the job can use.
+  The current governed Codex adapter enforces its verified shell denial and
+  `never` approval policy, so it has no sandbox escalations to auto-review.
+  Governed Claude retains the compiled tool allowlist and file hooks.
+
 ## What is gated, and how
 
 When the policy grants web access, Claude Code exposes `WebSearch` and
@@ -961,8 +997,8 @@ configured root is resolved beside the configuration file. The top-level
 (`load_workspace` versus `load_config`). A confinement error
 reports the selected root and whether it came from the flag, environment,
 configuration, or current working directory. The compiled profile controls
-native reads, writes, shell and web exposure. In legacy mode, local writer callbacks and Codex command escalations use
-the coder hand and the typed ticket queue within the native tool grants.
+native reads, writes, shell and web exposure. The coder hand and typed ticket
+queue handle requests that reach the bridge's approval gate.
 The legacy mode label indicates that runtime confinement has not been verified.
 
 ### Operator credentials
@@ -1141,8 +1177,9 @@ and background `&`, remains a ticket. Card receipts are recorded per segment.
 
 Use \`rm -rf -- PATH\` on POSIX or
 \`Remove-Item -LiteralPath PATH -Recurse -Force\` in PowerShell for scratch cleanup.
-Network-enabled jobs can use cards for `gh pr view`, `gh pr list`, `gh run list`,
-`gh run view` and GET-only `gh api` queries. Pushes, fetches, network installs,
+When a request reaches the bridge gate, network-enabled jobs can use cards
+for `gh pr view`, `gh pr list`, `gh run list`, `gh run view` and GET-only
+`gh api` queries. Pushes, fetches, network installs,
 GitHub writes, messages, cross-repository
 \`git -C\`, production paths, external writes and deletions, and requests that
 the bridge cannot scope require a one-use operator ticket. Native sandbox

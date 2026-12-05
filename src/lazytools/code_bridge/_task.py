@@ -56,7 +56,9 @@ class Claim:
             "task_executor": self.principal.actor,
         }
 
-    def launch(self, engine: str, cwd: Path, profile: str, network: str | None, mode: str, review: bool) -> _launch.Launch:
+    def launch(
+        self, engine: str, cwd: Path, profile: str, network: str | None, mode: str, review: bool, *, strict: bool = False,
+    ) -> _launch.Launch:
         receipt = self.receipt
         # Projects records the provider family; the local CLI calls Claude `claude`.
         claimed_engine = receipt["engine_family"]
@@ -78,7 +80,7 @@ class Claim:
             network = network or ("on" if claimed_network else "off")
         if mode == "auto":
             mode = "governed"
-        launch = _launch.resolve_launch(engine, cwd, profile, network, mode, review=review)
+        launch = _launch.resolve_launch(engine, cwd, profile, network, mode, review=review, strict=strict)
         expected = os.environ.get(MCP_POLICY_DIGEST_ENV)
         if expected and (launch.mode != "governed" or launch.policy.digest != expected):
             raise ValueError("The launch no longer matches the MCP task's policy digest")

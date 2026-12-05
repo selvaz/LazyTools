@@ -93,7 +93,7 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
 def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):
     repo, db, registry_db, _ = writer
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         edit = ApprovalRequest(
             provider="claude-code", kind="tool", name="Write",
@@ -116,7 +116,7 @@ def test_supervised_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch)
     assert cli.main(["approver-credential", "autonomy", "--mode", "supervised", "--preset", "solo-dev", *flags]) == 0
     decisions = []
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         edit = ApprovalRequest(
             provider="claude-code", kind="tool", name="Write",
@@ -137,7 +137,7 @@ def test_owner_revokes_supervised_edit_card(writer, monkeypatch):
     repo, db, registry_db, flags = writer
     assert cli.main(["approver-credential", "autonomy", "--mode", "supervised", "--preset", "solo-dev", *flags]) == 0
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         edit = ApprovalRequest(provider="claude-code", kind="tool", name="Write",
                                arguments={"file_path": str(repo / "new.txt")}, cwd=str(repo))
@@ -172,7 +172,7 @@ def test_writer_edit_targets_are_confined(writer, monkeypatch):
         link.symlink_to(outside, target_is_directory=True)
         inside_link.symlink_to(inside, target_is_directory=True)
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         try:
             gate = engine.kwargs["config"].approval_gate
             temp = Path(gate.temp_dir)
@@ -256,7 +256,7 @@ def test_writer_commits_and_cleans_up_with_audited_cards(writer, monkeypatch, ca
     git(worktree, "config", "user.name", "Bridge Trial")
     git(worktree, "config", "user.email", "bridge@example.invalid")
     writer = (worktree, *writer[1:])
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         temp = Path(gate.temp_dir)
         (temp / "probe.txt").write_text("temp", encoding="utf-8")
@@ -323,7 +323,7 @@ def test_job_end_revokes_unused_copies(writer, monkeypatch, status):
     repo, _, _, _ = writer
     seen = {}
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         seen["channel"] = engine.kwargs["config"].approval_gate.channel
         assert seen["channel"].hand is not None
         if status == "failed":
@@ -400,7 +400,7 @@ def test_github_reads_spend_cards_only_with_network_access(writer, tmp_path, mon
     if network == "off":
         held.extend(reads)
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         for command in allowed:
             assert (await gate(request(repo, command, provider="codex"))).action == "allow", command
@@ -445,7 +445,7 @@ def test_external_and_unconfined_requests_file_one_use_tickets(writer, monkeypat
         "python -m pytest C:/ProgramData/live/tests", "git status > ../other.txt",
     ]
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         for command in commands:
             assert (await gate(request(repo, command))).action == "deny", command
@@ -477,7 +477,7 @@ def test_external_and_unconfined_requests_file_one_use_tickets(writer, monkeypat
 def test_original_revocation_and_registry_isolation(writer, monkeypatch):
     repo, db, registry_db, _ = writer
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         assert (await gate(request(repo, "git status"))).action == "allow"
         registry = gate.channel.registry
@@ -547,7 +547,7 @@ def test_compound_cards_and_tickets(writer, monkeypatch):
         ("powershell -Command 'git add a; git push origin main'", "codex"),
     ]
 
-    async def turn(engine, prompt, name):
+    async def turn(engine, prompt, name, **_options):
         gate = engine.kwargs["config"].approval_gate
         for command, provider in approved + held:
             expected = "allow" if (command, provider) in approved else "deny"

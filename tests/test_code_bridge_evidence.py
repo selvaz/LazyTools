@@ -146,7 +146,7 @@ def test_commits_since_start_are_captured_on_engine_failure(tmp_path, repo, monk
     sub = repo / "sub"
     sub.mkdir()
 
-    async def fail_after_commit(*args):
+    async def fail_after_commit(*args, **_options):
         for i in range(2):
             (repo / "tracked.txt").write_text(str(i), encoding="utf-8")
             git(repo, "add", ".")

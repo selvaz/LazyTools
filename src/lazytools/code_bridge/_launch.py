@@ -34,6 +34,15 @@ class Launch:
     report: Path | None
     receipt: str | None
     parent_digest: str = ""
+    strict: bool = False
+
+    @property
+    def auto(self) -> bool:
+        return not self.strict and bool(self.policy.tool_classes & {"edit", "shell"})
+
+    @property
+    def approval_mode(self) -> str:
+        return "auto" if self.auto else "strict"
 
     def binding(self) -> dict[str, Any]:
         return {
@@ -49,6 +58,7 @@ class Launch:
     def metadata(self) -> dict[str, Any]:
         return {
             **self.binding(),
+            "approval_mode": self.approval_mode,
             "policy_ineligibility": self.compiled["ineligibility_reasons"],
             "policy_tool_classes": sorted(self.policy.tool_classes),
             "parent_policy_digest": self.parent_digest,
@@ -97,6 +107,7 @@ def resolve_launch(
     mode: str,
     *,
     review: bool = False,
+    strict: bool = False,
 ) -> Launch:
     if engine not in {"claude", "codex"} or profile not in PROFILES or mode not in MODES:
         raise PolicyError("Unknown bridge engine, profile, or launch mode")
@@ -127,9 +138,10 @@ def resolve_launch(
 
     compiled, receipt = _compile(engine, policy, report)
     if receipt is not None and compiled["eligible"]:
-        return Launch(policy, compiled, "governed", report, receipt, parent.digest if parent is not None else "")
+        return Launch(policy, compiled, "governed", report, receipt, parent.digest if parent is not None else "",
+                      strict=strict)
     if mode == "legacy" or (mode == "auto" and parent is None and profile in LEGACY_PROFILES and report is None):
-        return Launch(policy, compiled, "ungoverned-legacy", None, None)
+        return Launch(policy, compiled, "ungoverned-legacy", None, None, strict=strict)
     raise PolicyError("Governed local launch refused. " + " ".join(compiled["ineligibility_reasons"]))
 
 
