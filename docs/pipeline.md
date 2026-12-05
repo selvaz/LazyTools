@@ -26,13 +26,16 @@ Claude reviewer.
 | Setting | CLI option | Environment variable | Default |
 | --- | --- | --- | --- |
 | Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | `~/.lazytools/pipeline` |
-| Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Required for the cloud writer |
+| Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Repository entry in `[cloud.codex.envs]` |
 | Pending writer deadline in seconds (cloud and local) | `--writer-deadline SECONDS` on `produce` and `land` | `LAZYTOOLS_PIPELINE_WRITER_DEADLINE` | 10,800 (3 hours) |
 | Versioned merge gate script | `--gate PATH` on `land` | `LAZYTOOLS_PIPELINE_GATE` | Supply the path to `safe_merge.sh` |
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |
 | Qualified Codex reviewer SHA-256 | | `LAZYTOOLS_PIPELINE_CODEX_SHA256` | Built-in qualification below |
 
-CLI options override the environment. For a Bash executable outside
+CLI options override the environment. The Codex Cloud environment variable overrides
+the code bridge mapping for the checkout's origin `owner/name`; configure that fallback
+under `[cloud.codex.envs]` as described in [Code bridge cloud setup](code-bridge-cloud-setup.md).
+For a Bash executable outside
 `PATH`, pass its absolute path. On Windows, if `bash` on `PATH` is the
 System32 WSL launcher, select Git Bash explicitly with `--bash` or
 `LAZYTOOLS_PIPELINE_BASH`. LazyBridge discovers Codex and accepts
