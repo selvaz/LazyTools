@@ -35,6 +35,7 @@ class NoTicket:
     "echo a#b; codex cloud exec x",
     "echo 'a # b' # comment\nclaude --cloud x",
     "cat <<EOF # docs\nordinary text\nEOF\ncodex cloud exec x",
+    "cat <<EOF\nordinary text\nEO\\\nF\ncodex cloud exec x",
     "cat <<'EOF'; claude --cloud x\nordinary text\nEOF",
 ])
 async def test_nested_launch_hard_denial_precedes_tickets(kind, name, command):
@@ -82,6 +83,7 @@ def test_untrusted_invocation_does_not_get_read_only_bridge_permission(command, 
     "git commit -F - <<EOF\nlazytools-code-bridge run now queues\nEOF",
     "cat <<-\"FIRST\" 3<<'SECOND END'\n\tclaude --cloud x\n\tFIRST\ncodex cloud exec x\nSECOND END",
     "cat <<'EOF'\n'unterminated quote in prose\nclaude --cloud x\nEOF\n# codex cloud exec x",
+    "cat <<EOF\ncontinued line\\\nEOF\ncodex cloud exec x\nEOF",
     "bash <<'EOF'\nlazytools-code-bridge run x\nEOF",
     "codex cloud status abc",
     "claude --version",

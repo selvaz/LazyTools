@@ -1,7 +1,7 @@
 """Best-effort early refusal for recognizable launch commands in tool requests.
 
-The bridge CLI's inherited job marker is the enforcement for bridge launches.
-This scanner recognizes ordinary shell syntax and is not a shell interpreter.
+The bridge CLI enforces its launch policy using the inherited job marker.
+The scanner covers ordinary shell syntax and can miss indirect launches.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ _WORD_PART = re.compile(
     r"""|(?P<escape>\\(?:\r?\n|.))|(?P<plain>[^ \t\r\n;&|()<>`'"\\]+)""",
 )
 _DOUBLE_ESCAPE = re.compile(r"""\\(?:\r?\n|(["\\$`]))""")
+_HEREDOC_QUOTING = re.compile(r"""['"]|\\(?!\r?\n)""")
 
 
 def _binary(word: str) -> str:
@@ -108,17 +109,26 @@ def _read_word(command: str, start: int, *, delimiter: bool) -> tuple[str, int]:
     return "".join(parts), end
 
 
-def _skip_heredocs(command: str, start: int, heredocs: deque[tuple[str, bool]]) -> int:
+def _skip_heredocs(command: str, start: int, heredocs: deque[tuple[str, bool, bool]]) -> int:
     """Skip the bodies queued on a command line in redirection order."""
     while heredocs:
-        delimiter, strip_tabs = heredocs.popleft()
+        delimiter, strip_tabs, quoted = heredocs.popleft()
+        parts: list[str] = []
         while start < len(command):
             end = command.find("\n", start)
             if end < 0:
                 end = len(command)
             content = command[start:end].removesuffix("\r")
             start = end + 1
-            if (content.lstrip("\t") if strip_tabs else content) == delimiter:
+            # Bash joins an escaped newline in an unquoted heredoc before
+            # comparing the logical line to the delimiter.
+            if not quoted and (len(content) - len(content.rstrip("\\"))) % 2:
+                parts.append(content[:-1])
+                continue
+            parts.append(content)
+            line = "".join(parts)
+            parts.clear()
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
     return start
 
@@ -126,7 +136,7 @@ def _skip_heredocs(command: str, start: int, heredocs: deque[tuple[str, bool]]) 
 def blocks_command(command: str, *, depth: int = 0) -> bool:
     """Scan command positions and resume after comments and heredoc delimiters."""
     segment: list[str] = []
-    heredocs: deque[tuple[str, bool]] = deque()
+    heredocs: deque[tuple[str, bool, bool]] = deque()
     redirect: str | None = None
     i = 0
     while i < len(command):
@@ -157,7 +167,8 @@ def blocks_command(command: str, *, depth: int = 0) -> bool:
             if end == i:
                 return False  # Incomplete syntax falls through to the ordinary approval policy.
             if is_heredoc:
-                heredocs.append((word, redirect == "<<-"))
+                quoted = _HEREDOC_QUOTING.search(command, i, end) is not None
+                heredocs.append((word, redirect == "<<-", quoted))
             elif redirect is None:
                 segment.append(word)
             redirect = None
