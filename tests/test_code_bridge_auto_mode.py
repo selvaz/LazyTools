@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from datetime import UTC, datetime
 
@@ -68,6 +69,101 @@ def test_run_uses_explicit_writer_mode(local_job, monkeypatch, capsys, engine, f
         assert f"mode={mode}" in capsys.readouterr().out
         assert cli.main([*args, *db, "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["approval_mode"] == mode
+
+
+@pytest.fixture
+def standalone_claude_sdk(local_job, monkeypatch):
+    pytest.importorskip("claude_agent_sdk")
+    repo, _, run = local_job
+    make_engine = _engines._make_claude_engine
+    script = fakes.install(monkeypatch)
+
+    def build(*flags):
+        run("claude", "--launch-mode", "legacy", *flags)
+        engine = make_engine(**script.kwargs)
+        options = engine._options([], None)
+        assert options.effective_policy is None
+        return script.kwargs["client"]._sdk_options(options)
+
+    return repo, build
+
+
+@pytest.fixture
+def standalone_claude_auto_sdk(standalone_claude_sdk):
+    repo, build = standalone_claude_sdk
+    return repo, build()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_standalone_claude_sdk_writer_permissions(standalone_claude_sdk, strict):
+    _, build = standalone_claude_sdk
+    sdk = build("--strict") if strict else build()
+    assert sdk.permission_mode == ("default" if strict else "auto")
+    assert set(AUTO_DENY).intersection(sdk.disallowed_tools) == (set() if strict else set(AUTO_DENY))
+    assert {"Read", "Write", "Edit", "Bash"} <= set(sdk.tools)
+    assert callable(sdk.can_use_tool)
+    settings = json.loads(sdk.settings)
+    assert settings["attribution"] == {"commit": "", "pr": ""}
+    assert settings["includeCoAuthoredBy"] is False
+    asks = settings.get("permissions", {}).get("ask", [])
+    assert set(AUTO_ASK).intersection(asks) == (set() if strict else set(AUTO_ASK))
+    assert "Bash" not in asks
+
+
+async def _claude_pre_tool_denials(sdk, tool, arguments):
+    data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": arguments}
+    denials = []
+    for matcher in sdk.hooks["PreToolUse"]:
+        if matcher.matcher is None or re.fullmatch(matcher.matcher, tool):
+            for hook in matcher.hooks:
+                result = await hook(data, "test-call", {})
+                output = result.get("hookSpecificOutput", {})
+                if output.get("permissionDecision") == "deny":
+                    denials.append(output["permissionDecisionReason"])
+    return denials
+
+
+async def test_standalone_claude_auto_pre_tool_hard_denies(standalone_claude_auto_sdk, monkeypatch):
+    from lazytools.code_bridge import _claude_permissions
+
+    repo, sdk = standalone_claude_auto_sdk
+    monkeypatch.setattr(_claude_permissions.Workspace, "_default_branch", staticmethod(lambda _cwd: "trunk"))
+    monkeypatch.setattr(_claude_permissions, "_git_value", lambda *_args: "refs/heads/feature")
+    commands = {
+        "git push origin main": "non-default branch",
+        "git push origin trunk": "non-default branch",
+        "git push origin feature:refs/heads/trunk": "non-default branch",
+        "git push --force origin feature": "non-default branch",
+        "git push origin feature --force-with-lease": "non-default branch",
+        "git merge origin/main": "merges",
+        "gh pr merge 123": "merges",
+        "git reset --hard HEAD~1": "history rewrites",
+        "git rebase main": "history rewrites",
+        "git commit --amend --no-edit": "history rewrites",
+        "rm -rf ../outside": "inside the checkout",
+        "Remove-Item -LiteralPath ../outside": "inside the checkout",
+        "cp output.json C:/ProgramData/service/output.json": "Production paths",
+        "cp output.json /c/ProgramData/service/output.json": "Production paths",
+        "python -m pytest > production/log.txt": "Production paths",
+        "lazytools-code-bridge run --engine claude": "another bridge job",
+        "python -m lazytools.code_bridge run --engine codex": "another bridge job",
+        "lazytools-code-bridge quick --task example": "another bridge job",
+    }
+    for command, expected in commands.items():
+        for line in (command, f"python -m pytest -q && {command}", f"{command}; python -m pytest -q"):
+            assert any(expected in reason for reason in await _claude_pre_tool_denials(sdk, "Bash", {"command": line})), line
+
+    (repo / "tests").mkdir()
+    for command in (
+        "cd tests && python -m pytest -q -k 'engine or auto' && ruff check .",
+        "python -m pytest -q > report.txt; git status --short",
+        "git push origin feature",
+        "rm -f report.txt",
+    ):
+        assert await _claude_pre_tool_denials(sdk, "Bash", {"command": command}) == [], command
+    assert await _claude_pre_tool_denials(sdk, "Write", {"file_path": str(repo / "output.txt")}) == []
+    assert await _claude_pre_tool_denials(sdk, "Write", {"file_path": str(repo.parent / "outside.txt")})
+    assert await _claude_pre_tool_denials(sdk, "Edit", {"file_path": str(repo / "production" / "config.toml")})
 
 
 def test_detach_keeps_strict_mode_in_worker(local_job, monkeypatch, capsys):

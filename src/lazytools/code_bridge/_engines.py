@@ -101,14 +101,19 @@ def _claude_client(
             sdk_options = AgentSdkClient._sdk_options(options)
             settings = json.loads(sdk_options.settings) if sdk_options.settings else {}
             settings.update(CLAUDE_NO_ATTRIBUTION_SETTINGS)
-            if auto and options.effective_policy is not None:
-                # The SDK adapter rebuilds the governed options. Keep its tools and hooks.
+            if auto:
+                # Set auto on the final SDK options for both launch paths. The
+                # adapter rebuilds the governed options from the policy grant.
                 from lazybridge.engines.coding import AUTO_DENY
 
                 sdk_options = replace(
                     sdk_options, permission_mode="auto",
                     disallowed_tools=sorted(set(sdk_options.disallowed_tools) | set(AUTO_DENY)),
                 )
+                if options.effective_policy is None:
+                    from lazytools.code_bridge._claude_permissions import with_auto_denies
+
+                    sdk_options = with_auto_denies(sdk_options)
             return replace(sdk_options, settings=json.dumps(settings))
 
     # No custom transport: governed launches with a release report refuse one.
