@@ -8,7 +8,7 @@ Python: 3.11, 3.12, 3.13
 |---|---|---|
 | lazybridge | PyPI | `1.12.0` |
 | lazytoolkit | GitHub | `v0.18.3` |
-| lazyceo | GitHub | `v0.3.0` |
+| lazyceo | GitHub | `v0.3.1` |
 | lazypulse | GitHub | `v0.5.7` |
 | lazycrawler | GitHub | `v0.19.9` |
 | market-data-hub | GitHub | `v0.4.0` |
