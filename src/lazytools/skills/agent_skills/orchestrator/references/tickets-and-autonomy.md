@@ -22,9 +22,9 @@ Source: `src/lazytools/code_bridge/_coder_actions.py` (`TICKET_COMMANDS`, `OWNER
 | `workspace_tools` | directory creation, `git worktree` | sensitive: total mode only |
 | `network_other` | `git fetch`, `git ls-remote`, `git clone`, `gh` reads, `curl` | sensitive: total mode only |
 | `package_install` | `pip install`, `npm install` (isolated wheel-only installs into a new target can be delegated) | sensitive: total mode only |
-| `checkout_local` | explicit single files inside the checkout, with classifier safety checks | delegated to the CEO in supervised mode |
-| `delete_files` | deletes the classifier does not accept as `checkout_local`, including directory/glob/link/protected cases | owner-only in practice; whatever remains in this class is not CEO-approved |
-| `gh_pr_merge` | `gh pr merge` | the policy can delegate it in total mode, but the always-reject rule overrides the table. **The lead merges by hand; never approve a merge through a job in any mode** (section 7 of SKILL.md). |
+| `checkout_local` | untracked-path deletion inside the checkout (including directories), `git rm --cached`, and explicit-path restore/checkout; paths cannot cross links or `.git` | delegated to the CEO in supervised mode |
+| `delete_files` | tracked worktree deletion and deletes the classifier does not accept as `checkout_local` | owner-only in practice; whatever remains in this class is not CEO-approved |
+| `gh_pr_merge` | `gh pr merge` | Never approve a merge through a job. The lead merges by hand, except the dispatcher may auto-merge under its separately issued owner merge card (section 4 of SKILL.md). |
 | `push_default_branch` | `git push` to the default branch | owner in `with-production`; never approve |
 | `production_task` | `schtasks`, `Start-ScheduledTask`, paths under production directories | owner in `with-production`; never approve |
 | `payment_or_external_post` | `gh pr comment`, `gh issue comment`, `gh issue create` | **always owner** (floor in every preset) |
@@ -34,8 +34,8 @@ Source: `src/lazytools/code_bridge/_coder_actions.py` (`TICKET_COMMANDS`, `OWNER
 
 | Preset | Supervised mode delegates | Owner-only floor (also in total mode) |
 |---|---|---|
-| `with-production` (default on first setup) | `git_local`, `git_push_job_branch`, `gh_pr_create`, `checks_in_checkout` | `production_task`, `payment_or_external_post`, `delete_files`, `push_default_branch`, `unknown` |
-| `solo-dev` | the four above + `edit_in_checkout` | `unknown`, `payment_or_external_post` |
+| `with-production` (default on first setup) | `git_local`, `git_push_job_branch`, `gh_pr_create`, `checks_in_checkout`, `checkout_local` | `production_task`, `payment_or_external_post`, `delete_files`, `push_default_branch`, `unknown` |
+| `solo-dev` | the five above + `edit_in_checkout` | `unknown`, `payment_or_external_post` |
 
 `total` mode delegates every class outside the floor. Read the current setting: `lazytools-code-bridge approver-credential autonomy --show` (owner shell; reading is harmless, setting needs the owner credential). A mode or preset change re-issues the cards; running jobs keep their old copies, new jobs get the new hand.
 

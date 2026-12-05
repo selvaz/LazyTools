@@ -11,7 +11,7 @@ Signatures are in `equivalence.md`. This file gives what each call needs to succ
 | Approval registry | `--registry-db` (CLI) or env `LAZYTOOLS_CODE_BRIDGE_REGISTRY_DB` (CLI and MCP; `dispatch_start` passes it on) | order: flag, env, `<db stem>.registry.sqlite` beside an explicit `--db` flag, else the projects store | tickets, cards |
 | Bridge config | `LAZYTOOLS_CODE_BRIDGE_CONFIG` | `~/.lazytools/code-bridge.toml`; Codex concurrency defaults to 1, set `[concurrency] codex = N` | `[concurrency]`, `[cloud]`, `[cloud.codex.envs]`, `[cloud.claude.routines]` |
 | Code root (confinement) | `LAZYTOOLS_CODE_ROOT` / `--config` `code_root` / `run --root` | process cwd | MCP code tools, `run` |
-| Lessons DB | `LAZYTOOLS_KNOWLEDGE_DB` / MCP `knowledge_db`; dispatcher `--knowledge-db` | `~/.lazytools/knowledge.sqlite` (MCP) ; dispatcher: off without the flag | lessons_*, dispatcher |
+| Lessons DB | `LAZYTOOLS_KNOWLEDGE_DB` / MCP `knowledge_db`; dispatcher `--knowledge-db` | `~/.lazytools/knowledge.sqlite` (MCP); dispatcher and doctor fall back to `LAZYTOOLS_KNOWLEDGE_DB` | lessons_*, dispatcher |
 | Projects tool profile | `LAZYTOOLS_PROJECTS_TOOLS=core|full` | `core` | which projects_* tools exist |
 | Ticket TTL | `LAZYTOOLS_CODE_BRIDGE_TICKET_TTL` (seconds) | 4 hours, then expires as rejection (a task-scoped MCP host filters the child env and drops it) | tickets |
 | Write tools | server flag `--allow-unsafe` | off (read-only) | every writer |
@@ -52,7 +52,7 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 - `projects_complete_todo`: refused on a task with a contract (use `projects_close_task`).
 - `projects_mark_landed`: task `failed`, `todo` or `cancelled` (a retired task with a cancel disposition is refused) and unclaimed, or a claim whose lease expired or whose job was cancelled; has `repo`; full 40-hex merge commit; PR merged into the default branch at that commit (checked with `gh`: needs network and `gh` auth; error `unavailable` otherwise). Returns `landing` evidence and `reopened_task_ids` (dependants released from `blocked`).
 - Unknown task keys are dropped without a finding; read the result back with `projects_get_task(project, task_id)` (core tool; fields `revision, status, checks, dependency_ids, touches, repo, requested_placement, requested_profile, requested_network, tier, title, text, acceptance_criteria`; unknown task -> error).
-- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) is the `revision` of `projects_get_task` (tasks receive a revision when added; always read it) and each edit returns the new one.
+- Two different revisions: `projects_schedule(...).revision` fingerprints the whole schedule view; a task's own revision (for `projects_edit_task`) is the `revision` of `projects_get_task`. Quick-board and plain-string revised tasks may report `"0"`; always read it. Each edit returns the new revision.
 - `projects_edit_task`: task `todo` and unclaimed; editable keys: `text`, `title`, `checks`, `acceptance_criteria`, `tier`, `dependency_ids`, `touches`, `engine_preference`, `repo` (not after a dispatch), `requested_placement`, `requested_profile`, `requested_network`, `check_timeout_s`; no null values; any other key is `invalid`.
 - `projects_retire_task(project_id, task_index, expected_text, reason, disposition, superseded_by_task_index?)` (**full**): disposition `obsolete|superseded|wrong_plan`; only todo/claimed/failed; an active queue claim must be reconciled first. `projects_reopen_task(project_id, task_index, expected_text, reason)` (**full**): `failed` or retired (`cancelled`) -> `todo`, reason >= 30 characters, max 2 reopens per index.
 
@@ -78,8 +78,8 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 ## Delegation
 
 - MCP `delegate(...)` and CLI `delegate TASK --repo REPO` return an id and kind (`pipeline` or `job`). `delegate` chooses its own launch mode; `--launch-mode legacy` applies only to `run` and `dispatch`.
-- Refused combinations: strict + cloud; read-only or review profile + cloud; cloud job without an explicit engine or with model/effort/tier; pipeline with model/effort/tier; cloud pipeline writer other than Codex.
-- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Wait once with `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]`.
+- Refused combinations: strict + cloud; read-only or review profile + cloud; cloud job without an explicit engine or with model/effort/tier; pipeline with model/effort/tier; cloud pipeline writer other than Codex. MCP also requires `allow_cloud=true` for `where=auto|cloud` (including its default) and refuses scoped tasks; the CLI has no `allow_cloud` delegate flag. A pipeline accepts only the `selvaz/LazyTools` origin and requires `LAZYTOOLS_PIPELINE_GATE` to name an existing file.
+- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Use bounded `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]` calls and repeat after `timed_out`; check `pending` / `bridge_pending` when status is `awaiting_approval`.
 
 ## Single jobs outside a project
 
@@ -109,5 +109,5 @@ Bridge tickets (`bridge_pending` / `bridge_approve` / `pending` / `approve --ceo
 | Cloud task fails "pass --branch" | the repo root is on a detached HEAD: check out the base branch |
 | Cloud landing refused "origin/... has moved ... --rebase-ok" | the dispatcher retries once by itself; if `rebase-land-failed`, `apply JOB --land --rebase-ok`, then review as usual |
 | Stop a task whose PR is already merged | `dispatch-stop --project P`; `cancel JOB --final --reason R`; `hold=True`; `projects_mark_landed` |
-| `done` job still holds a slot or repository lock | Find a live process whose command line contains the job id (`Get-CimInstance Win32_Process` on Windows; `ps -ef | grep JOB_ID` on POSIX), then stop that process tree |
+| `done` job still holds a slot or repository lock | Find a live process whose command line contains the job id (`Get-CimInstance Win32_Process` on Windows; `ps -ef \| grep JOB_ID` on POSIX), then stop that process tree |
 | Merge default branch into a PR head | MCP `pr_update(repo, pr)` / CLI `pr-update owner/repo#N [--json]` (statuses `up-to-date`, `updated`, `conflict`) |
