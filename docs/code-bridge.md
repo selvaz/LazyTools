@@ -2326,3 +2326,13 @@ lazytools-code-bridge quick --repo-root app=/src/app --task @brief.md \
 Do **not** use the speed path for production operations, releases,
 multi-repository work, or multi-task projects. Use the full board, dispatcher,
 independent-review, and merge-gate procedure for those cases.
+
+## `delegate()` unified facade
+
+`lazytools.delegate.delegate(task, repo, ...)` is the common entry point for a full
+pipeline (the default) or one bridge job (`approach="job"`). Read-only and review
+profiles always select a single job. The equivalent CLI commands are
+`lazytools-code-bridge delegate`, `delegate-status`, and `delegate-wait`; existing
+`run` and `dispatch` remain available and are equivalent to job-oriented delegation.
+Placement accepts `local`, `cloud`, or `auto`; strict mode is local-only. Handles
+retain only an id and kind and read the existing bridge job store or pipeline ledger.

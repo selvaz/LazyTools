@@ -322,3 +322,4 @@ Branch `dispatch-placement` (not read; listed from the owner's brief). Status fo
 - Trace viewing is LazyBridge-only (`ext.viz`, Session SQLite). The code bridge keeps its own job log/result files; there is no bridge-job viewer.
 - `code_write` MCP tools (`codex_write`, `claude_code_write`) are synchronous and denied here; the bridge is the supported path.
 - `lazytools-projects` has one verb (`close-task`); everything else on projects is MCP or library.
+| Unified delegation | `lazytools.delegate.delegate`, `lazytools-code-bridge delegate`, MCP `delegate` | Pipeline or single bridge job with one durable handle |
