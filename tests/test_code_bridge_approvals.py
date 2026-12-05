@@ -8,6 +8,7 @@ with only the human replaced by a recording channel.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from typing import cast
 
 import pytest
@@ -62,6 +63,29 @@ def decide(gate: BridgeGate, request: ApprovalRequest) -> tuple[str, bool]:
     before = len(channel.prompts)
     decision = asyncio.run(gate(request))
     return decision.action, len(channel.prompts) > before
+
+
+def test_ticket_filing_reason_uses_the_engine_escalation_reason():
+    request = ApprovalRequest(
+        provider="claude-code", kind="tool", name="Bash",
+        arguments={"command": "arbitrary-command"}, reason="Claude classified this as sensitive",
+    )
+    class CapturingChannel(RecordingChannel):
+        bound: ApprovalRequest | None = None
+
+        @contextmanager
+        def bind(self, bound):
+            self.bound = bound
+            yield
+
+    channel = CapturingChannel(answer=False)
+    gate = BridgeGate(channel=channel, rules=CODING_RULES, writer=True)
+
+    asyncio.run(gate(request))
+
+    # The bound request is what ApprovalChannel receives when it files a ticket.
+    assert channel.bound is not None
+    assert channel.bound.arguments["reason"] == "Claude classified this as sensitive"
 
 
 # --------------------------------------------------------------------------- #

@@ -688,7 +688,7 @@ def test_two_different_db_directories_share_the_limit(env, tmp_path, provision_b
     script.request_approval = True  # park the first job on a ticket so it stays live
 
     box: dict = {}
-    thread = threading.Thread(target=lambda: box.setdefault("r", run(repo_a, db_one)), daemon=True)
+    thread = threading.Thread(target=lambda: box.setdefault("r", run(repo_a, db_one, strict=True)), daemon=True)
     thread.start()
     registry_path = db_one.with_suffix(".registry.sqlite")
     provision_bridge_approver(registry_path)
@@ -700,7 +700,7 @@ def test_two_different_db_directories_share_the_limit(env, tmp_path, provision_b
             time.sleep(0.02)
         started.set()
         with pytest.raises(EngineBusy):
-            run(repo_b, db_two)
+            run(repo_b, db_two, strict=True)
     finally:
         for ticket in queue.list_pending_tickets():
             assert cli.main(["reject", ticket.approval_id, "--db", str(db_one), "--reason", "done"]) == 0
@@ -1004,7 +1004,8 @@ def test_normal_temp_dir_adds_only_the_per_job_subdir(env, os_temp):
     assert not job_dir.exists()  # removed at job end
 
 
-def test_engine_subprocess_env_carries_the_job_temp_dir(env, os_temp, monkeypatch):
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_engine_subprocess_env_carries_the_job_temp_dir(env, os_temp, monkeypatch, engine):
     _, (repo_a, _), db = env
     seen: dict = {}
     before = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
@@ -1025,7 +1026,7 @@ def test_engine_subprocess_env_carries_the_job_temp_dir(env, os_temp, monkeypatc
         return Envelope(task=task, payload="ok")
 
     monkeypatch.setattr(_jobs, "_run_agent", recording_agent)
-    result = run(repo_a, db)
+    result = run(repo_a, db, engine=engine)
     job_dir = str(os_temp.resolve() / "lazytools-bridge" / result.job_id)
     assert seen["env"] == {"TEMP": job_dir, "TMP": job_dir, "TMPDIR": job_dir}
     assert seen["exists"]

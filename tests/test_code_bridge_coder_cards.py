@@ -16,7 +16,17 @@ from lazybridge.engines.coding import ApprovalRequest
 from lazybridge.ext.approval import DEFAULT_PREFIX, ApprovalQueue, ApprovalTicket, CardApproval
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _coder_actions, _credentials, _jobs, _lockfile, _registry, _store, _tempdir, cli
+from lazytools.code_bridge import (
+    _approvals,
+    _coder_actions,
+    _credentials,
+    _jobs,
+    _lockfile,
+    _registry,
+    _store,
+    _tempdir,
+    cli,
+)
 from test_code_bridge import _run_in_thread, _wait_for_one_ticket
 from test_code_bridge_continuations import git
 
@@ -52,12 +62,12 @@ def writer(tmp_path, monkeypatch, provision_bridge_approver):
     return repo, db, registry_db, flags
 
 
-def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="default"):
+def run(writer, monkeypatch, turn, *, engine="claude", network=None, profile="default", strict=True):
     repo, db, registry_db, _ = writer
     monkeypatch.setattr(_jobs, "_run_agent", turn)
     return _jobs.run_job(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="Exercise the coder hand",
-        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile,
+        db_path=db, registry_db=registry_db, timeout=30, network=network, profile=profile, strict=strict,
     )
 
 
@@ -71,6 +81,7 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     monkeypatch.setattr(_jobs, "ticket_ttl", lambda: timedelta(seconds=30))
     script = fakes.install(monkeypatch)
     script.request_approval = True
+    script.approval_overrides = {"arguments": {"command": "git rm -- old.txt"}}
 
     thread, box = _run_in_thread(
         engine_name=engine, cwd=str(repo), root=str(repo.parent), task="run a risky tool",
@@ -85,12 +96,14 @@ def test_rejected_ticket_reason_reaches_fake_agent(writer, monkeypatch, engine):
     finally:
         assert not thread.is_alive()
 
+    assert ticket.request.payload["ticket_class"] == "delete_files"
     result = box["result"]
     assert result.status == "failed"
     assert "Rejected by owner: use a safer command" in result.error
 
 
-def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):
+@pytest.mark.parametrize("strict", [False, True])
+def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch, strict):
     repo, db, registry_db, _ = writer
 
     async def turn(engine, prompt, name, **_options):
@@ -103,7 +116,7 @@ def test_writer_edit_in_checkout_needs_no_ticket(writer, monkeypatch):
         assert "edit" in gate.channel.hand.policies[repo].tool_classes
         return Envelope(payload="done")
 
-    result = run(writer, monkeypatch, turn)
+    result = run(writer, monkeypatch, turn, strict=strict)
     assert result.status == "done", result.error
     registry = _registry.Registry(_store.build_store(db), registry_db)
     meta = _store.read_meta(registry.job_store, result.job_id)
@@ -524,6 +537,87 @@ def test_edit_through_in_checkout_link_to_production_is_a_production_task(writer
     assert workspace.classify(write(repo / "notes.txt")) == "edit_in_checkout"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("command", [
+    "mkdir -p out && (pytest tests/x.py > out/log &) ; sleep 100; tail out/log",
+    "git status && arbitrary-command",
+])
+def test_unknown_compound_writer_request(writer, monkeypatch, strict, command):
+    repo, db, registry_db, _ = writer
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        decision = await gate(request(repo, command))
+        assert decision.action == "deny"
+        expected = (
+            "Approval ticket expired without a decision; do not retry the same command"
+            if strict else _approvals.AUTO_WRITER_DENIAL
+        )
+        assert decision.message == expected
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=strict)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    tickets = [registry.inspect(ticket) for ticket in meta["registry_ticket_ids"]]
+    if strict:
+        assert len(tickets) == 1
+        assert tickets[0].request.payload["ticket_class"] == "unknown"
+        assert tickets[0].request.payload["arguments"]["command"] == command
+    else:
+        assert tickets == []
+        assert registry.card_audit(meta) == []
+        with _registry.registry_store(registry_db) as store:
+            assert store.items(prefix=DEFAULT_PREFIX) == []
+
+
+@pytest.mark.parametrize("command, card_commands", [
+    ("python -m venv v1", ["python -m venv v1"]),
+    ("python -B -m pytest -q", ["python -B -m pytest -q"]),
+    ("git -C . status", ["git -C . status"]),
+    ("git status && python -m venv v2", ["git status", "python -m venv v2"]),
+])
+def test_auto_writer_accepts_legacy_cards_for_unknown_requests(writer, monkeypatch, command, card_commands):
+    repo, db, registry_db, _ = writer
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        hand = gate.channel.hand
+        assert hand is not None and hand.selection is None
+        assert hand.workspace.classify(request(repo, card_commands[-1])) == "unknown"
+        assert (await gate(request(repo, command))).action == "allow"
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    assert meta["registry_ticket_ids"] == []
+    assert sorted(receipt["command"] for receipt in registry.card_audit(meta)) == sorted(card_commands)
+
+
+def test_auto_writer_denies_unknown_request_with_revoked_card(writer, monkeypatch):
+    repo, _, registry_db, _ = writer
+    unknown = request(repo, "python -m venv v1")
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        assert (await gate(unknown)).action == "allow"
+        queue = gate.channel.registry.queue
+        (receipt,) = queue.list_card_approvals()
+        assert queue.revoke_card(receipt.chain[0], credential=_credentials.load(registry_db))
+        decision = await gate(unknown)
+        assert decision.action == "deny"
+        assert decision.message == _approvals.AUTO_WRITER_DENIAL
+        return Envelope(payload="done")
+
+    result = run(writer, monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    with _registry.registry_store(registry_db) as store:
+        assert store.items(prefix=DEFAULT_PREFIX) == []
+
+
 def test_compound_cards_and_tickets(writer, monkeypatch):
     repo, db, registry_db, flags = writer
     assert cli.main(["approver-credential", "autonomy", "--mode", "supervised", "--preset", "solo-dev", *flags]) == 0
@@ -563,3 +657,36 @@ def test_compound_cards_and_tickets(writer, monkeypatch):
     assert [ticket.payload["arguments"]["command"] for ticket in tickets] == [c for c, _ in held]
     assert tickets[1].payload["ticket_class"] == "push_default_branch"
     assert tickets[-1].payload["ticket_class"] == "push_default_branch"
+
+
+@pytest.mark.parametrize("command, segment_classes", [
+    ("git rm -- old.txt", None),
+    ("git status && git rm -- old.txt", ["checks_in_checkout", "delete_files"]),
+])
+def test_auto_writer_without_hand_files_classified_ticket_on_fresh_registry(
+    writer, monkeypatch, command, segment_classes,
+):
+    repo, db, _, _ = writer
+    registry_db = repo.parent / "fresh" / "registry.sqlite"
+
+    async def turn(engine, prompt, name, **_options):
+        gate = engine.kwargs["config"].approval_gate
+        assert gate.channel.hand is None
+        assert not registry_db.exists()
+        decision = await gate(request(repo, command))
+        assert decision.action == "deny"
+        assert decision.message == "Approval ticket expired without a decision; do not retry the same command"
+        return Envelope(payload="done")
+
+    result = run((repo, db, registry_db, []), monkeypatch, turn, strict=False)
+    assert result.status == "done", result.error
+    registry = _registry.Registry(_store.build_store(db), registry_db)
+    meta = _store.read_meta(registry.job_store, result.job_id)
+    (ticket_id,) = meta["registry_ticket_ids"]
+    ticket = registry.inspect(ticket_id)
+    assert ticket is not None and ticket.request is not None and ticket.operator_only
+    assert ticket.request.payload["ticket_class"] == "delete_files"
+    assert ticket.request.payload["arguments"]["command"] == command
+    assert ticket.request.payload.get("segment_ticket_classes") == segment_classes
+    with _registry.registry_store(registry_db) as store:
+        assert len(store.items(prefix=DEFAULT_PREFIX)) == 1

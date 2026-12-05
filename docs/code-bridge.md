@@ -962,12 +962,19 @@ existing profiles. `status` and `jobs` show the approval mode, with
 `approval_mode` in JSON. The separate `--launch-mode` option controls whether
 local execution requires a policy release.
 
+For either engine, an auto-mode writer request that reaches the bridge gate
+is denied without a ticket when the approval class is unknown. This includes
+compound commands that the classifier cannot split or that contain an unknown
+segment. The denial asks the writer to run commands separately, in the
+foreground, and inside the checkout, and to use Write/Edit for files.
+Classified requests use a matching card or open a one-use ticket for the CEO
+or owner to decide. In strict mode, unknown requests still open one-use tickets.
+
 - **Claude Code.** LazyBridge's ask rules and the bridge's sensitive command
   classes route commands such as `git push`, `gh pr create`, and `git rm` to
-  the bridge gate. A matching card can cover the request. Uncovered requests
-  become one-use tickets. Explicit deny rules,
-  such as the rules for force pushes and PR merges, stop matching calls in
-  Claude. File tools remain confined to the job's allowed roots.
+  the bridge gate. Explicit deny rules, such as the rules for force pushes
+  and PR merges, stop matching calls in Claude. File tools remain confined
+  to the job's allowed roots.
 - **Codex.** The app-server's auto reviewer decides sandbox escalations.
   Those decisions bypass the bridge gate and appear in the job log and in
   `result` under `codex_auto_reviews` in JSON. Ungoverned edit-only auto jobs
@@ -987,6 +994,11 @@ local execution requires a policy release.
   The current governed Codex adapter enforces its verified shell denial and
   `never` approval policy, so it has no sandbox escalations to auto-review.
   Governed Claude retains the compiled tool allowlist and file hooks.
+
+Every editable bridge job receives a dedicated temporary directory. `TMPDIR`,
+`TEMP`, and `TMP` point to that directory for the engine process and its child
+processes; Claude's Write/Edit roots include it as well. The directory is
+removed after the job.
 
 ## Writer preamble
 

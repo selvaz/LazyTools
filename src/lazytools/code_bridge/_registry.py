@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, Never, cast
 from uuid import uuid4
 
 from lazybridge import Store
@@ -41,7 +41,7 @@ _request: ContextVar[ApprovalRequest] = ContextVar("bridge_approval_request")
 
 @dataclass(frozen=True)
 class WaitOutcome:
-    status: Literal["rejected", "expired", "closed"]
+    status: Literal["rejected", "expired", "closed", "auto_denied"]
     actor: str | None = None
     reason: str | None = None
     ceo: bool = False
@@ -117,6 +117,16 @@ class OwnerDecisionRequired(ValueError):
     """The owner's live policy does not delegate this approval to the CEO."""
 
 
+class _NoMatchingCard(Exception):
+    """The card queue reached its ticket fallback."""
+
+
+class _CardOnlyQueue(ApprovalQueue):
+    def _write_ticket(self, ticket: ApprovalTicket) -> Never:
+        # Use the normal queue's live card checks and stop before persisting a ticket.
+        raise _NoMatchingCard
+
+
 def _ceo_reason(verdict: str, mode: str, delegated: bool, ticket_class: str, reason: str | None) -> str:
     if verdict == "approved" and not delegated:
         raise OwnerDecisionRequired(
@@ -141,11 +151,17 @@ class Registry:
     @property
     def queue(self) -> ApprovalQueue:
         """Open the registry for a worker filing or consuming its own tickets."""
+        return self.card_queue()
+
+    def card_queue(self, queue_type: type[ApprovalQueue] = ApprovalQueue) -> ApprovalQueue:
+        return queue_type(self._open_store(), action_tiers=_coder.TIERS)
+
+    def _open_store(self) -> Store:
         if self._store is None:
             if self.path is None:
                 raise ValueError("The bridge approval registry must be persistent")
             self._store = registry_store(self.path)
-        return ApprovalQueue(self._store, action_tiers=_coder.TIERS)
+        return self._store
 
     def _existing_store(self) -> Store | None:
         if self._store is None and self.path is not None and self.path.is_file():
@@ -310,6 +326,7 @@ class Registry:
             self.legacy.expire_ticket(ticket.approval_id)
 
     def compound_ticket_class(self, kinds: tuple[str, ...]) -> str:
+        self._open_store()
         with transaction(self.path) as store:
             _, delegated = _coder.ceo_delegation(store)
         # Owner decisions take precedence, then retain the existing class and segment order.
@@ -334,9 +351,11 @@ class ApprovalChannel:
     attempt: int = 1
     fenced_consume: Callable[[str, str, ExecutorContext], bool] | None = None
     hand: _coder.Hand | None = None
-    fenced_queue: Callable[[], AbstractContextManager[ApprovalQueue]] | None = None
+    fenced_queue: Callable[[type[ApprovalQueue]], AbstractContextManager[ApprovalQueue]] | None = None
     accepting: bool = True
     name: str = "projects-registry"
+    auto: bool = False
+    workspace: _coder_actions.Workspace | None = None
 
     @staticmethod
     def _record_outcome(outcome: WaitOutcome) -> None:
@@ -352,15 +371,19 @@ class ApprovalChannel:
         finally:
             _request.reset(token)
 
-    def _submit(self, request: ApprovalRequest, prompt: str) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
-        hand = self.hand
-        segments = _coder_actions.compound_requests(request, hand.workspace.cwd) if hand else None
+    def _submit(self, request: ApprovalRequest, prompt: str) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval | None:
+        workspace = self.hand.workspace if self.hand else self.workspace
+        segments = _coder_actions.compound_requests(request, workspace.cwd) if workspace else None
         if segments is None:
-            return self._submit_one(request, prompt)
-        assert hand is not None
-        kinds = tuple(hand.workspace.classify(segment) for segment in segments)
+            return self._submit_one(request, prompt, workspace=workspace)
+        assert workspace is not None
+        kinds = tuple(workspace.classify(segment) for segment in segments)
+        classified = list(zip(segments, kinds, strict=True))
+        if self.auto and "unknown" in kinds:
+            # Check unknown segments before spending cards on classified segments.
+            classified.sort(key=lambda pair: pair[1] != "unknown")
         decision = None
-        for segment, kind in zip(segments, kinds, strict=True):
+        for segment, kind in classified:
             decision = self._submit_one(segment, prompt, kind=kind, ticket_request=request, segment_classes=kinds)
             if not isinstance(decision, CardApproval):
                 return decision
@@ -369,13 +392,14 @@ class ApprovalChannel:
 
     def _submit_one(
         self, request: ApprovalRequest, prompt: str, *, ticket_request: ApprovalRequest | None = None,
-        segment_classes: tuple[str, ...] = (), kind: str | None = None,
-    ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval:
+        segment_classes: tuple[str, ...] = (), kind: str | None = None, workspace: _coder_actions.Workspace | None = None,
+    ) -> tuple[ApprovalTicket, ExecutorContext] | CardApproval | None:
         self.validate()
         hand = self.hand
         selection = hand.selection if hand else None
         if kind is None:
-            kind = hand.workspace.classify(request) if hand else "unknown"
+            kind = workspace.classify(request) if workspace else "unknown"
+        cards_only = self.auto and (kind == "unknown" or "unknown" in segment_classes)
         card_class = kind if selection else _coder.ACTION
         action = None
         policy = None
@@ -421,17 +445,24 @@ class ApprovalChannel:
                 "cwd": request.cwd, "paths": [str(path) for path in action.paths],
                 "mode": mode, "ticket_class": kind, "reason": reason,
             }))
-            with (
-                self.fenced_queue() if self.fenced_queue else nullcontext(self.registry.queue) as queue,
-                policy_scope(policy, approval_actor=self.actor) as requester,
-            ):
-                assert requester is not None
-                decision = queue.submit_typed_request(typed, requester=requester, prompt=prompt, ttl=self.ttl)
+            queue_type = _CardOnlyQueue if cards_only else ApprovalQueue
+            try:
+                with (
+                    self.fenced_queue(queue_type) if self.fenced_queue
+                    else nullcontext(self.registry.card_queue(queue_type)) as queue,
+                    policy_scope(policy, approval_actor=self.actor) as requester,
+                ):
+                    assert requester is not None
+                    decision = queue.submit_typed_request(typed, requester=requester, prompt=prompt, ttl=self.ttl)
+            except _NoMatchingCard:
+                return None
             if isinstance(decision, CardApproval):
                 return decision
             ticket = decision
         else:
             ticket = None
+        if cards_only:
+            return None
         if ticket_request is not None:
             if ticket is not None:
                 self.registry.close(ticket, "Compound command requires a single ticket")
@@ -479,6 +510,9 @@ class ApprovalChannel:
         decision = self._submit(_request.get(), prompt)
         if isinstance(decision, CardApproval):
             return True
+        if decision is None:
+            self._record_outcome(WaitOutcome("auto_denied"))
+            return False
         ticket, executor = decision
         try:
             self.on_waiting()

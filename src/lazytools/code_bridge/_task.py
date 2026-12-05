@@ -102,11 +102,13 @@ class Claim:
             return queue.consume_typed_ticket(approval_id, executor=executor)
 
     @contextmanager
-    def card_queue(self, job_id: str, registry: _registry.Registry) -> Iterator[ApprovalQueue]:
+    def card_queue(
+        self, job_id: str, registry: _registry.Registry, queue_type: type[ApprovalQueue] = ApprovalQueue,
+    ) -> Iterator[ApprovalQueue]:
         with self.service.local_dispatch(
             self.principal, self.task_id, self.token, state="submitted", job_ref=job_id, write=True,
         ) as (store, _):
-            yield registry.queue if registry.path != self.service.path else ApprovalQueue(
+            yield registry.card_queue(queue_type) if registry.path != self.service.path else queue_type(
                 cast(Store, store), action_tiers=_coder.TIERS,
             )
 

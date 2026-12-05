@@ -29,6 +29,7 @@ from typing import Any
 from lazybridge.policy import PolicyError, policy_scope
 
 from lazytools.code_bridge import (
+    _coder_actions,
     _concurrency,
     _credentials,
     _engines,
@@ -885,6 +886,7 @@ def run_job(
                 job_id, claim.task_id if claim else job_id, resolved_cwd, temp_dir, expires,
                 network=launch.policy.network,
             )
+        auto_writer = writer and launch.auto
         channel = _registry.ApprovalChannel(
             approval_registry, job_id, launch.policy.revision, launch.policy.digest,
             ticket_ttl(), poll_seconds(),
@@ -897,6 +899,9 @@ def run_job(
             fenced_consume=partial(claim.consume_approval, registry=approval_registry) if claim else None,
             hand=hand,
             fenced_queue=partial(claim.card_queue, job_id, approval_registry) if claim else None,
+            auto=auto_writer,
+            workspace=_coder_actions.Workspace.capture(resolved_cwd, temp_dir, autonomy=True)
+            if auto_writer and hand is None else None,
         )
         gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if bridge_gated else (),
                           cwd=str(resolved_cwd), temp_dir=temp_arg,

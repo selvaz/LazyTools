@@ -40,6 +40,11 @@ from lazybridge.ext.approval import Rule, TieredGate
 
 from lazytools.code_bridge import _nested
 
+AUTO_WRITER_DENIAL = (
+    "Not covered by auto mode: run each command separately, in the foreground, "
+    "inside the checkout; write files with Write/Edit."
+)
+
 if TYPE_CHECKING:
     from lazybridge.policy import EffectivePolicy
 
@@ -598,7 +603,7 @@ class ClassifiedRule(Rule):
 
 @dataclass
 class RejectionReasonGate:
-    """Add a registry ticket's rejection detail to an otherwise ordinary deny."""
+    """Add the approval channel's denial detail to an otherwise ordinary deny."""
 
     gate: Any
 
@@ -621,6 +626,8 @@ class RejectionReasonGate:
             _wait_outcome.reset(token)
         if decision.action != "deny" or outcome is None:
             return decision
+        if outcome.status == "auto_denied":
+            return replace(decision, message=AUTO_WRITER_DENIAL)
         if outcome.status == "expired":
             message = "Approval ticket expired without a decision; do not retry the same command"
             return replace(decision, message=message)
@@ -679,6 +686,8 @@ class BridgeGate(TieredGate):
     async def _decide(self, request: ApprovalRequest, rule: Rule | None) -> Any:
         if rule is not None and rule.tier == "deny" and rule.arg_pattern == _nested.DENIAL:
             return ApprovalDecision.deny(_nested.DENIAL), None
+        if request.reason and not request.arguments.get("reason"):
+            request = replace(request, arguments={**request.arguments, "reason": request.reason})
         if request.kind == "tool" and request.name == "Bash" and rule is not None:
             label = (
                 f"matched {rule.tier} rule: {rule.arg_pattern}"
@@ -844,6 +853,7 @@ class BridgeGate(TieredGate):
 
 __all__ = [
     "CLASSIFIERS",
+    "AUTO_WRITER_DENIAL",
     "BridgeGate",
     "ClassifiedRule",
     "RejectionReasonGate",

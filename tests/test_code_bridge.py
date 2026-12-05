@@ -276,6 +276,7 @@ def test_lock_is_keyed_on_the_git_repo_root_not_the_literal_cwd(tmp_path, monkey
         task="x",
         root=str(tmp_path),
         db_path=db_path,
+        strict=True,
     )
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_path))
@@ -461,7 +462,8 @@ def test_approval_ticket_approved_lets_the_job_continue(tmp_path, repo, monkeypa
     provision_bridge_approver(registry_path)
 
     thread, box = _run_in_thread(
-        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path
+        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path,
+        strict=True,
     )
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_path))
@@ -488,7 +490,8 @@ def test_approval_ticket_rejected_fails_the_job(tmp_path, repo, monkeypatch, pro
     provision_bridge_approver(registry_path)
 
     thread, box = _run_in_thread(
-        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path
+        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path,
+        strict=True,
     )
     try:
         queue = ApprovalQueue(_registry.registry_store(registry_path))
@@ -518,7 +521,8 @@ def test_approval_ticket_ttl_expiry_fails_the_job_cleanly(tmp_path, repo, monkey
     # No one ever answers: the ticket must expire and the job must fail,
     # not hang.
     result = _jobs.run_job(
-        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path
+        engine_name="codex", cwd=str(repo), task="do a risky thing", root=str(tmp_path), db_path=db_path,
+        strict=True,
     )
 
     assert result.status == "failed"
