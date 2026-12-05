@@ -113,6 +113,9 @@ missing `engine` and any `model`, `effort`, or `tier`. A pipeline refuses
 checks `LAZYTOOLS_PIPELINE_GATE` immediately. A cloud pipeline also needs an
 environment from the bridge repository map or
 `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT`.
+`auto` does not fall back to local after choosing cloud: the same cloud
+refusals apply, including an unmapped pipeline repository or a Claude pipeline.
+A local job with neither `engine` nor `tier` silently uses `tier="basic"`.
 
 Always pass `--title` so the draft PR has an intentional subject. The launch
 returns an id and kind. `delegate-status` always prints JSON and has no
