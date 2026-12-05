@@ -8,6 +8,19 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-05
+
+### Changed
+- Moved the verified LazyTools ref to v0.18.0 (LazyBridge 1.12.0).
+
+### Fixed
+- Preserved Codex rollout usage from failed turns without charging a resumed thread's previous turn again, and reported the actual terminal status for claimed project jobs when result persistence fails.
+- Added end-to-end coverage for claimed local-job usage across bridge status, job listings, and project cost reports.
+- Codex auto-mode jobs now block SSH pushes through runtime-added remotes and direct URLs even when longer user `pushInsteadOf` rules take precedence.
+- Preserve ignored files when a cloud apply fails while recording its worktree ownership marker.
+- Updated documentation install snippets to the verified LazyTools v0.18.0 and LazyBridge 1.12.0 release set.
+- Keep Codex's shell tool available for read-only code reviews and consultations so it can inspect repository files inside the read-only sandbox. Legacy consultations regain native web search, while governed consultations stay offline because governed Codex launches cannot enforce network routes.
+
 ## [0.18.0] - 2026-12-05
 
 ### Added
