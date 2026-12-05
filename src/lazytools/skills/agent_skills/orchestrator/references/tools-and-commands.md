@@ -79,7 +79,7 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 
 - MCP `delegate(...)` and CLI `delegate TASK --repo REPO` return an id and kind (`pipeline` or `job`). `delegate` chooses its own launch mode; `--launch-mode legacy` applies only to `run` and `dispatch`.
 - Refused combinations: strict + cloud; read-only or review profile + cloud; cloud job without an explicit engine or with model/effort/tier; pipeline with model/effort/tier; cloud pipeline writer other than Codex. MCP also requires `allow_cloud=true` for `where=auto|cloud` (including its default) and refuses scoped tasks; the CLI has no `allow_cloud` delegate flag. A pipeline accepts only the `selvaz/LazyTools` origin and requires `LAZYTOOLS_PIPELINE_GATE` to name an existing file.
-- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Use bounded `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]` calls and repeat after `timed_out`. For `kind=pipeline`, poll `pending` / `bridge_pending` regardless of delegate status because it stays `running` while its local writer awaits approval; only `kind=job` exposes `awaiting_approval`.
+- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Use bounded `delegate_wait(delegate_id, kind, timeout=300)` / `delegate-wait --kind K ID --timeout 300` calls. After `timed_out`, check `pending` / `bridge_pending`, then repeat the bounded wait. For `kind=pipeline`, poll `pending` / `bridge_pending` regardless of delegate status because it stays `running` while its local writer awaits approval; only `kind=job` exposes `awaiting_approval`.
 
 ## Single jobs outside a project
 
