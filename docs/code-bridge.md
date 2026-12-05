@@ -1003,12 +1003,14 @@ legacy writer retains its default web access.
 
 The `--cwd` argument must resolve inside the selected confinement root. Root
 precedence is `--root`, `LAZYTOOLS_CODE_ROOT`, the top-level `root` in
-`~/.lazytools/code-bridge.toml`, then the launching directory. A relative
+`~/.lazytools/code-bridge.toml`, then the Git top-level directory containing
+`--cwd`. With this fallback, a relative `--cwd` is resolved from the launching
+directory, and a `--cwd` outside a Git working tree is rejected. When `--cwd`
+is omitted, the fallback is the launching directory itself. A relative
 configured root is resolved beside the configuration file. The top-level
 `root` is a workspace setting, read separately from the `[concurrency]` table
-(`load_workspace` versus `load_config`). A confinement error
-reports the selected root and whether it came from the flag, environment,
-configuration, or current working directory. The compiled profile controls
+(`load_workspace` versus `load_config`). A confinement error reports the
+selected root and its source. The compiled profile controls
 native reads, writes, shell and web exposure. The coder hand and typed ticket
 queue handle requests that reach the bridge's approval gate.
 The legacy mode label indicates that runtime confinement has not been verified.

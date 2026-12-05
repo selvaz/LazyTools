@@ -1782,7 +1782,7 @@ def routed(tmp_path, monkeypatch):
     monkeypatch.setattr(_routing, "read_readings", lambda: {"codex": reading("codex"), "claude_code": reading("claude_code")})
     repo = tmp_path / "rrepo"
     repo.mkdir()
-    (repo / ".git").mkdir()
+    _git(repo, "init", "-q")
     return repo, tmp_path / "route.sqlite"
 
 
@@ -1801,6 +1801,14 @@ def test_route_where_auto_shows_the_decision_and_why(routed, capsys, monkeypatch
     assert "placement: local (requested auto)" in capsys.readouterr().out
     assert cli.main(["route", "--tier", "writing", "--cwd", str(repo), "--db", str(db)]) == 0  # no --where: unchanged
     assert "placement" not in capsys.readouterr().out
+
+
+def test_route_root_falls_back_to_shell_cwd_without_cwd_arg(routed, monkeypatch):
+    repo, db = routed
+    monkeypatch.chdir(repo.parent)
+    monkeypatch.delenv("LAZYTOOLS_CODE_ROOT", raising=False)
+
+    assert cli.main(["route", "--tier", "writing", "--where", "local", "--db", str(db)]) == 0
 
 
 # --------------------------------------------------------------------------- #

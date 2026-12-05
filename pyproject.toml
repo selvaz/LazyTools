@@ -76,8 +76,9 @@ charts     = ["matplotlib>=3.8,<4.0"]
 # ecosystem/compatibility.toml.
 web        = ["lazycrawler @ git+https://github.com/selvaz/LazyCrawler.git@v0.19.9"]
 # ``mcp`` is included so the real-SDK integration tests (loop-affinity
-# regression coverage) run in CI instead of silently skipping.
-test       = ["pytest>=7.0", "pytest-asyncio>=0.23", "pytest-cov>=4.0", "pytest-timeout", "httpx>=0.27,<1.0", "mcp>=1.0,<3", "ruff>=0.6", "mypy>=1.10", "hatchling>=1.0"]
+# regression coverage) run in CI instead of silently skipping. Pipeline tests
+# exercise Claude SDK options against the same dependency as the engines extra.
+test       = ["pytest>=7.0", "pytest-asyncio>=0.23", "pytest-cov>=4.0", "pytest-timeout", "httpx>=0.27,<1.0", "mcp>=1.0,<3", "ruff>=0.6", "mypy>=1.10", "hatchling>=1.0", "lazybridge[claude-code]>=1.12.0,<2.0"]
 # Documentation-site build (mkdocs). Named ``site`` to avoid clashing with the
 # document-reading ``docs`` extra above.
 site       = ["mkdocs-material>=9.5,<10.0", "mkdocstrings[python]>=0.24,<1.0", "mkdocs-llmstxt>=0.3,<1.0", "pymdown-extensions>=10.0,<11.0"]
@@ -93,6 +94,7 @@ lazytools-orchestration-mcp = "lazytools.mcp_server.__main__:orchestration_main"
 # run_in_background, with approvals filed to a durable ticket queue instead
 # of blocking a synchronous MCP call. See docs/code-bridge.md.
 lazytools-code-bridge = "lazytools.code_bridge.cli:main"
+lazytools-pipeline = "lazytools.pipeline.run:main"
 lazytools-ecosystem-sync = "lazytools.ecosystem_sync.cli:main"
 # Project-layer verbs; close-task closes a contract-backed task with evidence.
 lazytools-projects = "lazytools.projects.cli:main"
