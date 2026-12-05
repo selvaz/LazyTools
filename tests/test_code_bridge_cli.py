@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from argparse import Namespace
+
+import pytest
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _store, cli
@@ -642,22 +645,56 @@ def test_environment_root_beats_config_root(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
 
 
-def test_root_falls_back_to_launch_cwd(tmp_path, monkeypatch, capsys):
-    import lazytools.code_bridge.cli as cli
-
+@pytest.mark.parametrize("cwd_kind", ["repo", "subdirectory", "relative subdirectory"])
+def test_root_falls_back_to_git_root_of_cwd(tmp_path, monkeypatch, cwd_kind):
     repo = tmp_path / "repo"
-    repo.mkdir()
-    config = tmp_path / "code-bridge.toml"
-    config.write_text("")
-    monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_CONFIG", str(config))
+    subdirectory = repo / "subdir"
+    subdirectory.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    launch_dir = tmp_path / "launch"
+    launch_dir.mkdir()
+    monkeypatch.chdir(launch_dir)
     monkeypatch.delenv("LAZYTOOLS_CODE_ROOT", raising=False)
-    monkeypatch.chdir(tmp_path)
+    cwd = repo if cwd_kind == "repo" else subdirectory
+    cwd_arg = "../repo/subdir" if cwd_kind == "relative subdirectory" else str(cwd)
     seen: dict = {}
     monkeypatch.setattr(cli, "_spawn_detached", lambda argv, log: seen.setdefault("argv", argv) and 1)
 
-    assert main(["run", "--detach", "--engine", "codex", "--cwd", str(repo), "--task", "x"]) == 0
-    assert seen["argv"][seen["argv"].index("--root") + 1] == str(tmp_path)
-    capsys.readouterr()
+    assert main(["run", "--detach", "--engine", "codex", "--cwd", cwd_arg, "--task", "x"]) == 0
+    assert seen["argv"][seen["argv"].index("--root") + 1] == str(repo)
+    assert seen["argv"][seen["argv"].index("--cwd") + 1] == str(cwd)
+
+
+def test_root_fallback_refuses_non_git_cwd(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "not-a-repo"
+    target.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LAZYTOOLS_CODE_ROOT", raising=False)
+
+    assert main(["run", "--engine", "codex", "--cwd", target.name, "--task", "x"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: --cwd must name a directory in a Git repository: {target.name!r}")
+    assert err.count("\n") == 1
+
+
+def test_root_falls_back_to_launch_cwd_without_cwd_arg(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    launch_dir = repo / "subdir"
+    launch_dir.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(launch_dir)
+    monkeypatch.delenv("LAZYTOOLS_CODE_ROOT", raising=False)
+
+    args = Namespace(root=None, cwd=None)
+    assert cli._configure_run_root(args) is None
+    assert args.root == str(launch_dir)
+    assert args.root_source == "cwd"
+
+    args = Namespace(root=None, cwd=".")
+    assert cli._configure_run_root(args) is None
+    assert args.root == str(repo)
+    error = ValueError("repo_path 'outside' is outside the allowed root 'root'")
+    assert "root from git root of --cwd" in cli._root_error(args, error)
 
 
 def test_root_error_is_one_plain_actionable_line(tmp_path, monkeypatch, capsys):

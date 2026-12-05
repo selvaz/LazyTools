@@ -299,7 +299,6 @@ def cloud(tmp_path, monkeypatch):
     origin.parent.mkdir(parents=True)
     _git(tmp_path, "init", "-q", "--bare", str(origin))
     _git(repo, "remote", "add", "origin", origin.as_posix())
-    _git(repo, "push", "-q", "origin", "main")
     bridge = repo / ".bridge"
     bridge.mkdir()
     (bridge / "cloud-preflight.json").write_text(json.dumps({
@@ -312,7 +311,9 @@ def cloud(tmp_path, monkeypatch):
     }), encoding="utf-8")
     _git(repo, "add", ".bridge/cloud-preflight.json")
     _git(repo, "commit", "-q", "-m", "cloud manifest")
-    _git(repo, "push", "-q", "origin", "main")
+    # Seed the local origin and its tracking ref in runners that disable pushes.
+    _git(origin, "fetch", "-q", repo.as_posix(), "refs/heads/main:refs/heads/main")
+    _git(repo, "fetch", "-q", "origin")
 
     with open(os.environ[_concurrency.CONFIG_ENV], "a", encoding="utf-8") as fh:
         fh.write('\n[cloud.codex.envs]\n"acme/widgets" = "env_widgets"\n')

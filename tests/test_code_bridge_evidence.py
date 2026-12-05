@@ -109,6 +109,14 @@ def test_invalid_timeout_refused_in_parent(tmp_path, monkeypatch, capsys, detach
     assert "--timeout" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag,value", [("--max-turns", "0"), ("--max-continuations", "-1"), ("--max-wall", "nan")])
+def test_invalid_run_limits_refused_before_root_resolution(tmp_path, monkeypatch, capsys, flag, value):
+    monkeypatch.setattr(cli, "_configure_run_root", lambda args: pytest.fail("resolved root"))
+
+    assert cli.main(["run", "--engine", "codex", "--cwd", str(tmp_path), "--task", "x", flag, value]) == 2
+    assert capsys.readouterr().err.startswith(f"error: {flag} must")
+
+
 @pytest.mark.parametrize("mode", ["error", "raise", "interrupt", "write_failure"])
 def test_unfinished_job_has_unchanged_head_dirty_evidence(tmp_path, repo, monkeypatch, mode):
     script = fakes.install(monkeypatch)
