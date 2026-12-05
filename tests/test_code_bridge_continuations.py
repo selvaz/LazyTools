@@ -13,7 +13,7 @@ import pytest
 from lazybridge import Envelope
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _concurrency, _jobs, _lockfile, _progress, _store, cli
+from lazytools.code_bridge import _concurrency, _jobs, _lockfile, _progress, _store, _turn_cleanup, cli
 
 
 def git(repo, *args):
@@ -482,6 +482,56 @@ def test_timed_out_engine_subprocess_is_dead_before_continuation(workspace, monk
     assert result.status == "done"
     assert len(calls) == 2
     assert processes[0].returncode is not None
+
+
+@pytest.mark.parametrize("waits_on_pipes", [False, True])
+def test_failed_job_reaps_exited_engine_descendants_and_releases_lock(workspace, monkeypatch, waits_on_pipes):
+    events = []
+    pipes_closed = asyncio.Event()
+    db = workspace.parent / "jobs.sqlite"
+    lock = _lockfile.JobLock(_store.locks_dir(db), workspace.resolve())
+
+    class Job:
+        def attach_and_resume(self, pid):
+            assert pid == 4242
+            events.append("attached")
+
+        def close(self):
+            events.append("tree stopped")
+
+    def close_pipes():
+        events.append("pipes closed")
+        pipes_closed.set()
+
+    transport = SimpleNamespace(get_pid=lambda: 4242, get_returncode=lambda: 0, close=close_pipes)
+    monkeypatch.setattr(_turn_cleanup, "_WINDOWS", True)
+    monkeypatch.setattr(_turn_cleanup, "WindowsProbeJob", Job)
+    original = _turn_cleanup.TurnCleanup.__aenter__
+
+    async def spawn(*args, **kwargs):
+        assert kwargs["creationflags"] & 4  # attached before any descendant can start
+        return transport, object()
+
+    async def enter(cleanup):
+        monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", spawn)
+        return await original(cleanup)
+
+    async def turn(engine, *args, **kwargs):
+        engine.finish_turn()
+        await asyncio.get_running_loop().subprocess_exec()
+        if waits_on_pipes:
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await pipes_closed.wait()
+        return Envelope.error_envelope(RuntimeError("engine failed"))
+
+    monkeypatch.setattr(_turn_cleanup.TurnCleanup, "__aenter__", enter)
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace, timeout=0.25)
+    assert result.status == "failed"
+    assert events == ["attached", "tree stopped", "pipes closed"]
+    assert not lock.path.exists()
 
 
 def test_late_cancellation_ticket_is_closed_before_continuation(workspace, monkeypatch):

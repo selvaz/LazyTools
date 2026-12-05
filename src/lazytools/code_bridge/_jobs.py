@@ -42,7 +42,7 @@ from lazytools.code_bridge import (
     _usage,
 )
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
-from lazytools.code_bridge._lockfile import JobLock
+from lazytools.code_bridge._lockfile import JobLock, LockHeld
 from lazytools.code_bridge._policy import NATIVE_READ_RULES
 from lazytools.code_bridge._review_choice import choose_reviewer
 from lazytools.code_bridge._review_tools import review_tools
@@ -559,18 +559,44 @@ def run_job(
             writer_native_id=writer_native_id, reviewer_native_id=native_id,
         ).refusal_reason
 
-    lock = JobLock(_store.locks_dir(db_path), _git_repo_root(resolved_cwd))
-    stale_job_id = lock.acquire(job_id)  # raises LockHeld -- job_id was reported but nothing else is recorded
+    def terminal_owner(owner_id: str) -> dict[str, Any] | None:
+        job = registry.find(owner_id)
+        return job if job and job.get("job_id") == owner_id and job.get("status") in _store.TERMINAL_STATUSES else None
 
-    if wait_for_slot:
-        record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid(), approval_mode=launch.approval_mode)
+    def lock_owner_alive(owner: dict[str, Any]) -> bool:
+        pid = owner.get("pid")
+        if type(pid) is not int or pid <= 0:
+            return False
+        owner_id = str(owner.get("job_id", "?"))
+        job = terminal_owner(owner_id)
+        identity = owner.get("process_start_time")
+        if job and identity is None:
+            meta = _store.read_meta(store, owner_id) or {}
+            if meta.get("pid") == pid:
+                identity = meta.get("started_at")
+        alive = not _lockfile.process_has_exited(pid, identity) if identity else _lockfile._pid_alive(pid)
+        if job:
+            terminal_lock = LockHeld(lock.cwd, pid, owner_id, status=job["status"])
+            if alive:
+                raise terminal_lock
+            print(f"{terminal_lock} Reclaiming stale lock.", file=sys.stderr, flush=True)
+        return alive
+
+    lock = JobLock(_store.locks_dir(db_path), _git_repo_root(resolved_cwd), owner_alive=lock_owner_alive)
+    started_at = None
+    with suppress(ProcessLookupError):
+        started_at = _lockfile.process_start_time(os.getpid())
+    stale_job_id = lock.acquire(job_id, metadata={"process_start_time": started_at})
 
     # Engine slot AFTER the repo lock: the repo lock never waits (it raises),
     # so a job queued here cannot deadlock against one holding a slot. Taken
     # after a waiting launch has been recorded as queued.
-    store_path = (db_path or _store.default_db_path()).expanduser().resolve()
-    approval_registry = _registry.Registry(store, registry_db)
     try:
+        if wait_for_slot:
+            record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid(),
+                          approval_mode=launch.approval_mode)
+        store_path = (db_path or _store.default_db_path()).expanduser().resolve()
+        approval_registry = _registry.Registry(store, registry_db)
         slot_config = _concurrency.load_config()
         slot = _concurrency.EngineSlot(
             engine_name, slot_config.limits.get(engine_name), slot_config.slot_dir, db_path=store_path
@@ -578,14 +604,16 @@ def run_job(
         slot.acquire(job_id, wait=wait_for_slot, on_wait=on_slot_wait,
                      deadline=None if max_wall is None else wall_started + max_wall)
     except BaseException as exc:
-        if wait_for_slot:
-            reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
-            now = time.time()
-            meta = _store.read_meta(store, job_id) or {}
-            meta.update({"updated_at": now, "completed_at": now})
-            _store.write_meta(store, job_id, meta)
-            registry.write(job_id, task, tool_name=engine_name, status="failed", error=reason)
-        lock.release()
+        try:
+            if wait_for_slot:
+                reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
+                now = time.time()
+                meta = _store.read_meta(store, job_id) or {}
+                meta.update({"updated_at": now, "completed_at": now})
+                _store.write_meta(store, job_id, meta)
+                registry.write(job_id, task, tool_name=engine_name, status="failed", error=reason)
+        finally:
+            lock.release()
         raise
 
     # Everything from here on holds the lock; a single `finally` at the
@@ -794,6 +822,7 @@ def run_job(
                 "head_at_start": head_at_start,
                 **({"head_at_start_error": head_at_start_error} if head_at_start_error is not None else {}),
                 "pid": os.getpid(),
+                "started_at": started_at,
                 "owns_process_group": _owns_process_group(),
                 "created_at": now,
                 "updated_at": now,
@@ -978,16 +1007,21 @@ def run_job(
                 started = time.time()
                 wall_expired = False
                 turn_limit = min(timeout, remaining) if remaining is not None else timeout
-                deadline = asyncio.timeout(turn_limit)
                 gate.accepting = channel.accepting = True
+
+                async def engine_turn(turn_prompt: str) -> Any:
+                    async with _watch_claim(claim, job_id):
+                        with policy_scope(launch.policy if launch.mode == "governed" else None):
+                            return await _run_agent(engine, turn_prompt, agent_name, **agent_options)
+
                 async with TurnCleanup() as cleanup:
                     try:
-                        async with deadline, _watch_claim(claim, job_id):
-                            with policy_scope(launch.policy if launch.mode == "governed" else None):
-                                env = await _run_agent(engine, prompt, agent_name, **agent_options)
-                    except TimeoutError as exc:
-                        wall_expired = deadline.expired() and remaining is not None and remaining <= timeout
-                        env = Envelope.error_envelope(exc)
+                        active_turn = asyncio.create_task(engine_turn(prompt))
+                        done, _ = await asyncio.wait({active_turn}, timeout=turn_limit)
+                        if not done:
+                            wall_expired = remaining is not None and remaining <= timeout
+                            raise TimeoutError("turn deadline reached")
+                        env = active_turn.result()
                     except Exception as exc:
                         env = Envelope.error_envelope(exc)
                     finally:
@@ -1132,9 +1166,13 @@ def run_job(
         try:
             approval_registry.revoke_coder_hand(job_id)
         finally:
-            _tempdir.remove_job_temp_dir(temp_dir)
-            slot.release()
-            lock.release()
+            try:
+                _tempdir.remove_job_temp_dir(temp_dir)
+            finally:
+                try:
+                    slot.release()
+                finally:
+                    lock.release()
 
 
 def _mark_slot_interrupted(

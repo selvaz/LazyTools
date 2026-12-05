@@ -1186,6 +1186,20 @@ def _kill_process_tree(pid: int, *, owns_group: bool = False) -> None:
         # Group-kill only a group the job verifiably owns (it led its own session);
         # a pipeline leader's group also holds its peers (e.g. `tee`).
         if owns_group and group == pid:
+            if os.getsid(pid) == pid:
+                # Each turn uses a child process group inside this private
+                # session. Stop those groups before stopping the worker.
+                with suppress(OSError, subprocess.SubprocessError):
+                    result = subprocess.run(["ps", "-e", "-o", "pid="], capture_output=True,
+                                            text=True, timeout=2, check=True)
+                    groups = set()
+                    for child in map(int, result.stdout.split()):
+                        with suppress(ProcessLookupError):
+                            if os.getsid(child) == pid:
+                                groups.add(os.getpgid(child))
+                    for child_group in groups - {group}:
+                        with suppress(ProcessLookupError):
+                            os.killpg(child_group, signal.SIGKILL)
             os.killpg(group, signal.SIGKILL)
             return
     except ProcessLookupError:

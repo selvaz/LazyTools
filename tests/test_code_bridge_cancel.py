@@ -46,6 +46,34 @@ def test_cancel_terminal_is_noop(tmp_path, monkeypatch, capsys, status):
     assert _jobs.find_job(store, registry, "cancel-this-job") == before
 
 
+@pytest.mark.parametrize("owner", ["live", "gone", "reused", "unknown"])
+def test_run_reports_terminal_lock_and_reclaims_only_stale_identity(tmp_path, monkeypatch, capsys, owner):
+    db, repo, store, registry = job_record(tmp_path, status="failed")
+    old = _jobs.find_job(store, registry, "cancel-this-job")
+    lock = _lockfile.JobLock(_store.locks_dir(db), repo.resolve())
+    lock.acquire(old["job_id"], metadata={"pid": 4242, "process_start_time": "original"})
+
+    def started(pid):
+        if pid != 4242:
+            return "new job"
+        if owner == "gone":
+            raise ProcessLookupError(pid)
+        return {"live": "original", "reused": "different process", "unknown": None}[owner]
+
+    monkeypatch.setattr(_lockfile, "process_start_time", started)
+    monkeypatch.setattr(cli, "_kill_process_tree", lambda *a, **kw: pytest.fail("run killed a process"))
+    monkeypatch.setenv("LAZYBRIDGE_SESSIONS_FILE", str(tmp_path / "sessions.json"))
+    fakes.install(monkeypatch)
+    stale = owner in {"gone", "reused"}
+    args = ["run", "--engine", "codex", "--cwd", str(repo), "--root", str(tmp_path), "--task", "next", "--db", str(db)]
+    assert cli.main(args) == (0 if stale else 2)
+    diagnostic = capsys.readouterr().err
+    assert "terminal job cancel-this-job (pid 4242, state failed)" in diagnostic
+    assert ("Reclaiming stale lock" in diagnostic) == stale
+    assert lock.path.exists() == (not stale)
+    assert _jobs.find_job(store, registry, old["job_id"]) == old
+
+
 @pytest.mark.parametrize("refreshed", [False, True])
 def test_cancel_rechecks_the_heartbeat_before_killing_a_worker(tmp_path, monkeypatch, refreshed):
     db, _, store, registry = job_record(tmp_path)
@@ -365,6 +393,7 @@ def test_posix_killer_targets_private_group_or_pid_fallback(monkeypatch, group, 
         "os",
         SimpleNamespace(
             getpgid=lambda pid: group,
+            getsid=lambda pid: 123,
             killpg=lambda pgid, sig: calls.append(("group", pgid, sig)),
             kill=lambda pid, sig: calls.append(("pid", pid, sig)),
         ),
@@ -372,6 +401,20 @@ def test_posix_killer_targets_private_group_or_pid_fallback(monkeypatch, group, 
     # owns_group=False is a shell pipeline leader: pgid == pid but peers share it.
     cli._kill_process_tree(4242, owns_group=owns_group)
     assert calls == [(expected, 4242, 9)]
+
+
+def test_posix_cancel_kills_turn_groups_in_the_private_worker_session(monkeypatch):
+    killed = []
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(cli, "signal", SimpleNamespace(SIGKILL=9))
+    monkeypatch.setattr(cli, "os", SimpleNamespace(
+        getpgid=lambda pid: pid,
+        getsid=lambda pid: {10: 10, 11: 10, 20: 20}[pid],
+        killpg=lambda pgid, sig: killed.append(pgid),
+    ))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="10\n11\n20\n"))
+    cli._kill_process_tree(10, owns_group=True)
+    assert killed == [11, 10]
 
 
 @pytest.mark.parametrize(

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,14 +28,16 @@ from typing import Any
 class LockHeld(RuntimeError):
     """Another live process already holds the lock for this ``cwd``."""
 
-    def __init__(self, cwd: Path, pid: int, job_id: str) -> None:
+    def __init__(self, cwd: Path, pid: int, job_id: str, *, status: str | None = None) -> None:
         self.cwd = cwd
         self.pid = pid
         self.job_id = job_id
-        super().__init__(
-            f"a job is already running in {cwd} (job {job_id}, pid {pid}). "
-            "Only one `run` at a time per repository."
-        )
+        if status:
+            message = f"repository lock in {cwd} is held by terminal job {job_id} (pid {pid}, state {status})."
+        else:
+            message = (f"a job is already running in {cwd} (job {job_id}, pid {pid}). "
+                       "Only one `run` at a time per repository.")
+        super().__init__(message)
 
 
 def _windows_kernel32() -> Any:
@@ -93,11 +95,11 @@ def _pid_alive(pid: int) -> bool:
         STILL_ACTIVE = 259
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False
+            return ctypes.get_last_error() != 87  # Only ERROR_INVALID_PARAMETER proves absence.
         try:
             exit_code = wintypes.DWORD(0)
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return False  # couldn't determine -- treat as not reliably alive
+                return True  # Unknown liveness must not cause lock reclamation.
             return exit_code.value == STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)
@@ -167,24 +169,51 @@ def _lock_key(cwd: Path) -> str:
     return hashlib.sha256(str(cwd).encode()).hexdigest()[:16]
 
 
+@contextlib.contextmanager
+def file_guard(path: Path, timeout: float = 30.0) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            deadline = time.monotonic() + timeout
+            while True:
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"could not lock {path} within {timeout:g}s") from None
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+
 @dataclass
 class JobLock:
-    """A reclaimable, per-``cwd`` exclusive lock.
-
-    Known accepted race: the "does the lock file already exist" check and a
-    stale reclaim's replace are two separate steps, not one atomic
-    operation -- two processes racing to acquire the SAME stale lock at the
-    SAME instant could both decide to reclaim it. Given this bridge's actual
-    use (a human-driven Claude Code session launching at most a handful of
-    `run`s a day per repository), this is a theoretical gap, not a practical
-    one; a stricter fix would need a real cross-process mutex (e.g. a
-    Windows named mutex), which is more than this single-user tool needs.
-    """
+    """A reclaimable, per-``cwd`` exclusive lock."""
 
     lock_dir: Path
     cwd: Path
     _path: Path | None = None
     owner_alive: Callable[[dict[str, Any]], bool] | None = None
+    _owner_token: str | None = None
 
     @property
     def path(self) -> Path:
@@ -200,63 +229,45 @@ class JobLock:
         leaving it stuck at ``running``/``awaiting_approval`` forever), or
         ``None`` for an uncontended acquire.
         """
-        self.lock_dir.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(
-            {"pid": os.getpid(), "job_id": job_id, "cwd": str(self.cwd), "started_at": time.time(), **(metadata or {})}
-        ).encode()
-        # Written COMPLETE to a private temp file first, then linked/renamed
-        # into place -- never created empty at `self.path` and filled in
-        # after. The previous version did `os.open(path, O_CREAT|O_EXCL)`
-        # then a separate `os.write`: a second process racing `acquire()` in
-        # that window could read the file back empty, find no live pid in
-        # it, and "reclaim" a lock that was never actually abandoned. Found
-        # by Codex review.
-        tmp = self.lock_dir / f".tmp-{os.getpid()}-{uuid.uuid4().hex}"
-        tmp.write_bytes(payload)
-        try:
-            # os.link: atomic "create this path if, and only if, it doesn't
-            # already exist" -- same existence-check semantics as the old
-            # O_EXCL open, but the content linked in is already complete
-            # (the SAME inode `tmp` just wrote), so there is no window where
-            # `self.path` exists but is still empty.
-            try:
-                os.link(str(tmp), str(self.path))
-            except FileExistsError:
-                pass
-            else:
-                return None  # fresh, uncontended acquire
-
+        with file_guard(self.path.with_suffix(".guard")):
             existing: dict = {}
-            with contextlib.suppress(OSError, ValueError):
-                existing = json.loads(self.path.read_text())
+            with contextlib.suppress(FileNotFoundError, ValueError):
+                existing = json.loads(self.path.read_text(encoding="utf-8"))
             pid = existing.get("pid")
-            alive = self.owner_alive(existing) if self.owner_alive else isinstance(pid, int) and _pid_alive(pid)
+            alive = (
+                self.owner_alive(existing) if self.owner_alive and existing
+                else isinstance(pid, int) and _pid_alive(pid)
+            )
             if alive and isinstance(pid, int):
                 raise LockHeld(self.cwd, pid, str(existing.get("job_id", "?")))
 
-            # Stale: the pid that wrote it is gone. Reclaim via an atomic
-            # rename of the SAME already-fully-written tmp file -- not a
-            # second create, so there is still no empty-content window.
-            os.replace(str(tmp), str(self.path))
+            token = uuid.uuid4().hex
+            tmp = self.lock_dir / f".tmp-{os.getpid()}-{token}"
+            payload = {"pid": os.getpid(), "job_id": job_id, "cwd": str(self.cwd), "started_at": time.time(),
+                       **(metadata or {}), "owner_token": token}
+            try:
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                # Preserve compatibility with older readers: publish only a complete lock record.
+                if self.path.exists():
+                    tmp.replace(self.path)
+                else:
+                    os.link(tmp, self.path)
+                self._owner_token = token
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
             stale_job_id = existing.get("job_id")
             return str(stale_job_id) if stale_job_id and stale_job_id != job_id else None
-        finally:
-            # Harmless if `tmp` was already consumed by `os.replace` above
-            # (unlink on a gone path is just suppressed), and necessary if
-            # the fast path linked it (two directory entries, same inode --
-            # only `self.path` should remain) or if a live-owner check
-            # raised `LockHeld` (the orphaned tmp must not leak).
-            with contextlib.suppress(OSError):
-                tmp.unlink()
 
     def release(self) -> None:
-        """Remove the lock, but only if THIS process still owns it."""
-        current: dict = {}
-        with contextlib.suppress(OSError, ValueError):
-            current = json.loads(self.path.read_text())
-        if current.get("pid") == os.getpid():
-            with contextlib.suppress(OSError):
+        """Remove the lock if this acquisition still owns it."""
+        if self._owner_token is None:
+            return
+        with file_guard(self.path.with_suffix(".guard")), contextlib.suppress(OSError, ValueError):
+            current = json.loads(self.path.read_text(encoding="utf-8"))
+            if current.get("pid") == os.getpid() and current.get("owner_token") == self._owner_token:
                 self.path.unlink()
+                self._owner_token = None
 
 
 __all__ = ["JobLock", "LockHeld"]

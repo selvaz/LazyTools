@@ -390,6 +390,8 @@ def test_stale_lock_from_a_dead_pid_is_reclaimed(tmp_path, repo, monkeypatch):
 
     on_disk = json.loads(fresh.path.read_text())
     assert on_disk["job_id"] == "new-job"
+    stale.release()
+    assert fresh.path.is_file()  # A previous owner in this process cannot release the new acquisition.
     fresh.release()
 
 
