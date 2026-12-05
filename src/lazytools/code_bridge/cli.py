@@ -2633,8 +2633,8 @@ def build_parser() -> argparse.ArgumentParser:
     lease.add_argument("--lease-minutes", type=int, metavar="N", help="Set the renewed lease in minutes.")
     dispatch_p.add_argument("--stale-minutes", type=int, default=_dispatch.DEFAULT_STALE_MINUTES, metavar="N",
                             help="Stop running jobs with no engine activity for this many minutes (default 10).")
-    dispatch_p.add_argument("--launch-mode", choices=("auto", "governed", "legacy"), default=None,
-                            help="Passed to every task's run (default: the run default).")
+    dispatch_p.add_argument("--launch-mode", choices=_launch.MODES, default=None,
+                            help="Passed to each local task's run. " + _launch.MODE_HELP)
     dispatch_p.add_argument("--json", action="store_true",
                             help="Print one JSON event per line with the keys wait-any events carry.")
     dispatch_p.add_argument("--land", action="store_true",
@@ -2801,7 +2801,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--launch-mode",
         choices=_launch.MODES,
         default="auto",
-        help="Governed requires matching release evidence. Legacy explicitly allows an ungoverned launch.",
+        help=_launch.MODE_HELP,
     )
     run_p.add_argument("--task-id", help="Projects task ID: for a local launch paired with --claim-token; "
                        "a cloud job only records it.")

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from lazytools.code_bridge import _nested, _usage
+from lazytools.code_bridge._launch import BRIDGE_GATED
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from lazybridge.engines.coding import ApprovalGate
@@ -350,7 +351,7 @@ def build_codex_engine(
     config = replace(config, codex=replace(
         config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell or launch.auto else "never",
         web_search=native["web_search"], writable_roots=writable_roots,
-        preapprove_dynamic_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
+        preapprove_dynamic_tools=launch.mode == BRIDGE_GATED and launch.policy.profile == "read",
     ))
     client: CodexAppServerClient
     if launch.report is not None:
@@ -409,7 +410,7 @@ def build_claude_engine(
     permissions = launch.compiled["settings"]["permissions"]
     extra = [name for name in permissions["allow"] if name in {"Write", "Edit"}]
     denied = set(permissions["deny"])
-    if launch.mode == "ungoverned-legacy" and "shell" in launch.policy.tool_classes:
+    if launch.mode == BRIDGE_GATED and "shell" in launch.policy.tool_classes:
         extra.append("Bash")
         denied.remove("Bash")
     writable = "edit" in launch.policy.tool_classes
@@ -429,7 +430,7 @@ def build_claude_engine(
     config = CodingAgentConfig(
         claude=replace(
             claude,
-            preapprove_application_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
+            preapprove_application_tools=launch.mode == BRIDGE_GATED and launch.policy.profile == "read",
             extra_tools=tuple(extra),
             disallowed_tools=tuple(sorted(denied.union(claude.disallowed_tools))),
             ask_tools=ask,

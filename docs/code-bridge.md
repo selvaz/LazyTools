@@ -986,8 +986,8 @@ local execution requires a policy release.
 ## What is gated, and how
 
 When the policy grants web access, Claude Code exposes `WebSearch` and
-`WebFetch`, and Codex uses live web search. In ungoverned legacy mode the
-legacy writer retains its default web access.
+`WebFetch`, and Codex uses live web search. Bridge-gated writers using the
+default profile have web access unless the caller selects `--network off`.
 
 The `--cwd` argument must resolve inside the selected confinement root. Root
 precedence is `--root`, `LAZYTOOLS_CODE_ROOT`, the top-level `root` in
@@ -1001,7 +1001,9 @@ configured root is resolved beside the configuration file. The top-level
 selected root and its source. The compiled profile controls
 native reads, writes, shell and web exposure. The coder hand and typed ticket
 queue handle requests that reach the bridge's approval gate.
-The legacy mode label indicates that runtime confinement has not been verified.
+The `bridge-gated` label identifies jobs using bridge approvals without a
+verified runtime release report. Projects task claims and the `auto` or
+`strict` approval setting are independent of this label.
 
 ### Operator credentials
 
@@ -1069,7 +1071,7 @@ Local jobs resolve and compile LazyBridge's `read`, `edit`, or
 map to `edit-and-run` and `read`. Intentional reviews use `read` even
 when the caller supplies writer options. Claude exposes its repo read tools
 and Codex uses read-only sandbox settings with escalations disabled. In
-ungoverned legacy mode both engines get `review_command` for repository Git
+bridge-gated mode both engines get `review_command` for repository Git
 reads and `review_read_file` for workspace text files. GitHub PR reads use the
 repository's origin and require network access. Legacy profile names keep
 that access by default, and callers can select `--network off`.
@@ -1077,10 +1079,11 @@ that access by default, and callers can select `--network off`.
 `--launch-mode governed` requires matching runtime release evidence.
 Configure it through `LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT` or
 `LAZYTOOLS_CODE_BRIDGE_CLAUDE_RELEASE_REPORT`. The default `auto` uses
-governed mode when eligible. Without a configured report it accepts the
-legacy profile names as ungoverned migration inputs. A configured but
-ineligible report causes a refusal. Pass `--launch-mode legacy` to select
-the explicitly ungoverned path. The job records its launch mode, requested
+governed mode when eligible. Without a configured report, `auto` accepts
+`--profile default` and `--profile review` in bridge-gated mode. A configured
+but ineligible report causes a refusal. Use `--launch-mode bridge-gated` to
+select bridge approvals explicitly. The `legacy` option and stored
+`ungoverned-legacy` bindings continue to work. The job records its launch mode, requested
 network, effective profile, policy revision and digest, and release receipt
 when applicable. An operator can select a profile document with
 `LAZYTOOLS_CODE_BRIDGE_PROFILES`. Each continuation checks the same binding.

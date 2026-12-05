@@ -107,7 +107,7 @@ def test_cli_detach_uses_typed_registry_across_processes(subprocess_bridge, monk
     )
     assert code == 0, err
     launch = json.loads(out)
-    assert (launch["profile"], launch["launch_mode"], launch["network"]) == ("edit-and-run", "ungoverned-legacy", "on")
+    assert (launch["profile"], launch["launch_mode"], launch["network"]) == ("edit-and-run", "bridge-gated", "on")
     job = launch["job_id"]
     if isolated:
         assert launch["registry_db"] == str(expected_registry)
@@ -147,11 +147,38 @@ def test_cli_detach_uses_typed_registry_across_processes(subprocess_bridge, monk
     ticket = ApprovalQueue(_registry.registry_store(expected_registry)).get_ticket(ticket_id)
     assert ticket.request.digest == pending[0]["action_digest"]
     assert ticket.request.payload["policy_digest"] == metadata["policy_digest"]
+    assert ticket.request.payload["reason"] == pending[0]["reason"]
     assert ticket.status == ("approved" if decision == "approve" else "rejected")
     assert ticket.decision.decider == "owner"
     assert "Test operator decision" in ticket.decision.reason
     assert (ticket.consumed_at is not None) == (decision == "approve")
     assert _store.build_approval_queue(store).get_ticket(ticket_id) is None
+
+
+def test_bridge_gated_mode_accepts_saved_bindings_without_relaxing_policy_checks(tmp_path):
+    launch = _launch.resolve_launch("claude", tmp_path, "default", None, "bridge-gated")
+    assert launch.mode == "bridge-gated"
+    assert launch.approval_mode == "auto"
+    assert launch.binding() == _launch.resolve_launch("claude", tmp_path, "default", None, "legacy").binding()
+    assert launch.binding() == _launch.resolve_launch("claude", tmp_path, "default", None, "auto").binding()
+    binding = {**launch.binding(), "cwd": str(tmp_path)}
+    saved = {**binding, "launch_mode": "ungoverned-legacy"}
+    store = _store.build_store(tmp_path / "jobs.sqlite")
+    store.write("code-bridge:native-policy:claude:old", saved)
+    _launch.check_resume(store, "claude", "old", binding)
+    _launch.bind_native(store, "claude", "old", binding)
+    assert store.read("code-bridge:native-policy:claude:old") == saved
+    with pytest.raises(_launch.PolicyError, match="Local launch binding changed"):
+        _launch.check_resume(store, "claude", "old", {**binding, "network": "off"})
+
+
+def test_local_launch_help_distinguishes_bridge_approvals_and_verified_runtime(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["run", "--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split()).lower()
+    assert "bridge-gated uses bridge approvals without a verified runtime release" in help_text
+    assert "legacy is an alias for bridge-gated" in help_text
 
 
 def test_custom_job_store_finds_pre_isolation_shared_tickets(tmp_path, monkeypatch, capsys):

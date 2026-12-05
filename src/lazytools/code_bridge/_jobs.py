@@ -516,9 +516,9 @@ def run_job(
     launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode,
                       review=intentional_review, strict=strict)
     check_codex_worktree(engine_name, resolved_cwd, launch)
-    legacy = launch.mode == "ungoverned-legacy"
+    bridge_gated = launch.mode == _launch.BRIDGE_GATED
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
-    writer = legacy and can_write
+    writer = bridge_gated and can_write
 
     # A detached launch (`run --detach`) picks the id in the parent so it can
     # report it before the child exists; every other caller gets a fresh one.
@@ -792,7 +792,7 @@ def run_job(
         # what TEMP/TMP/TMPDIR point at for the engine. None (with the reason
         # recorded) when the OS temp base is unsafe -- fail closed.
         temp_refused = None
-        if "edit" in launch.policy.tool_classes and launch.mode == "ungoverned-legacy":
+        if "edit" in launch.policy.tool_classes and bridge_gated:
             temp_dir, temp_refused = _tempdir.create_job_temp_dir(job_id, cwd=resolved_cwd, db_path=store_path)
 
         now = time.time()
@@ -853,7 +853,7 @@ def run_job(
 
         scoped_reads = (
             review_tools(resolved_cwd, network=launch.policy.network, validate=validate_policy)
-            if legacy and launch.policy.profile == "read" and "read" in launch.policy.tool_classes else None
+            if bridge_gated and launch.policy.profile == "read" and "read" in launch.policy.tool_classes else None
         )
         hand = None
         if writer:
@@ -880,8 +880,9 @@ def run_job(
             hand=hand,
             fenced_queue=partial(claim.card_queue, job_id, approval_registry) if claim else None,
         )
-        gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if legacy else (), cwd=str(resolved_cwd), temp_dir=temp_arg,
-                          effective_policy=launch.policy, legacy_callbacks=legacy,
+        gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if bridge_gated else (),
+                          cwd=str(resolved_cwd), temp_dir=temp_arg,
+                          effective_policy=launch.policy, legacy_callbacks=bridge_gated,
                           writer=writer)
         engine_gate = RejectionReasonGate(gate)
 
@@ -911,7 +912,7 @@ def run_job(
         ) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
-            if (session_name and intentional_review and legacy and launch.policy.profile == "read"
+            if (session_name and intentional_review and bridge_gated and launch.policy.profile == "read"
                     and launch.policy.network == "off" and claim.receipt["review_of"]):
                 # The transcript spans review rounds. The new claim still fences the job and every tool call.
                 native_binding.update(task_id=claim.task_id, task_executor=claim.principal.actor,

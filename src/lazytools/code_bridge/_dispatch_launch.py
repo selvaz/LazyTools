@@ -22,6 +22,7 @@ from lazytools.code_bridge import (
     _gh,
     _installed,
     _jobs,
+    _launch,
     _registry,
     _review_choice,
     _store,
@@ -60,10 +61,10 @@ def uncertain_session_failure(reason: str) -> bool:
 
 
 def resumable(job: dict[str, Any], launch_mode: str | None) -> bool:
-    # Claimed auto launches are governed. Only an explicitly legacy Claude job
+    # Claimed auto launches are governed. Only an explicitly bridge-gated Claude job
     # can resume across dispatch workers.
     return job.get("engine") not in ("claude", "claude_code") or (
-        launch_mode == "legacy" and job.get("launch_mode") not in ("auto", "governed")
+        launch_mode in _launch.BRIDGE_GATED_OPTIONS and job.get("launch_mode") not in ("auto", "governed")
     )
 
 

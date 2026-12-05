@@ -175,7 +175,8 @@ class CodeBridgeTools:
             context = current_task()
             if context is None or context.task_id != task_id or not claim_token:
                 raise PolicyDenied(operation, "A scoped bridge submission requires the authenticated task's claim.")
-            if (where not in {None, "local", "auto"} or allow_cloud or network not in {None, "off"} or launch_mode == "legacy"
+            if (where not in {None, "local", "auto"} or allow_cloud or network not in {None, "off"}
+                    or launch_mode in _launch.BRIDGE_GATED_OPTIONS
                     or tier or branch or review_of or pr is not None or open_pr or land or rebase_ok):
                 raise PolicyDenied(operation, "This task context only admits governed local jobs with egress off.")
             if not (resolved / ".scratch").resolve().is_relative_to(parent.scratch_folder):
