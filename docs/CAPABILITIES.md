@@ -130,6 +130,7 @@ publication in `lazytools.code_bridge._dispatch_workspace`.
 
 | Capability | How to call | What it does | Status | Docs |
 | --- | --- | --- | --- | --- |
+| Unified delegation | `lazytools.delegate.delegate`, `lazytools-code-bridge delegate \| delegate-status \| delegate-wait`, MCP `delegate`, `delegate_status`, `delegate_wait` | One entry point for a PR pipeline run (selvaz/LazyTools only) or a single bridge job, local or cloud, with one durable handle (status, wait, result). Hard combinations are refused: read-only/review jobs in cloud, strict with cloud, pipeline `model`/`effort`, MCP `delegate` under a scoped task | tests-only | code-bridge.md |
 | List pending approval tickets | `lazytools-code-bridge pending [--json]` | Open tickets with job id, gist, command/reason, creation and expiry | live-tested | code-bridge.md#job-lifecycle |
 | Approve / reject a ticket | `lazytools-code-bridge approve TICKET [--actor A --reason R] [--ceo]`, `lazytools-code-bridge reject TICKET --reason R [--ceo]` | Decide a ticket; unanswered tickets expire as rejection (`LAZYTOOLS_CODE_BRIDGE_TICKET_TTL`). `--ceo` (used by the MCP `bridge_approve`/`bridge_reject`) approves only classes the autonomy policy delegates in the current mode and records actor, mode and class with the reason | live-tested | code-bridge.md#what-is-gated-and-how |
 | Owner approver credential | `lazytools-code-bridge approver-credential init \| provision-automatic PROJECT \| provision-coder` | Provisions owner credential, automatic approval cards, coder hand | tests-only | code-bridge.md#operator-credentials |
@@ -322,4 +323,3 @@ Branch `dispatch-placement` (not read; listed from the owner's brief). Status fo
 - Trace viewing is LazyBridge-only (`ext.viz`, Session SQLite). The code bridge keeps its own job log/result files; there is no bridge-job viewer.
 - `code_write` MCP tools (`codex_write`, `claude_code_write`) are synchronous and denied here; the bridge is the supported path.
 - `lazytools-projects` has one verb (`close-task`); everything else on projects is MCP or library.
-| Unified delegation | `lazytools.delegate.delegate`, `lazytools-code-bridge delegate`, MCP `delegate` | Pipeline or single bridge job with one durable handle |
