@@ -983,6 +983,18 @@ local execution requires a policy release.
   `never` approval policy, so it has no sandbox escalations to auto-review.
   Governed Claude retains the compiled tool allowlist and file hooks.
 
+## Writer preamble
+
+Every writer job starts with one shared "ask the minimum" preamble
+(`WRITER_PREAMBLE` in `lazytools/code_bridge/_preamble.py`): local edit-and-run
+jobs (Codex and Claude) in `_jobs.run_job`, cloud jobs in
+`_cloud.cloud_prompt` (in front of the cloud preamble), and jobs launched by the
+dispatcher, which go through those same two paths. Review, read-only and
+cloud-review jobs and cloud preflight probes do not get it. It is prompt text
+only: it changes no permission or approval rule.
+
+> Work autonomously and ask as little as possible. Decide routine choices yourself (names, structure, test layout, which existing helper to reuse) and record each assumption in your final report. Stop for a person only for owner-only matters: credentials or secrets, production systems or data, payments or external posts, pushes to the default branch, merges, force pushes, deletes outside your checkout, or a brief that contradicts itself. When you must ask, ask once, with every question in one message and a proposed default for each.
+
 ## What is gated, and how
 
 When the policy grants web access, Claude Code exposes `WebSearch` and
