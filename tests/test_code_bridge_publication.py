@@ -268,7 +268,7 @@ def test_publish_reviewed_head_and_verify_tampering(publication, capsys):
     assert receipt["publication"]["head_sha"] == publication.reviewed
     assert receipt["publication"]["base_sha"] == publication.base
     assert receipt["reviewer"]["independence_mode"] == "opposite-engine"
-    assert receipt["writer"]["launch_mode"] == "ungoverned-legacy"
+    assert receipt["writer"]["launch_mode"] == "bridge-gated"
     assert receipt["writer"]["admission"]["eligible"] is False
     assert receipt["reviewer"]["policy"]["tool_classes"] == ["read"]
     assert str(publication.repo) not in json.dumps(receipt)

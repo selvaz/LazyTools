@@ -21,7 +21,13 @@ from lazybridge.policy import (
 
 LEGACY_PROFILES = {"default": "edit-and-run", "review": "read"}
 PROFILES = ("default", "review", "read", "edit", "edit-and-run")
-MODES = ("auto", "governed", "legacy")
+BRIDGE_GATED = "bridge-gated"
+BRIDGE_GATED_OPTIONS = {BRIDGE_GATED, "legacy"}
+PREVIOUS_BRIDGE_GATED_MODE = "ungoverned-legacy"
+MODES = ("auto", "governed", BRIDGE_GATED, "legacy")
+MODE_HELP = ("Auto uses a verified runtime release when eligible and otherwise permits bridge-gated launches with "
+             "the default/review profiles when no report is configured. Governed requires matching release evidence. "
+             "Bridge-gated uses bridge approvals without a verified runtime release. Legacy is an alias for bridge-gated.")
 _NATIVE_PREFIX = "code-bridge:native-policy:"
 DETACH_PREFIX = "code-bridge:launch:"
 
@@ -123,7 +129,8 @@ def resolve_launch(
     # A budget-only context (tree budget, no policy) carries no authority ceiling.
     parent = context.delegable_grants if context is not None else None
     report_setting = os.environ.get(f"LAZYTOOLS_CODE_BRIDGE_{engine.upper()}_RELEASE_REPORT")
-    report = Path(report_setting).expanduser().resolve() if report_setting and mode != "legacy" else None
+    bridge_gated = mode in BRIDGE_GATED_OPTIONS
+    report = Path(report_setting).expanduser().resolve() if report_setting and not bridge_gated else None
     # Legacy profile names retain GitHub reads in review and web for writers.
     legacy_input = profile in LEGACY_PROFILES and parent is None and report is None and mode != "governed"
     network = network or ("on" if legacy_input else "off")
@@ -133,19 +140,21 @@ def resolve_launch(
         policy = resolve(name, grant, document)
     else:
         policy = child_within_parent(parent, grant, name, document)
-        if mode == "legacy":
+        if bridge_gated:
             raise PolicyError("A delegated policy requires a governed launch")
 
     compiled, receipt = _compile(engine, policy, report)
     if receipt is not None and compiled["eligible"]:
         return Launch(policy, compiled, "governed", report, receipt, parent.digest if parent is not None else "",
                       strict=strict)
-    if mode == "legacy" or (mode == "auto" and parent is None and profile in LEGACY_PROFILES and report is None):
-        return Launch(policy, compiled, "ungoverned-legacy", None, None, strict=strict)
+    if bridge_gated or (mode == "auto" and parent is None and profile in LEGACY_PROFILES and report is None):
+        return Launch(policy, compiled, BRIDGE_GATED, None, None, strict=strict)
     raise PolicyError("Governed local launch refused. " + " ".join(compiled["ineligibility_reasons"]))
 
 
 def check_binding(expected: Any, observed: dict[str, Any]) -> None:
+    if isinstance(expected, dict) and expected.get("launch_mode") == PREVIOUS_BRIDGE_GATED_MODE:
+        expected = {**expected, "launch_mode": BRIDGE_GATED}
     if expected != observed:
         raise PolicyError("Local launch binding changed (policy revision, grant, receipt, or launch inputs)")
 
@@ -155,7 +164,7 @@ def check_resume(store: Any, engine: str, native_id: str | None, binding: dict[s
         return
     saved = store.read(f"{_NATIVE_PREFIX}{engine}:{native_id}")
     if saved is None:
-        if binding.get("launch_mode") != "ungoverned-legacy":
+        if binding.get("launch_mode") != BRIDGE_GATED:
             raise PolicyError("No bridge policy binding for this native session; use a new session alias")
         bind_native(store, engine, native_id, binding)
         return

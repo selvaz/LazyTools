@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
-from lazytools.code_bridge import _cloud, _gh, _store
+from lazytools.code_bridge import _cloud, _gh, _launch, _store
 from lazytools.projects.task_service import AcceptedRun
 from lazytools.projects.task_store import TaskServiceError, publication_receipt, save_publication_receipt, transaction
 
@@ -74,7 +74,7 @@ def _run_evidence(run: AcceptedRun | None, job_store: Any, fallback_task: str = 
     mode = meta.get("launch_mode")
     eligible = mode == "governed" and bool(meta.get("release_receipt"))
     reasons = meta.get("policy_ineligibility") or ([] if eligible else ["Admission was not recorded"])
-    if mode not in {"governed", "ungoverned-legacy"}:
+    if mode not in {"governed", _launch.BRIDGE_GATED, _launch.PREVIOUS_BRIDGE_GATED_MODE}:
         mode = "unknown"
     # Core compiler diagnostics are generated locally. Never export arbitrary
     # provider messages, paths, prompts or command output.

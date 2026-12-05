@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from lazytools.code_bridge import _usage
+from lazytools.code_bridge import _nested, _usage
+from lazytools.code_bridge._launch import BRIDGE_GATED
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from lazybridge.engines.coding import ApprovalGate
@@ -89,6 +90,14 @@ def _claude_client(
     """Agent SDK client which adds job-scoped no-attribution settings."""
     from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
 
+    async def deny_nested_launch(payload: dict[str, Any], _tool_id: str | None, _context: Any) -> dict[str, Any]:
+        command = payload.get("tool_input", {}).get("command")
+        if isinstance(command, str) and _nested.blocks_command(command):
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": _nested.DENIAL,
+            }}
+        return {}
+
     class JobScopedSettingsClient(AgentSdkClient):
         @staticmethod
         def _report_session_id(options: Any, message: Any) -> None:
@@ -99,6 +108,8 @@ def _claude_client(
         @staticmethod
         def _sdk_options(options: Any) -> Any:
             sdk_options = AgentSdkClient._sdk_options(options)
+            from claude_agent_sdk import HookMatcher
+
             settings = json.loads(sdk_options.settings) if sdk_options.settings else {}
             settings.update(CLAUDE_NO_ATTRIBUTION_SETTINGS)
             if auto and options.effective_policy is not None:
@@ -109,7 +120,11 @@ def _claude_client(
                     sdk_options, permission_mode="auto",
                     disallowed_tools=sorted(set(sdk_options.disallowed_tools) | set(AUTO_DENY)),
                 )
-            return replace(sdk_options, settings=json.dumps(settings))
+            hooks = dict(sdk_options.hooks or {})
+            hooks["PreToolUse"] = [HookMatcher(matcher="Bash", hooks=[deny_nested_launch]),
+                                   *hooks.get("PreToolUse", [])]
+            return replace(sdk_options, settings=json.dumps(settings), hooks=hooks,
+                           env={**sdk_options.env, _nested.JOB_ENV: "1"})
 
     # No custom transport: governed launches with a release report refuse one.
     return JobScopedSettingsClient(policy_release_report=policy_release_report)
@@ -251,17 +266,18 @@ def build_codex_engine(
             return super()._spawn_command(config_overrides)
 
         async def _run_with_startup_retry(self, **kwargs: Any) -> Any:
-            if launch.auto:
+            if launch.auto or shell:
                 process_options = kwargs.get("process_options") or {}
                 env = dict(process_options.get("env", os.environ))
-                publishing_env = await asyncio.to_thread(_codex_publishing_env, cwd, env)
-                kwargs["process_options"] = {**process_options, "env": {**env, **publishing_env}}
+                publishing_env = await asyncio.to_thread(_codex_publishing_env, cwd, env) if launch.auto else {}
+                shell_overrides = {**publishing_env, **({_nested.JOB_ENV: "1"} if shell else {})}
+                kwargs["process_options"] = {**process_options, "env": {**env, **shell_overrides}}
                 # Restore inherited key names if Codex drops *KEY*. Their
                 # values stay in the inherited environment, off the command line.
                 shell_env = {
                     **{f"GIT_CONFIG_KEY_{index}": env[f"GIT_CONFIG_KEY_{index}"]
-                       for index in range(int(env.get("GIT_CONFIG_COUNT") or "0"))},
-                    **publishing_env,
+                       for index in range(int(env.get("GIT_CONFIG_COUNT") or "0")) if launch.auto},
+                    **shell_overrides,
                 }
                 if (admitted := kwargs.get("policy_launch")) is None:
                     kwargs["config_overrides"] = (
@@ -336,7 +352,7 @@ def build_codex_engine(
     config = replace(config, codex=replace(
         config.codex, sandbox=native["sandbox_mode"], approval_policy="on-request" if shell or launch.auto else "never",
         web_search=native["web_search"], writable_roots=writable_roots,
-        preapprove_dynamic_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
+        preapprove_dynamic_tools=launch.mode == BRIDGE_GATED and launch.policy.profile == "read",
     ))
     client: CodexAppServerClient
     if launch.report is not None:
@@ -395,7 +411,7 @@ def build_claude_engine(
     permissions = launch.compiled["settings"]["permissions"]
     extra = [name for name in permissions["allow"] if name in {"Write", "Edit"}]
     denied = set(permissions["deny"])
-    if launch.mode == "ungoverned-legacy" and "shell" in launch.policy.tool_classes:
+    if launch.mode == BRIDGE_GATED and "shell" in launch.policy.tool_classes:
         extra.append("Bash")
         denied.remove("Bash")
     writable = "edit" in launch.policy.tool_classes
@@ -415,7 +431,7 @@ def build_claude_engine(
     config = CodingAgentConfig(
         claude=replace(
             claude,
-            preapprove_application_tools=launch.mode == "ungoverned-legacy" and launch.policy.profile == "read",
+            preapprove_application_tools=launch.mode == BRIDGE_GATED and launch.policy.profile == "read",
             extra_tools=tuple(extra),
             disallowed_tools=tuple(sorted(denied.union(claude.disallowed_tools))),
             ask_tools=ask,

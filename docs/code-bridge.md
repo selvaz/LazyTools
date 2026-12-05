@@ -510,7 +510,7 @@ waiting and does not cancel the job. Read that evidence before starting over.
 
 ## Timeout, workspace evidence, and cancellation
 
-### Committed progress survives turn timeouts (R12)
+### Writer progress survives turn and time limits (R12)
 
 `--timeout` is a **per-turn** budget (default 3600 seconds), including time
 spent waiting for approvals. A durable turn timeout is not itself a job
@@ -519,14 +519,16 @@ for the job's starting branch with `git ls-remote --heads origin refs/heads/BRAN
 commit SHAs and changed remote refs. These reads do not fetch or change the
 workspace. A failed snapshot is recorded as unavailable evidence, never as
 an empty baseline that would count historical commits as new work.
+At a turn or time limit, tracked changes and new, non-ignored files in a
+writer's checkout also count as progress.
 
 | Transition | Meaning |
 | --- | --- |
 | `running` → `awaiting_approval` → `running` | An ordinary ticket needs an answer |
 | `running` → `done` | The engine finished successfully |
-| Timeout with a new commit or pushed ref → `checkpoint` → `running` | Resume the same durable thread with a fresh per-turn budget |
-| Timeout without a new commit or pushed ref → `failed` | Error begins `no progress:`; dirty files alone do not count |
-| Timeout with progress after the continuation budget is spent → `partial` | Committed work is retained for review |
+| Timeout with progress → `checkpoint` → `running` | Resume the same durable thread with a fresh per-turn budget |
+| Timeout without progress → `failed` | Error begins `no progress:` |
+| Timeout with progress after the continuation budget is spent → `partial` | The checkout is retained for review |
 | Claude maximum-turns stop with progress → `checkpoint` → `running` | Handled like a timeout and resumed in the same session |
 | Claude maximum-turns stop without progress → `failed` | Error begins `no progress:` and includes the turn-limit reason |
 | Wall cap reached → `partial` after progress, otherwise `failed` | No further continuation starts |
@@ -538,17 +540,22 @@ Claude Code uses at most **60** agentic turns per invocation by default.
 Set a positive integer with `run --max-turns N`, the `max_turns` field of
 `code_bridge_submit`, or a dispatcher task's `max_turns` field. Reaching this
 limit consumes the same continuation budget as a timeout, and `--max-wall`
-still bounds the whole job.
-Each continuation sends exactly:
+still bounds the whole job. A continuation from committed or pushed progress
+with a clean checkout sends:
 
 > continue from the last commit; re-read the brief's Done-when; do not redo committed steps
 
+When a writer resumes with a dirty checkout, the prompt first asks it to
+review `git diff`, `git diff --cached`, and new files from `git status`, then
+commit the completed work itself. The result and worker log record
+`continued with uncommitted changes`.
+
 The worker keeps the same engine instance, thread/session, approval gate,
-repository lock and engine slot. A timeout closes that turn's outstanding
-tickets. Before another turn, it seals approvals, cancels/drains outstanding
-callbacks, kills and verifies exit of any remaining async subprocesses owned
-by that turn, then closes tickets again to catch cancellation-time producers.
-Cleanup failure stops continuation (`partial` after progress, else `failed`).
+repository lock and engine slot. At turn exit it seals approvals, stops the
+engine subprocess tree, closes its pipes, and drains callbacks within a
+bounded cleanup window. It closes tickets again after cleanup to catch
+cancellation-time producers. Cleanup failure stops continuation (`partial`
+after progress, else `failed`).
 Git snapshots and commit probes run through `asyncio.to_thread`, keeping the
 event loop responsive. `wait` also reports a dead checkpoint owner from the
 job's stored pid when there is no detached pid file.
@@ -570,10 +577,9 @@ and pushed refs. Their JSON records include `continuations` (continuations
 started), `max_continuations`, `max_wall`, and `turns` with `turn` (initial is
 0), timestamps, durable handle, outcome, commit list and ref before/after
 SHAs. The result file retains the same history, including for `partial` jobs.
-Only the job's starting branch at origin is inspected for pushed-ref progress;
-pushes to other branches never count. Detached jobs use only local HEAD progress.
-An unavailable remote read
-still permits continuation on independently observed local commit progress.
+Pushed-ref progress comes from the job's starting branch at origin. On
+detached HEAD or when a remote read is unavailable, the bridge uses the
+local Git evidence for continuation.
 
 `run --timeout SECONDS` sets the engine request timeout for Codex or Claude
 (a positive, finite float; default **3600** seconds). It also applies to
@@ -622,9 +628,8 @@ the MCP `bridge_cancel` tool also accepts `final=true`.
 The CLI reports
 the phase it is waiting on and returns exit code **3** if the cancellation
 reaches `--timeout SECONDS` (default 60). Cancellation
-kills the process tree (`taskkill /PID ... /T /F` on Windows; the CLI's
-private process group on POSIX, falling back to the single pid if no
-private group is available), marks the job `interrupted` with
+kills the process tree (`taskkill /PID ... /T /F` on Windows or the groups in
+the CLI's private POSIX session, with a single-pid fallback), marks the job `interrupted` with
 `cancelled by operator: <reason>` and workspace evidence, and expires its
 still-open typed approval tickets. A dead process is also marked interrupted.
 Cancelling a terminal job prints its status and exits **0** without changing
@@ -998,8 +1003,8 @@ only: it changes no permission or approval rule.
 ## What is gated, and how
 
 When the policy grants web access, Claude Code exposes `WebSearch` and
-`WebFetch`, and Codex uses live web search. In ungoverned legacy mode the
-legacy writer retains its default web access.
+`WebFetch`, and Codex uses live web search. Bridge-gated writers using the
+default profile have web access unless the caller selects `--network off`.
 
 The `--cwd` argument must resolve inside the selected confinement root. Root
 precedence is `--root`, `LAZYTOOLS_CODE_ROOT`, the top-level `root` in
@@ -1013,7 +1018,9 @@ configured root is resolved beside the configuration file. The top-level
 selected root and its source. The compiled profile controls
 native reads, writes, shell and web exposure. The coder hand and typed ticket
 queue handle requests that reach the bridge's approval gate.
-The legacy mode label indicates that runtime confinement has not been verified.
+The `bridge-gated` label identifies jobs using bridge approvals without a
+verified runtime release report. Projects task claims and the `auto` or
+`strict` approval setting are independent of this label.
 
 ### Operator credentials
 
@@ -1081,7 +1088,7 @@ Local jobs resolve and compile LazyBridge's `read`, `edit`, or
 map to `edit-and-run` and `read`. Intentional reviews use `read` even
 when the caller supplies writer options. Claude exposes its repo read tools
 and Codex uses read-only sandbox settings with escalations disabled. In
-ungoverned legacy mode both engines get `review_command` for repository Git
+bridge-gated mode both engines get `review_command` for repository Git
 reads and `review_read_file` for workspace text files. GitHub PR reads use the
 repository's origin and require network access. Legacy profile names keep
 that access by default, and callers can select `--network off`.
@@ -1089,10 +1096,11 @@ that access by default, and callers can select `--network off`.
 `--launch-mode governed` requires matching runtime release evidence.
 Configure it through `LAZYTOOLS_CODE_BRIDGE_CODEX_RELEASE_REPORT` or
 `LAZYTOOLS_CODE_BRIDGE_CLAUDE_RELEASE_REPORT`. The default `auto` uses
-governed mode when eligible. Without a configured report it accepts the
-legacy profile names as ungoverned migration inputs. A configured but
-ineligible report causes a refusal. Pass `--launch-mode legacy` to select
-the explicitly ungoverned path. The job records its launch mode, requested
+governed mode when eligible. Without a configured report, `auto` accepts
+`--profile default` and `--profile review` in bridge-gated mode. A configured
+but ineligible report causes a refusal. Use `--launch-mode bridge-gated` to
+select bridge approvals explicitly. The `legacy` option and stored
+`ungoverned-legacy` bindings continue to work. The job records its launch mode, requested
 network, effective profile, policy revision and digest, and release receipt
 when applicable. An operator can select a profile document with
 `LAZYTOOLS_CODE_BRIDGE_PROFILES`. Each continuation checks the same binding.
@@ -1919,12 +1927,13 @@ return their JSON, so another agent uses local and cloud jobs the same way (see
 ## One job per repository at a time
 
 `run` takes a file lock keyed on the git repository root containing the resolved
-`--cwd` (or the directory itself outside git); a second `run` against
-the same repository while the first is still alive is refused with a clear
-message naming the job and pid already holding it. A lock left behind by a
-process that died (crash, kill, machine restart) is detected by checking
-whether that pid is still alive and reclaimed automatically — the old job's
-record is marked `interrupted` rather than left stuck at `running` forever.
+`--cwd` (or the directory itself outside Git). A second `run` against that
+repository reports the job ID and PID of a live lock owner. When the
+owner's record is terminal, the diagnostic includes its state. The bridge
+reclaims the lock if the PID is gone or its recorded process start time
+proves that the PID now belongs to a different process. Reclaiming a lock
+preserves a terminal record and marks an abandoned active record
+`interrupted`. Normal worker shutdown releases the lock after cleanup.
 
 ## Session reuse
 
@@ -2105,25 +2114,16 @@ What to hand back: the diff summary, the command output, anything undecided.
   command-time file changes would make that check vulnerable to a
   time-of-check/time-of-use race.
 
-- The per-`cwd` lock's "is this pid alive, and is the stale lock still the
-  same lock file" check is two separate steps, not one atomic operation —
-  two `run`s racing to reclaim the exact same stale lock at the exact same
-  instant could theoretically both decide to reclaim it. Not a practical
-  concern for a single human driving this from one Claude Code session at a
-  time.
 - If a job's process is killed outside `cancel` hard enough that
   `run_job`'s own `finally` never
   executes, the record stays at `running`/`awaiting_approval` until the
   *next* `run` against the same repository reclaims the lock and marks it
   `interrupted` — there is no background sweeper watching for this on its
   own.
-- Lock liveness checks the pid only, not the process identity. After a crash
-  or reboot, an unrelated process that reuses the recorded pid keeps the lock
-  looking held; `run` then refuses with the lock path, which can be deleted
-  by hand once `jobs` shows nothing running on that repository. `wait` has
-  the same blind spot: if a detached job dies and its pid is reused before
-  the next poll, `wait` keeps waiting (use `--timeout`, and `status`/`jobs`
-  to check by hand).
+- An older lock without a recorded process identity remains held while its
+  PID is live. `wait` can also keep polling when a detached job's PID is
+  recycled between polls. Use `--timeout` to bound the wait and check the
+  recorded state with `status` or `jobs`.
 - Shell parsing is intentionally conservative rather than complete. Obscure
   constructs such as process substitution, shell functions, custom command
   aliases, nonstandard interpreters, encoded programs, and platform-specific

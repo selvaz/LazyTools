@@ -42,7 +42,7 @@ from lazytools.code_bridge import (
     _usage,
 )
 from lazytools.code_bridge._approvals import BridgeGate, RejectionReasonGate
-from lazytools.code_bridge._lockfile import JobLock
+from lazytools.code_bridge._lockfile import JobLock, LockHeld
 from lazytools.code_bridge._policy import NATIVE_READ_RULES
 from lazytools.code_bridge._preamble import with_writer_preamble
 from lazytools.code_bridge._review_choice import choose_reviewer
@@ -57,6 +57,10 @@ DEFAULT_SLOT_TIMEOUT = 6 * 60 * 60
 CLAIM_POLL_SECONDS = 2.0
 UNKNOWN_OUTCOME_MARKER = "turn was accepted but its outcome is unknown"
 CONTINUATION_PROMPT = "continue from the last commit; re-read the brief's Done-when; do not redo committed steps"
+UNCOMMITTED_CONTINUATION_PROMPT = (
+    "First review `git diff`, `git diff --cached`, and any new files listed by `git status`. "
+    "Commit the completed work from the previous turn, then re-read the brief's Done-when and continue."
+)
 COMMIT_CONTINUATION_PROMPT = (
     "The checkout still has uncommitted changes. Commit the completed work now. "
     "Respect any rejection reason you received for an earlier commit request, and do not add AI attribution lines."
@@ -518,9 +522,9 @@ def run_job(
     launch = resolver(engine_name, resolved_cwd, profile, network, launch_mode,
                       review=intentional_review, strict=strict)
     check_codex_worktree(engine_name, resolved_cwd, launch)
-    legacy = launch.mode == "ungoverned-legacy"
+    bridge_gated = launch.mode == _launch.BRIDGE_GATED
     can_write = bool(launch.policy.tool_classes & {"edit", "shell"})
-    writer = legacy and can_write
+    writer = bridge_gated and can_write
 
     # A detached launch (`run --detach`) picks the id in the parent so it can
     # report it before the child exists; every other caller gets a fresh one.
@@ -561,18 +565,44 @@ def run_job(
             writer_native_id=writer_native_id, reviewer_native_id=native_id,
         ).refusal_reason
 
-    lock = JobLock(_store.locks_dir(db_path), _git_repo_root(resolved_cwd))
-    stale_job_id = lock.acquire(job_id)  # raises LockHeld -- job_id was reported but nothing else is recorded
+    def terminal_owner(owner_id: str) -> dict[str, Any] | None:
+        job = registry.find(owner_id)
+        return job if job and job.get("job_id") == owner_id and job.get("status") in _store.TERMINAL_STATUSES else None
 
-    if wait_for_slot:
-        record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid(), approval_mode=launch.approval_mode)
+    def lock_owner_alive(owner: dict[str, Any]) -> bool:
+        pid = owner.get("pid")
+        if type(pid) is not int or pid <= 0:
+            return False
+        owner_id = str(owner.get("job_id", "?"))
+        job = terminal_owner(owner_id)
+        identity = owner.get("process_start_time")
+        if job and identity is None:
+            meta = _store.read_meta(store, owner_id) or {}
+            if meta.get("pid") == pid:
+                identity = meta.get("started_at")
+        alive = not _lockfile.process_has_exited(pid, identity) if identity else _lockfile._pid_alive(pid)
+        if job:
+            terminal_lock = LockHeld(lock.cwd, pid, owner_id, status=job["status"])
+            if alive:
+                raise terminal_lock
+            print(f"{terminal_lock} Reclaiming stale lock.", file=sys.stderr, flush=True)
+        return alive
+
+    lock = JobLock(_store.locks_dir(db_path), _git_repo_root(resolved_cwd), owner_alive=lock_owner_alive)
+    started_at = None
+    with suppress(ProcessLookupError):
+        started_at = _lockfile.process_start_time(os.getpid())
+    stale_job_id = lock.acquire(job_id, metadata={"process_start_time": started_at})
 
     # Engine slot AFTER the repo lock: the repo lock never waits (it raises),
     # so a job queued here cannot deadlock against one holding a slot. Taken
     # after a waiting launch has been recorded as queued.
-    store_path = (db_path or _store.default_db_path()).expanduser().resolve()
-    approval_registry = _registry.Registry(store, registry_db)
     try:
+        if wait_for_slot:
+            record_queued(db_path, job_id, task, engine_name, resolved_cwd, pid=os.getpid(),
+                          approval_mode=launch.approval_mode)
+        store_path = (db_path or _store.default_db_path()).expanduser().resolve()
+        approval_registry = _registry.Registry(store, registry_db)
         slot_config = _concurrency.load_config()
         slot = _concurrency.EngineSlot(
             engine_name, slot_config.limits.get(engine_name), slot_config.slot_dir, db_path=store_path
@@ -592,14 +622,16 @@ def run_job(
             timeout_option=timeout_option,
         )
     except BaseException as exc:
-        if wait_for_slot:
-            reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
-            now = time.time()
-            meta = _store.read_meta(store, job_id) or {}
-            meta.update({"updated_at": now, "completed_at": now})
-            _store.write_meta(store, job_id, meta)
-            registry.write(job_id, task, tool_name=engine_name, status="failed", error=reason)
-        lock.release()
+        try:
+            if wait_for_slot:
+                reason = f"failed while waiting for an engine slot: {type(exc).__name__}: {exc}"
+                now = time.time()
+                meta = _store.read_meta(store, job_id) or {}
+                meta.update({"updated_at": now, "completed_at": now})
+                _store.write_meta(store, job_id, meta)
+                registry.write(job_id, task, tool_name=engine_name, status="failed", error=reason)
+        finally:
+            lock.release()
         raise
 
     # Everything from here on holds the lock; a single `finally` at the
@@ -778,7 +810,7 @@ def run_job(
         # what TEMP/TMP/TMPDIR point at for the engine. None (with the reason
         # recorded) when the OS temp base is unsafe -- fail closed.
         temp_refused = None
-        if "edit" in launch.policy.tool_classes and launch.mode == "ungoverned-legacy":
+        if "edit" in launch.policy.tool_classes and bridge_gated:
             temp_dir, temp_refused = _tempdir.create_job_temp_dir(job_id, cwd=resolved_cwd, db_path=store_path)
 
         now = time.time()
@@ -808,6 +840,7 @@ def run_job(
                 "head_at_start": head_at_start,
                 **({"head_at_start_error": head_at_start_error} if head_at_start_error is not None else {}),
                 "pid": os.getpid(),
+                "started_at": started_at,
                 "owns_process_group": _owns_process_group(),
                 "created_at": now,
                 "updated_at": now,
@@ -838,7 +871,7 @@ def run_job(
 
         scoped_reads = (
             review_tools(resolved_cwd, network=launch.policy.network, validate=validate_policy)
-            if legacy and launch.policy.profile == "read" and "read" in launch.policy.tool_classes else None
+            if bridge_gated and launch.policy.profile == "read" and "read" in launch.policy.tool_classes else None
         )
         hand = None
         if writer:
@@ -865,8 +898,9 @@ def run_job(
             hand=hand,
             fenced_queue=partial(claim.card_queue, job_id, approval_registry) if claim else None,
         )
-        gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if legacy else (), cwd=str(resolved_cwd), temp_dir=temp_arg,
-                          effective_policy=launch.policy, legacy_callbacks=legacy,
+        gate = BridgeGate(channel=channel, rules=NATIVE_READ_RULES if bridge_gated else (),
+                          cwd=str(resolved_cwd), temp_dir=temp_arg,
+                          effective_policy=launch.policy, legacy_callbacks=bridge_gated,
                           writer=writer)
         engine_gate = RejectionReasonGate(gate)
 
@@ -896,7 +930,7 @@ def run_job(
         ) if engine_session_name else None
         native_binding = {**launch.binding(), "cwd": str(resolved_cwd)}
         if claim:
-            if (session_name and intentional_review and legacy and launch.policy.profile == "read"
+            if (session_name and intentional_review and bridge_gated and launch.policy.profile == "read"
                     and launch.policy.network == "off" and claim.receipt["review_of"]):
                 # The transcript spans review rounds. The new claim still fences the job and every tool call.
                 native_binding.update(task_id=claim.task_id, task_executor=claim.principal.actor,
@@ -962,9 +996,12 @@ def run_job(
 
         # The engine subprocess inherits this process's environment: point its
         # TEMP/TMP/TMPDIR at the job's own temp dir for exactly this run.
+        pending_callbacks = False
+
         async def run_turns(agent_options: dict[str, Any]) -> RunResult:
             from lazybridge import Envelope
 
+            nonlocal pending_callbacks
             # The one place a local writer's first prompt is built; reviews and read-only jobs stay bare.
             prompt = with_writer_preamble(task) if can_write and not intentional_review and not review_of else task
             turns: list[dict[str, Any]] = []
@@ -982,28 +1019,38 @@ def run_job(
                 remaining = None if max_wall is None else max_wall - (time.monotonic() - wall_started)
                 if remaining is not None and remaining <= 0:
                     return _finish("partial" if any(t["progress"] for t in turns) else "failed", "", "max wall reached")
+                if turn and prompt == UNCOMMITTED_CONTINUATION_PROMPT:
+                    turns[-1]["continued_with_uncommitted_changes"] = True
+                    print(f"job {job_id}: {_progress.UNCOMMITTED_CONTINUATION}", file=sys.stderr, flush=True)
                 _set_status("running")
                 meta = _store.read_meta(store, job_id) or {}
                 meta["continuations"] = turn
+                meta["turns"] = turns
                 _store.write_meta(store, job_id, meta)
                 started = time.time()
                 wall_expired = False
                 turn_limit = min(timeout, remaining) if remaining is not None else timeout
-                deadline = asyncio.timeout(turn_limit)
                 gate.accepting = channel.accepting = True
+
+                async def engine_turn(turn_prompt: str) -> Any:
+                    async with _watch_claim(claim, job_id):
+                        with policy_scope(launch.policy if launch.mode == "governed" else None):
+                            return await _run_agent(engine, turn_prompt, agent_name, **agent_options)
+
                 async with TurnCleanup() as cleanup:
                     try:
-                        async with deadline, _watch_claim(claim, job_id):
-                            with policy_scope(launch.policy if launch.mode == "governed" else None):
-                                env = await _run_agent(engine, prompt, agent_name, **agent_options)
-                    except TimeoutError as exc:
-                        wall_expired = deadline.expired() and remaining is not None and remaining <= timeout
-                        env = Envelope.error_envelope(exc)
+                        active_turn = asyncio.create_task(engine_turn(prompt))
+                        done, _ = await asyncio.wait({active_turn}, timeout=turn_limit)
+                        if not done:
+                            wall_expired = remaining is not None and remaining <= timeout
+                            raise TimeoutError("turn deadline reached")
+                        env = active_turn.result()
                     except Exception as exc:
                         env = Envelope.error_envelope(exc)
                     finally:
                         gate.accepting = channel.accepting = False
                         close_pending_tickets(store, job_id, "turn ended; approval no longer actionable")
+                pending_callbacks = cleanup.pending_callbacks
                 reported_model = env.metadata.model if env.metadata.model_resolved else None
                 # Claude SDK assistant messages are additive and authoritative.
                 # Fall back to the result envelope when messages are unavailable;
@@ -1032,6 +1079,9 @@ def run_job(
                     env.error.type == "TimeoutError" or "Turn timed out on durable thread" in env.error.message
                     or turn_limited
                 )
+                if (timed_out and can_write and not intentional_review and writer_job is None
+                        and (uncommitted := await asyncio.to_thread(_uncommitted_count, lock.cwd))):
+                    evidence.update(progress=True, uncommitted_paths=uncommitted)
                 handle = getattr(engine, "thread_id", None) or getattr(engine, "session_id", None)
                 refusal = independence_refusal(handle)
                 # The writer's conversation keeps its own policy binding.
@@ -1104,7 +1154,7 @@ def run_job(
                     return _finish("partial", "", "automatic continuations exhausted after progress")
                 if not turns[-1]["thread_id"]:
                     return _finish("partial", "", "progress recorded, but no durable thread is available to resume")
-                prompt = CONTINUATION_PROMPT
+                prompt = UNCOMMITTED_CONTINUATION_PROMPT if evidence.get("uncommitted_paths") else CONTINUATION_PROMPT
             raise AssertionError("unreachable")
 
         session_context: AbstractContextManager[Any] = nullcontext()
@@ -1118,7 +1168,17 @@ def run_job(
         with session_context as session, _tempdir.temp_env(temp_dir):
             if session is not None:
                 options["session"] = session
-            return asyncio.run(run_turns(options))
+            runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+            try:
+                return runner.run(run_turns(options))
+            finally:
+                if pending_callbacks:
+                    # TurnCleanup already closed the subprocess tree and tried
+                    # to drain callbacks. Runner.close() would wait for those
+                    # same callbacks again, this time without a deadline.
+                    runner.get_loop().close()
+                else:
+                    runner.close()
     except BaseException as exc:
         # BaseException, not Exception: Ctrl+C (KeyboardInterrupt) and a
         # cancelled asyncio task (CancelledError) both derive from
@@ -1140,9 +1200,13 @@ def run_job(
         try:
             approval_registry.revoke_coder_hand(job_id)
         finally:
-            _tempdir.remove_job_temp_dir(temp_dir)
-            slot.release()
-            lock.release()
+            try:
+                _tempdir.remove_job_temp_dir(temp_dir)
+            finally:
+                try:
+                    slot.release()
+                finally:
+                    lock.release()
 
 
 def _mark_slot_interrupted(

@@ -282,7 +282,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                 checked_roots.add(key)
             findings.extend(_command_findings(task.task_id, data, root))
             launch_mode = getattr(args, "launch_mode", None) or "auto"
-            if launch_mode != "legacy":
+            if launch_mode not in _launch.BRIDGE_GATED_OPTIONS:
                 if launch_mode == "auto":
                     launch_mode = "governed"  # Dispatcher launches carry a task claim.
                 profile = str(data.get("requested_profile") or "default")
@@ -296,7 +296,7 @@ def check_project(project: str, args: argparse.Namespace) -> list[Finding]:
                         if "Governed local launch refused" in str(exc):
                             findings.append(_finding(
                                 "error", "governed-launch-unavailable", task.task_id, str(exc),
-                                "Pass --launch-mode legacy or record a matching green release check.",
+                                "Pass --launch-mode bridge-gated or record a matching green release check.",
                             ))
                             break
         for dependency in data.get("dependency_ids", []) or []:

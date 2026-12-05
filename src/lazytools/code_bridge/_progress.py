@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+UNCOMMITTED_CONTINUATION = "continued with uncommitted changes"
+
 
 def _git(path: Path, *args: str) -> str:
     return subprocess.run(
@@ -73,4 +75,6 @@ def history_text(turns: list[dict[str, Any]]) -> str:
         commits = ", ".join(turn["commits"]) or "none"
         refs = ", ".join(f"{r['ref']}={r['after']}" for r in turn["pushed_refs"]) or "none"
         lines.append(f"turn {turn['turn']} ({'initial' if turn['turn'] == 0 else 'continuation'}): {turn['outcome']}; commits: {commits}; pushed refs: {refs}")
+        if turn.get("continued_with_uncommitted_changes"):
+            lines[-1] += f"; {UNCOMMITTED_CONTINUATION}"
     return "\n".join(lines)
