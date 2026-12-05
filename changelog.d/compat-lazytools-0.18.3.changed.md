@@ -1,0 +1,1 @@
+- Moved the verified LazyTools ref to v0.18.3 (bridge auto-mode unknown-class denial, delegate pipeline launch fixes).
