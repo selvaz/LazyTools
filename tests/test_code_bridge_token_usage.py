@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
-from lazybridge import Store
+from lazybridge import Envelope, Store
+from lazybridge.engines.codex.app_server import CodexAppServerClient
 
 import _code_bridge_fakes as fakes
 from lazytools.code_bridge import _jobs, _store, _usage
@@ -84,6 +86,44 @@ def test_codex_reasoning_ignores_rollout_removed_during_discovery(tmp_path, monk
     monkeypatch.setattr(type(rollout), "stat", raced_stat)
 
     assert _usage.codex_reasoning_tokens(tmp_path, thread_id) == 0
+
+
+def test_codex_failed_turn_usage_is_kept_when_a_later_call_succeeds(
+    tmp_path, monkeypatch
+) -> None:
+    fakes.install(monkeypatch)
+    db_path = tmp_path / "bridge.sqlite"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    samples = iter((11, 7))
+
+    async def run_transport(_client, *, progress, **_kwargs):
+        progress["thread_id"] = "durable-thread"
+        if not getattr(run_transport, "failed", False):
+            run_transport.failed = True
+            raise RuntimeError("turn failed after reporting usage")
+        return SimpleNamespace(thread_id="durable-thread")
+
+    async def run_agent(agent, prompt):
+        client = agent.engine.kwargs["client"]
+        with pytest.raises(RuntimeError, match="turn failed"):
+            await client.run(progress={})
+        await client.run(progress={})
+        return Envelope(task=prompt, payload="done")
+
+    monkeypatch.setattr(CodexAppServerClient, "run", run_transport)
+    monkeypatch.setattr(fakes.FakeAgent, "run", run_agent)
+    monkeypatch.setattr(_usage, "codex_reasoning_tokens", lambda *_args: next(samples))
+
+    result = _jobs.run_job(
+        engine_name="codex", cwd=str(repo), root=str(tmp_path), task="do it",
+        db_path=db_path, launch_mode="legacy",
+    )
+
+    with _store.build_store(db_path) as store:
+        row = _jobs.find_job(store, _store.build_job_registry(store), result.job_id)
+    assert result.status == "done", result.error
+    assert row["usage"]["reasoning_tokens"] == 18
 
 
 def test_claude_usage_deduplicates_revisions_and_uses_final_output() -> None:
@@ -166,8 +206,9 @@ def test_recorded_usage_creates_claimed_row_in_separate_project_store() -> None:
     assert report["today_usd"] == 0.42
 
 
+@pytest.mark.parametrize("result_write_fails", [False, True])
 def test_claimed_local_job_usage_is_visible_in_cli_and_project_report(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, result_write_fails
 ) -> None:
     project_id = "usage-integration"
     project_db = tmp_path / "projects.sqlite"
@@ -203,12 +244,17 @@ def test_claimed_local_job_usage_is_visible_in_cli_and_project_report(
     script = fakes.install(monkeypatch)
     script.usage = {"input_tokens": 30, "cache_read_input_tokens": 8,
                     "output_tokens": 7, "reasoning_tokens": 3}
+    if result_write_fails:
+        def fail_result_write(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(_jobs, "_write_result", fail_result_write)
 
     result = _jobs.run_job(
         engine_name="codex", cwd=str(repo), root=str(tmp_path), task="do it",
         db_path=bridge_db, task_id=task_id, claim_token=claim["claim_token"], launch_mode="legacy",
     )
-    assert result.status == "done"
+    assert result.status == ("failed" if result_write_fails else "done")
     capsys.readouterr()
 
     assert main(["status", result.job_id, "--json", "--db", str(bridge_db)]) == 0
@@ -219,10 +265,10 @@ def test_claimed_local_job_usage_is_visible_in_cli_and_project_report(
     jobs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert next(row for row in jobs if row["job_id"] == result.job_id)["usage"] == status["usage"]
 
-    with Store(db=str(project_db)) as project_store:
-        report = cost_report.project_cost_report(project_store, project_id)
+    report = tools.projects_cost_report(project_id)
     assert report["usage_scope"] == "lifetime"
     assert report["usage_by_engine"] == {"codex": status["usage"]}
+    assert report["jobs_by_status"] == {result.status: 1}
 
 
 def test_project_usage_refuses_an_unrelated_existing_job_id() -> None:

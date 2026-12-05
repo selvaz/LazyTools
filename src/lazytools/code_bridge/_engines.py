@@ -278,6 +278,7 @@ def build_codex_engine(
 
         async def run(self, *, progress: dict[str, Any] | None = None, **kwargs: Any) -> Any:
             engine_activity = progress.get("on_activity") if progress is not None else None
+            reported_thread_id = kwargs.get("thread_id")
             if on_activity is not None and progress is not None:
                 def report_activity() -> None:
                     if engine_activity is not None:
@@ -287,14 +288,20 @@ def build_codex_engine(
                 progress["on_activity"] = report_activity
             try:
                 result = await super().run(progress=progress, **kwargs)
-                thread_id = getattr(result, "thread_id", None)
-                if on_usage is not None and thread_id:
+                reported_thread_id = getattr(result, "thread_id", None) or reported_thread_id
+                return result
+            finally:
+                # The app server publishes the durable thread id through
+                # ``progress`` before a turn is sent.  A timeout or transport
+                # failure can therefore leave real counters in its rollout
+                # even though no result object was returned.
+                if progress is not None:
+                    reported_thread_id = progress.get("thread_id") or reported_thread_id
+                if on_usage is not None and reported_thread_id:
                     home = state_dir if launch.report is not None else Path(
                         os.environ.get("CODEX_HOME", Path.home() / ".codex")
                     )
-                    on_usage({"reasoning_tokens": _usage.codex_reasoning_tokens(home, thread_id)})
-                return result
-            finally:
+                    on_usage({"reasoning_tokens": _usage.codex_reasoning_tokens(home, reported_thread_id)})
                 if on_activity is not None and progress is not None:
                     if engine_activity is None:
                         progress.pop("on_activity", None)
