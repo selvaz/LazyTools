@@ -1007,6 +1007,7 @@ def run_job(
             turns: list[dict[str, Any]] = []
             commit_continuation = False
             original_report: str | None = None
+            can_checkpoint_dirty = can_write and not intentional_review and writer_job is None
             before = await asyncio.to_thread(_progress.snapshot, lock.cwd)
             job_branch = before.get("branch")
             for turn in range(max_continuations + 2):
@@ -1016,6 +1017,7 @@ def run_job(
                     close_pending_tickets(store, job_id, "continuation preflight: previous turn is closed")
                     if pending_ticket_ids(store, job_id):
                         raise RuntimeError("continuation preflight left pending approval tickets")
+                dirty_before = await asyncio.to_thread(_progress.worktree_fingerprint, lock.cwd) if can_checkpoint_dirty else None
                 remaining = None if max_wall is None else max_wall - (time.monotonic() - wall_started)
                 if remaining is not None and remaining <= 0:
                     return _finish("partial" if any(t["progress"] for t in turns) else "failed", "", "max wall reached")
@@ -1069,6 +1071,7 @@ def run_job(
                 close_pending_tickets(store, job_id, "turn cleanup completed; approval no longer actionable")
                 if pending_ticket_ids(store, job_id):
                     raise RuntimeError("turn cleanup left pending approval tickets")
+                dirty_after = await asyncio.to_thread(_progress.worktree_fingerprint, lock.cwd) if can_checkpoint_dirty else None
                 after = await asyncio.to_thread(_progress.snapshot, lock.cwd, job_branch)
                 evidence = await asyncio.to_thread(_progress.changes, lock.cwd, before, after)
                 turn_limited = (
@@ -1079,9 +1082,8 @@ def run_job(
                     env.error.type == "TimeoutError" or "Turn timed out on durable thread" in env.error.message
                     or turn_limited
                 )
-                if (timed_out and can_write and not intentional_review and writer_job is None
-                        and (uncommitted := await asyncio.to_thread(_uncommitted_count, lock.cwd))):
-                    evidence.update(progress=True, uncommitted_paths=uncommitted)
+                if timed_out and dirty_before is not None and dirty_after is not None and dirty_before[0] != dirty_after[0]:
+                    evidence.update(progress=True, uncommitted_paths=dirty_after[1])
                 handle = getattr(engine, "thread_id", None) or getattr(engine, "session_id", None)
                 refusal = independence_refusal(handle)
                 # The writer's conversation keeps its own policy binding.

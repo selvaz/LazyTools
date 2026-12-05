@@ -91,7 +91,11 @@ def test_commit_then_timeout_resumes_same_thread_and_finishes(workspace, monkeyp
     assert json.loads(capsys.readouterr().out)["continuations"] == 1
 
 
-def test_timeout_without_changes_fails_no_progress(workspace, monkeypatch):
+@pytest.mark.parametrize("dirty", [False, True])
+def test_timeout_without_changes_fails_no_progress(workspace, monkeypatch, dirty):
+    if dirty:
+        (workspace / "scratch.txt").write_text("pre-existing scratch", encoding="utf-8")
+
     async def turn(engine, *args, **_options):
         engine.finish_turn()
         raise TimeoutError("turn deadline")
@@ -101,6 +105,37 @@ def test_timeout_without_changes_fails_no_progress(workspace, monkeypatch):
     assert result.status == "failed"
     assert result.error.startswith("no progress:")
     assert row(workspace, result)["continuations"] == 0
+
+
+@pytest.mark.parametrize("kind", ["unstaged", "staged", "untracked"])
+def test_turn_limit_resumes_for_changed_content_but_stops_when_it_stays_dirty(workspace, monkeypatch, kind):
+    path = workspace / "dirty.txt"
+    if kind != "untracked":
+        path.write_text("original", encoding="utf-8")
+        git(workspace, "add", path.name)
+        git(workspace, "commit", "-m", "track file")
+    path.write_text("dirty before turn", encoding="utf-8")
+    if kind == "staged":
+        git(workspace, "add", path.name)
+    original_status = git(workspace, "status", "--porcelain")
+    prompts = []
+
+    async def turn(engine, prompt, *args, **_options):
+        engine.finish_turn()
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            path.write_text("modified in turn", encoding="utf-8")
+            if kind == "staged":
+                git(workspace, "add", path.name)
+            assert git(workspace, "status", "--porcelain") == original_status
+        raise TimeoutError("turn deadline")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace)
+    assert result.status == "failed"
+    assert result.error.startswith("no progress:")
+    assert prompts[1:] == [_jobs.UNCOMMITTED_CONTINUATION_PROMPT]
+    assert [turn["progress"] for turn in row(workspace, result)["turns"]] == [True, False]
 
 
 @pytest.mark.parametrize(("engine_name", "tracked"), [("claude", False), ("codex", True)])
