@@ -48,7 +48,8 @@ def test_writer_deadline_rereads_then_requires_a_decision_only_if_pending(tmp_pa
         now = 110.0
         if still_pending:
             code, event = wake()
-            assert code not in {run.DONE, run.WAITING}
+            assert code == run.NEEDS_DECISION
+            assert event["status"] == "needs-decision"
             reason = f"writer deadline exceeded ({RECEIPT})"
             assert reason in event["reason"]
             record = store.read(KEY)

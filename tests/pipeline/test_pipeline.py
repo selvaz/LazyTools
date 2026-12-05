@@ -13,6 +13,7 @@ from lazybridge import Store
 
 from lazytools.pipeline.github_adapter import ci_path
 from lazytools.pipeline.pipeline import ci_failures
+from lazytools.pipeline.run import NEEDS_DECISION
 
 from .fixture_pipeline import (
     BASE_TIME,
@@ -99,7 +100,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_t3_claim_crash_and_concurrent_runner(self):
         self.kill("produce", "claimed", while_paused=lambda: self.run_worker("produce", 5))
-        self.assertIn("without a saved receipt", self.run_worker("produce", 3)["reason"])
+        self.assertIn("without a saved receipt", self.run_worker("produce", NEEDS_DECISION)["reason"])
         self.assertEqual(self.trace("sends"), [])
         self.assertEqual(self.trace("pr-effects"), [])
 
@@ -108,7 +109,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([task["title"] for task in self.trace("sends")], ["Rewritten title 1"])
         output = subprocess.run(self.argv("produce", "ok", "", BASE_TIME), capture_output=True, text=True, timeout=60)
         self.assertEqual(len(self.trace("sends")), 1, output.stdout)
-        self.assertEqual(output.returncode, 3, output.stdout)
+        self.assertEqual(output.returncode, NEEDS_DECISION, output.stdout)
         self.assertIn("without a saved receipt", output.stdout)
         self.assertEqual(self.trace("pr-effects"), [])
         decision = self.run_worker("decide-sent", 0)
@@ -120,7 +121,7 @@ class PipelineTests(unittest.TestCase):
     def test_t3_decide_not_sent_after_claim_only_crash(self):
         self.kill("produce", "claimed")
         self.assertEqual(self.trace("sends"), [])
-        self.assertEqual(self.run_worker("produce", 3)["status"], "blocked")
+        self.assertEqual(self.run_worker("produce", NEEDS_DECISION)["status"], "needs-decision")
         self.assertEqual(self.run_worker("decide-not-sent", 0)["choice"], "not-sent")
         self.assert_produced_once()
         self.assertEqual(self.claim()["decisions"][0]["choice"], "not-sent")
@@ -197,8 +198,8 @@ class PipelineTests(unittest.TestCase):
         self.assert_produced_once()
 
     def test_t4_submit_429_is_unknown(self):
-        self.assertIn("Unknown writer outcome", self.run_worker("produce", 3, "send429")["reason"])
-        self.run_worker("produce", 3)
+        self.assertIn("Unknown writer outcome", self.run_worker("produce", NEEDS_DECISION, "send429")["reason"])
+        self.run_worker("produce", NEEDS_DECISION)
         self.assertEqual(len(self.trace("sends")), 1)
         self.assertEqual(self.claim()["state"], "unknown")
         self.assertIsInstance(self.claim()["owner_pid"], int)

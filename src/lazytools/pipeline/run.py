@@ -11,6 +11,7 @@ import sys
 from getpass import getuser
 from pathlib import Path, PureWindowsPath
 from time import time
+from typing import Never
 
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
@@ -20,7 +21,13 @@ from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_p
 from .reviewers import Reviewer, qualify_reviewer, resolve_codex
 from .writer import TASK, CodexCloud, ConfigurationError, Stop
 
-DONE, WAITING, BLOCKED, BUSY, READY = 0, 2, 3, 5, 6
+DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        self.print_usage(sys.stderr)
+        self.exit(USAGE, f"{self.prog}: error: {message}\n")
 
 
 def emit(status, **fields):
@@ -35,7 +42,7 @@ def positive_seconds(value: str) -> float:
 
 
 def arguments(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     produce = modes.add_parser("produce")
     produce.add_argument("run")
@@ -138,7 +145,10 @@ def invoke(agent, store, task):
     if error.type == "ConcurrentPlanRunError":
         emit("busy")
         return BUSY
-    if error.type in {"ConfigurationError", "UnknownOutcome"}:
+    if error.type == "UnknownOutcome":
+        emit("needs-decision", reason=error.message)
+        return NEEDS_DECISION
+    if error.type == "ConfigurationError":
         emit("blocked", reason=error.message)
         return BLOCKED
     emit("blocked", reason=store.read("terminal") or f"Plan failed ({error.type})")
