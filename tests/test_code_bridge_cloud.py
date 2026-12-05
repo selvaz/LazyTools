@@ -26,6 +26,7 @@ import pytest
 from code_bridge_test_helpers import write_native_python_executable, write_python_executable
 from lazytools.code_bridge import _cloud, _cloud_preflight, _cloud_stop, _concurrency, _jobs, _store, cli
 from lazytools.code_bridge._concurrency import EngineSlot
+from lazytools.code_bridge._preamble import WRITER_PREAMBLE
 
 TASK_URL = "https://chatgpt.com/codex/tasks/task_e_abc123"
 
@@ -521,7 +522,7 @@ def test_submit_stores_handle_and_where_cloud(cloud, capsys):
         "cloud", "exec", "--env", "env_widgets", "--branch", "feature-x"
     ]
     assert Path(call["cwd"]).resolve() == cloud.repo.resolve()
-    assert call["stdin"].startswith(_cloud.CLOUD_PREAMBLE)
+    assert call["stdin"].startswith(WRITER_PREAMBLE + "\n\n" + _cloud.CLOUD_PREAMBLE)
     assert call["stdin"].endswith("Add a feature" + _cloud.CLOUD_REPORT_SUFFIX)
 
     store = _store.build_store(cloud.db)

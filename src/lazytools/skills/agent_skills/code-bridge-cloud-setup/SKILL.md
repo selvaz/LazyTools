@@ -25,6 +25,14 @@ Read it if you need detail. This file tells you how to run the session.
   (`token_env`).
 - **Never push, merge or change branches for the user.** If a branch is
   unpushed, show the `git push` command and let the user run or approve it.
+- **Ask the minimum.** Check what a command can tell you and decide routine
+  choices yourself. Ask once, in one message with a proposed default per
+  question, and only for web-UI facts or owner-only matters (secrets, payments,
+  pushes, merges). Writer cloud jobs get the same "ask the minimum" preamble
+  automatically; do not paste it into the brief.
+- **Writer work only through the bridge.** The first real job below is a writer
+  job and goes through `lazytools-code-bridge run --where cloud`. Read-only
+  reviews are exempt.
 - **Use structured briefs.** Include `Goal`, `Context`, `Constraints`, `Done
   when`, and `Report` headings so `brief-check` does not warn.
 - **Edit `code-bridge.toml` minimally.** Read it first, keep every existing
@@ -150,7 +158,7 @@ billed cloud task):
 ```bash
 lazytools-code-bridge run --where cloud --allow-cloud --engine codex  --cwd <repo> --branch <default-branch> --task @brief.md
 lazytools-code-bridge run --where cloud --allow-cloud --engine claude --cwd <repo> --branch <default-branch> --task @brief.md
-lazytools-code-bridge wait <job>
+lazytools-code-bridge wait <job> --timeout 7200
 lazytools-code-bridge result <job>
 lazytools-code-bridge apply <job>
 ```
@@ -160,13 +168,20 @@ Explain what they will see:
 - Cloud jobs use the local lifecycle: they appear in `jobs`; `wait` waits and
   `result` reads the result. Reviews use the opposite engine, as locally.
 - `--where cloud` requires `--allow-cloud`, takes `--branch`, and does not
-  accept `--session`.
+  accept `--session`. It also refuses `--effort`, `--needs`, `--max-wall` and
+  `--wait-for-slot`; `--engine` is required (quota routing is local-only).
+  Auto mode with approval cards, the default local writer mode since 0.18.0,
+  does not apply: a cloud agent's commands run outside the local approval gate,
+  and `--strict` has no effect on a cloud job.
+- Never wait unbounded: `wait` takes `--timeout` (cloud jobs default to
+  7200 seconds); run it under a background monitor and re-check `status` when
+  it expires.
 - Codex: `wait` polls the task. A ready task with zero files can be correct if
   the requested change is already present; check the base before calling it a
   failure. Then `apply <job>` creates a worktree at the task's base commit.
   Codex normally has no Git remote and cannot push or open a PR. Review with
   the opposite engine, then have the user commit, push, and open the PR from
-  the applied worktree. Landing automation is tracked separately.
+  the applied worktree. `--open-pr` / `--land` can land a result automatically; this walkthrough uses the manual `apply` handoff.
 - Claude: `status` says `submitted (no status API): open <url>` until the
   session pushes a `claude/...` branch. Then `result` shows its diff and
   `apply` checks it out in a new worktree. Nothing is pushed.
