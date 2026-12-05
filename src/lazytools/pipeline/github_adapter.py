@@ -238,7 +238,7 @@ class GitHub:
         # The versioned owner gate's preview is read-only and exits 2.
         if self.gate is None or not self.gate.is_file():
             raise Stop("The configured safe_merge.sh is missing")
-        result = self.shell([self.bash, str(self.gate), "LazyTools", str(number)], cwd=self.root)
+        result = self.shell([self.bash, self.gate.as_posix(), "LazyTools", str(number)], cwd=self.root)
         if result.returncode != 2:
             raise Transient(f"Merge gate preview failed (exit {result.returncode})")
         summary = re.findall(r"^== \d+ item\(s\); review gate: .+$",

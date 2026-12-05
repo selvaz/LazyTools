@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import sys
 from getpass import getuser
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from time import time
 
 from lazybridge import Store
@@ -40,7 +42,7 @@ def arguments(argv=None):
         help="Versioned safe_merge.sh (default: LAZYTOOLS_PIPELINE_GATE)",
     )
     land.add_argument(
-        "--bash", default=os.getenv("LAZYTOOLS_PIPELINE_BASH") or "bash",
+        "--bash", default=os.getenv("LAZYTOOLS_PIPELINE_BASH"),
         help="Bash command or absolute path (default: LAZYTOOLS_PIPELINE_BASH or bash on PATH)",
     )
     decision = modes.add_parser("decide")
@@ -75,6 +77,17 @@ def stored_logins():
         os.environ.pop(name, None)
     os.environ.update(GH_HOST="github.com", GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
                       GH_NO_EXTENSION_UPDATE_NOTIFIER="1", NO_COLOR="1")
+
+
+def resolve_bash(configured: str | None) -> str:
+    executable = shutil.which(configured or "bash")
+    if executable is None:
+        raise Stop("Bash was not found. Set --bash or LAZYTOOLS_PIPELINE_BASH to its executable")
+    if sys.platform == "win32":
+        wsl_bash = PureWindowsPath(os.getenv("SystemRoot", r"C:\Windows")) / "System32" / "bash.exe"
+        if PureWindowsPath(executable) in {wsl_bash, PureWindowsPath(r"C:\Windows\System32\bash.exe")}:
+            raise Stop("WSL bash.exe cannot run the merge gate. Set --bash or LAZYTOOLS_PIPELINE_BASH to Git Bash")
+    return str(Path(executable).resolve())
 
 
 def directory(workspace: Path, *parts: str) -> Path:
@@ -143,11 +156,12 @@ def run(args: argparse.Namespace) -> int:
         raise Stop("Set --gate or LAZYTOOLS_PIPELINE_GATE to the versioned safe_merge.sh")
     if not args.cloud_environment:
         raise Stop("Set --cloud-environment or LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT")
+    bash = None if producing else resolve_bash(args.bash)
     stored_logins()
     work = directory(workspace, args.mode, args.run if producing else str(args.pr))
     for key in ("TEMP", "TMP", "TMPDIR"):
         os.environ[key] = work.as_posix()
-    github = GitHub(work, None) if producing else GitHub(work, args.gate.resolve(), bash=args.bash)
+    github = GitHub(work, None) if producing else GitHub(work, args.gate.resolve(), bash=bash)
     store = Store(db=str(work / "state.sqlite"))
     try:
         if producing:

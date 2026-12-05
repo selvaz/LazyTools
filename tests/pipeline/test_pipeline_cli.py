@@ -2,10 +2,14 @@
 
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 
+import pytest
 from lazybridge import Store
 
 from lazytools.pipeline import run, waker
+from lazytools.pipeline.github_adapter import GitHub
+from lazytools.pipeline.writer import Stop
 
 
 def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
@@ -44,3 +48,29 @@ def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_
     assert (event["status"], event["key"], event["choice"]) == ("decided", key, "not-sent")
     with Store(db=str(db)) as store:
         assert store.read(key)["state"] == "not-sent"
+
+
+def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run.shutil, "which", {"git-bash": "bin/bash"}.get)
+    gate = tmp_path / "gate scripts" / "preview.sh"
+    gate.parent.mkdir()
+    gate.touch()
+    calls = []
+
+    def shell(argv, *, cwd):
+        calls.append((argv, cwd))
+        return CompletedProcess(argv, 2, b"")
+
+    github = GitHub(tmp_path, gate, bash=run.resolve_bash("git-bash"), shell=shell)
+    assert not github.gate_accepts(17, "a" * 40, 1)
+    assert calls == [([str(tmp_path / "bin" / "bash"), gate.as_posix(), "LazyTools", "17"], tmp_path)]
+
+
+def test_pipeline_rejects_windows_wsl_bash(monkeypatch, tmp_path):
+    monkeypatch.setattr(run.sys, "platform", "win32")
+    git_bash = tmp_path / "git-bash.exe"
+    monkeypatch.setattr(run.shutil, "which", {"bash": r"c:\WINDOWS\SYSTEM32\BASH.EXE", "git-bash": str(git_bash)}.get)
+    with pytest.raises(Stop, match="WSL.*--bash.*LAZYTOOLS_PIPELINE_BASH"):
+        run.resolve_bash(None)
+    assert run.resolve_bash("git-bash") == str(git_bash)

@@ -22,7 +22,9 @@ allows the repository owner.
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |
 
 CLI options override the environment. For a Bash executable outside
-`PATH`, pass its absolute path. LazyBridge discovers Codex and accepts
+`PATH`, pass its absolute path. On Windows, if `bash` on `PATH` is the
+System32 WSL launcher, select Git Bash explicitly with `--bash` or
+`LAZYTOOLS_PIPELINE_BASH`. LazyBridge discovers Codex and accepts
 `CODEX_BIN` as an explicit executable path. The Python interpreter that
 launches the waker also runs its child processes.
 
