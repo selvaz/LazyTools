@@ -232,9 +232,11 @@ def local_launch(
     legacy = parent is None and report is None
     if legacy and shell:
         classes = (*classes, "shell")
-    # Native web search is opt-in and survives delegation only when the parent
-    # policy grants the web tool; reviews never request it.
-    web_allowed = web and (parent is None or "web" in parent.tools)
+    # LazyBridge's governed Codex compiler cannot enforce declared network
+    # routes, so a network-on policy is ineligible even with release evidence.
+    # Keep every governed native launch offline; legacy consultations retain
+    # the web access they had before policy compilation, and reviews never ask.
+    web_allowed = web and legacy
     grants: dict[str, Any] = {"tool_classes": classes, "tools": ("web",) if web_allowed else ()}
     if parent is not None:
         grants["tool_classes"] = tuple(set(classes) & parent.tool_classes)
