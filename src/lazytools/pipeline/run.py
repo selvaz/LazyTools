@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -15,7 +16,7 @@ from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
 
 from .github_adapter import GitHub
-from .pipeline import Workflow, can_decide, decide_send, land_plan, produce_plan
+from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_plan, produce_plan
 from .reviewers import Reviewer, qualify_reviewer, resolve_codex
 from .writer import TASK, CodexCloud, ConfigurationError, Stop
 
@@ -24,6 +25,13 @@ DONE, WAITING, BLOCKED, BUSY, READY = 0, 2, 3, 5, 6
 
 def emit(status, **fields):
     print(json.dumps({"status": status, **fields}), flush=True)
+
+
+def positive_seconds(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive number of seconds")
+    return seconds
 
 
 def arguments(argv=None):
@@ -59,6 +67,11 @@ def arguments(argv=None):
         mode.add_argument(
             "--cloud-environment", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT"),
             help="Codex Cloud environment ID (default: LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT)",
+        )
+        mode.add_argument(
+            "--writer-deadline", type=positive_seconds,
+            default=os.getenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", str(WRITER_DEADLINE)),
+            help="Maximum pending time in seconds (default: LAZYTOOLS_PIPELINE_WRITER_DEADLINE or 10800)",
         )
     args = parser.parse_args(argv)
     if args.mode in {"produce", "decide"} and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.run):
@@ -190,7 +203,8 @@ def run(args: argparse.Namespace) -> int:
         binding["revision"] = 1
         if not store.compare_and_swap("binding", None, binding) and store.read("binding") != binding:
             raise Stop("Run arguments differ from the binding saved on its first wake")
-        flow = Workflow(github, CodexCloud(codex, args.cloud_environment, github, time), store)
+        flow = Workflow(github, CodexCloud(codex, args.cloud_environment, github, time), store,
+                        writer_deadline=args.writer_deadline)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
                 land_plan(flow, args.pr, Reviewer(args.reviewer, work, github, time)))
         return invoke(plan, store, task)

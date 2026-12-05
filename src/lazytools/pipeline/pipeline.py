@@ -15,6 +15,7 @@ from .reviewers import findings_text, redact_private, review_comment, saved_find
 from .writer import Base, ConfigurationError, RateLimited, Stop, Transient, Writer
 
 MAX_FIXES = 2
+WRITER_DEADLINE = 3 * 3600
 QUOTA_WINDOW = 6 * 3600
 CI_WINDOW = 3 * 3600
 CI_STABILITY = 30
@@ -76,8 +77,9 @@ def decide_send(store, key, receipt, by, now):
 
 
 class Workflow:
-    def __init__(self, github, writer: Writer, store, clock=time):
+    def __init__(self, github, writer: Writer, store, clock=time, *, writer_deadline=WRITER_DEADLINE):
         self.github, self.writer, self.store, self.clock = github, writer, store, clock
+        self.writer_deadline = writer_deadline
 
     def send(self, data):
         key = send_key(data)
@@ -114,17 +116,29 @@ class Workflow:
     def poll(self, data):
         key = send_key(data)
         record = self.store.read(key)
+        if record["state"] in {"claimed", "unknown", "not-sent"}:
+            # Use the same claim and decision checks even when resuming at poll.
+            self.send(data)
+            record = self.store.read(key)
         base = Base(**record["base"])
         if record["state"] != "result":
+            receipt = record["receipt"]
             try:
-                artifact = self.writer.poll(record["receipt"], base)
-                if artifact is None:
-                    raise PlanPaused(f"Cloud task {record['receipt']} is pending")
-                if artifact.branch != base.branch:
-                    raise Stop("Writer returned a different destination branch")
-                outcome = {"head": sha(artifact.head)}
+                artifact = self.writer.poll(receipt, base)
+                if artifact is not None:
+                    if artifact.branch != base.branch:
+                        raise Stop("Writer returned a different destination branch")
+                    outcome = {"head": sha(artifact.head)}
             except Stop as error:
                 outcome = {"failure": str(error)}
+            else:
+                if artifact is None:
+                    if self.clock() < record["at"] + self.writer_deadline:
+                        raise PlanPaused(f"Cloud task {receipt} is pending")
+                    reason = f"writer deadline exceeded ({receipt})"
+                    if not self.store.compare_and_swap(key, record, {**record, "state": "unknown", "reason": reason}):
+                        raise UnknownOutcome(f"Send record changed while recording the writer deadline for {key}")
+                    raise UnknownOutcome(f"Unknown writer outcome for {key}: {reason}")
             record = {**record, **outcome, "state": "result"}
             self.store.write(key, record)
         if "failure" in record:
@@ -207,7 +221,7 @@ class Workflow:
                     result = fn(data)
                     if inspect.isawaitable(result):
                         result = await result
-                except PlanPaused:
+                except (PlanPaused, UnknownOutcome):
                     clear_waits()
                     raise
                 clear_waits()

@@ -50,6 +50,17 @@ def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path)
         assert run.arguments(["decide", "example", "--not-sent"]).workspace.resolve() == expected
 
 
+def test_writer_deadline_defaults_and_overrides(monkeypatch):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", raising=False)
+    assert run.arguments(["land", "17"]).writer_deadline == 10800
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", "3600")
+    produce = ["produce", "example", "brief.md", "--title", "Example"]
+    assert run.arguments(produce).writer_deadline == 3600
+    assert run.arguments([*produce, "--writer-deadline", "20"]).writer_deadline == 20
+    with pytest.raises(SystemExit):
+        run.arguments([*produce, "--writer-deadline", "0"])
+
+
 def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(Path(run.__file__).resolve().parents[2]))
