@@ -23,6 +23,7 @@ class NoTicket:
     "lazytools-code-bridge quick --task example",
     "lazytools-code-bridge apply task123",
     "lazytools-code-bridge cloud exec",
+    "python -m lazytools.code_bridge run --where cloud",
     'py -3.11 -m lazytools.code_bridge run --where cloud',
     r'& "C:\Program Files\Python\python.exe" -I -m lazytools.code_bridge quick',
     "python3 -m lazytools.code_bridge models --probe-claude",
@@ -62,6 +63,9 @@ async def test_read_only_bridge_command_can_run_without_ticket(command):
 
 @pytest.mark.parametrize("command", [
     "./lazytools-code-bridge --help",
+    "python '-cprint(123)' -m lazytools.code_bridge --help",
+    "python -c x -m lazytools.code_bridge status",
+    "python -m lazytools.code_bridge --help",
     "python -m lazytools.code_bridge status task123",
     "py -m lazytools.code_bridge run --help",
     "python -I -m lazytools.code_bridge jobs",
@@ -71,7 +75,7 @@ def test_untrusted_invocation_does_not_get_read_only_bridge_permission(command, 
     gate = BridgeGate(channel=NoTicket(), rules=(), **policy)
     request = ApprovalRequest(provider="claude-code", kind="tool", name="Bash",
                               arguments={"command": command})
-    assert gate._match(request).tier != "allow"
+    assert gate._match(request).tier == "ask"
 
 
 @pytest.mark.parametrize("command", [
