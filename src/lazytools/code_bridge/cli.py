@@ -725,6 +725,20 @@ def _resolve_placement(args: argparse.Namespace) -> int | None:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    # Validate raw argument values before consulting workspace config or Git.
+    try:
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            raise ValueError("--timeout must be a finite number greater than 0")
+        if args.max_turns <= 0:
+            raise ValueError("--max-turns must be an integer greater than 0")
+        if not 0 <= args.max_continuations <= _jobs.MAX_CONTINUATIONS:
+            raise ValueError(f"--max-continuations must be an integer from 0 to {_jobs.MAX_CONTINUATIONS}")
+        if args.max_wall is not None and (not math.isfinite(args.max_wall) or args.max_wall <= 0):
+            raise ValueError("--max-wall must be a finite number greater than 0")
+        args.routing = json.loads(args.routing_record) if args.routing_record else None
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     refusal = _configure_run_root(args)
     if refusal is not None:
         return refusal
@@ -759,21 +773,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("error: run requires --task", file=sys.stderr)
         return 2
     try:
-        if not math.isfinite(args.timeout) or args.timeout <= 0:
-            raise ValueError("--timeout must be a finite number greater than 0")
-        if args.max_turns <= 0:
-            raise ValueError("--max-turns must be an integer greater than 0")
-        if not 0 <= args.max_continuations <= _jobs.MAX_CONTINUATIONS:
-            raise ValueError(f"--max-continuations must be an integer from 0 to {_jobs.MAX_CONTINUATIONS}")
-        if args.max_wall is not None and (not math.isfinite(args.max_wall) or args.max_wall <= 0):
-            raise ValueError("--max-wall must be a finite number greater than 0")
         if args.engine is None and args.tier is None:
             raise ValueError(
                 "run requires --tier T or --engine E; choose a tier for quota-aware routing or an explicit engine"
             )
         task = _read_task(args.task)
         registry_db = _selected_registry_db(args)
-        args.routing = json.loads(args.routing_record) if args.routing_record else None
         if not args.tier and args.session:
             from lazytools.code_bridge import _engines
 
