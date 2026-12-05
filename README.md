@@ -5,7 +5,7 @@ It connects engine-backed coding tools, detached jobs with durable approval
 tickets, shared project evidence and deterministic quota routing. One engine
 writes, the other reviews; code runs the checks and records the acceptance.
 
-**LazyTools 0.10.5 is Alpha.** It requires LazyBridge 1.8.1 or later within
+**LazyTools 0.18.0 is Alpha.** It requires LazyBridge 1.12.0 or later within
 1.x. LazyBridge core is Stable; that does not make every integration Stable.
 With a subscription login, coding runtimes use your plan's quota; LazyTools
 inherits runtime authentication and does not force a billing path.
@@ -46,7 +46,7 @@ lazyfin          Portfolio Manager AI — the finance domain layer on top of
 
 ## Install the assistant skills
 
-After installing LazyTools with the `mcp` extra and LazyBridge 1.8.7 or newer,
+After installing LazyTools with the `mcp` extra and LazyBridge 1.12.0 or newer,
 run these three commands to install both skills and register the read-only
 server in Claude Code:
 

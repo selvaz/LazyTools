@@ -1,0 +1,1 @@
+- Updated documentation install snippets to the verified LazyTools v0.18.0 and LazyBridge 1.12.0 release set.
