@@ -8,12 +8,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-05
+
 ### Added
 - Recorded engine-reported token usage and available cost on settled code-bridge jobs, and exposed it in JSON job views and project cost reports (#531).
 - Combined project dispatcher events with job events in `wait-any --project` and `bridge_events(projects=...)`, using one resumable event cursor.
 - Add owner-issued merge cards and opt-in dispatcher automatic merging after current-head review, green CI, and owner-controlled repository gates.
 - Added opt-in opposite-engine reviews for dispatcher-landed pull requests, including bounded repair attempts and review status events.
 - Added blocking `dispatch_wait` MCP and `dispatch-wait` CLI interfaces for project tickets and actionable dispatcher events.
+- Changelog entries are now one fragment file per PR in `changelog.d/`, checked in CI and assembled into `CHANGELOG.md` at release by `tools/changelog_assemble.py`, so open PRs no longer conflict on `[Unreleased]`.
+
+### Changed
+- Default local code-bridge writers to native auto approvals. The `--strict` flag now also selects the strict approval profile. Keep Claude's sensitive requests on the bridge approval gate, apply per-job Git and GitHub publishing overrides to Codex, and show Codex auto-review decisions in job results.
 
 ### Fixed
 - Made cloud apply release branches held by verified bridge worktrees and print the exact detach command when another checkout holds the branch (#337).
@@ -25,6 +31,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Isolated simultaneous quick-run branches, allowed stored quick-job results to be read, and told writers which Python interpreter runs required checks (#532).
 - Continued Claude Code jobs that reach their agentic turn limit when they leave committed progress, using the existing continuation and wall-clock budgets; added configurable per-turn limits to local launches.
 - Passed redacted approval-ticket rejection reasons and expiry guidance back to code-bridge agents.
+* Preserve CEO rejection attribution in the shared approval ticket, including when the registry and job store use the same database.
+- Count Codex reasoning from the actual task boundary when compaction writes a mid-turn context.
+- Report lifetime project token usage separately by engine and preserve usage across claimed-job status views.
+- Make cloud apply worktree recovery require the recorded base commit, preserve clean operator commits and ignored files, clean up failed ownership-marker writes safely, and clearly reject Git older than 2.36.
 
 ## [0.17.2] - 2026-11-29
 

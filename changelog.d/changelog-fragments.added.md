@@ -1,1 +1,0 @@
-- Changelog entries are now one fragment file per PR in `changelog.d/`, checked in CI and assembled into `CHANGELOG.md` at release by `tools/changelog_assemble.py`, so open PRs no longer conflict on `[Unreleased]`.
