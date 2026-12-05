@@ -232,13 +232,18 @@ def local_launch(
     legacy = parent is None and report is None
     if legacy and shell:
         classes = (*classes, "shell")
-    grants: dict[str, Any] = {"tool_classes": classes, "tools": ("web",) if legacy and web else ()}
+    # LazyBridge's governed Codex compiler cannot enforce declared network
+    # routes, so a network-on policy is ineligible even with release evidence.
+    # Keep every governed native launch offline; legacy consultations retain
+    # the web access they had before policy compilation, and reviews never ask.
+    web_allowed = web and legacy
+    grants: dict[str, Any] = {"tool_classes": classes, "tools": ("web",) if web_allowed else ()}
     if parent is not None:
         grants["tool_classes"] = tuple(set(classes) & parent.tool_classes)
         grants["mcp_inventory"] = {
             name: {"tools": parent.mcp_inventory_tools[name]} for name in parent.mcp_inventory
         }
-    grant = TaskGrant(cwd, grants, "on" if legacy and web else "off", "local")
+    grant = TaskGrant(cwd, grants, "on" if web_allowed else "off", "local")
     policy = resolve(profile, grant, document) if parent is None else _resolve_local_child(parent, grant, profile, document)
     mode = "ungoverned-legacy" if legacy else "governed"
     if not discovery:
@@ -296,7 +301,9 @@ def native_client(engine: str, launch: _launch.Launch) -> dict[str, Any]:
             policy_api_key=task.codex_api_key if task else None,
             policy_credential_id=task.codex_credential_id if task else None,
         )}
-    return {"client": ShellDisabledClient()} if "shell" not in launch.policy.tool_classes else {}
+    # Codex implements read access through its shell tool. The read-only
+    # sandbox, rather than removing that tool, is the write boundary.
+    return {"client": ShellDisabledClient()} if "read" not in launch.policy.tool_classes else {}
 
 
 @asynccontextmanager

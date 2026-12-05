@@ -1,0 +1,1 @@
+- Keep Codex's shell tool available for read-only code reviews and consultations so it can inspect repository files inside the read-only sandbox. Legacy consultations regain native web search, while governed consultations stay offline because governed Codex launches cannot enforce network routes.
