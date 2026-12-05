@@ -1336,7 +1336,11 @@ claude = 2   # absent or 0 = unlimited
   `queued` and holds the repository lock while waiting. Waiting jobs get slots
   in the order they join the engine queue. With `--detach`, the launcher records
   the job before spawning the worker; that worker is detached before it starts
-  waiting, so closing the launching shell does not discard the queue entry. The
+  waiting, so closing the launching shell does not discard the queue entry.
+  On Windows this survival guarantee applies only when Job Object breakaway
+  succeeds. If the supervisor forbids breakaway, the launcher warns on stderr
+  and records `detach_breakaway: false`; closing the launcher may then stop the
+  queued worker. The
   queued record remains visible to `jobs` with its engine and can be stopped by
   `cancel`. The worker writes any waiting message to its log. A queued launch
   that is refused, interrupted while waiting, or reaches `--slot-timeout`

@@ -1197,7 +1197,9 @@ def _mark_interrupted(store: Any, registry: Any, old_job_id: str, *, db_path: Pa
     )
 
 
-def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
+def find_job(
+    store: Any, registry: Any, job_id: str, *, fail_dead_waiter: bool = True,
+) -> dict[str, Any] | None:
     """One job's record, merged with this bridge's own metadata."""
     job = registry.find(job_id)
     if job is None:
@@ -1208,7 +1210,8 @@ def find_job(store: Any, registry: Any, job_id: str) -> dict[str, Any] | None:
             return None
         job = matches[0]
     meta = _store.read_meta(store, str(job.get("job_id", ""))) or {}
-    return _fail_dead_waiter(store, registry, {**meta, **job})
+    merged = {**meta, **job}
+    return _fail_dead_waiter(store, registry, merged) if fail_dead_waiter else merged
 
 
 def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[str, Any]:
@@ -1221,7 +1224,12 @@ def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[st
     ):
         return job
     job_id = str(job["job_id"])
-    reason = f"queued launch process {pid} died while waiting for an engine slot"
+    cancelling = bool(job.get("cancel_pending"))
+    reason = (
+        f"cancelled by operator: {job.get('cancel_reason') or 'requested cancellation'}"
+        if cancelling else f"queued launch process {pid} died while waiting for an engine slot"
+    )
+    status = "interrupted" if cancelling else "failed"
     key = f"{_store.JOB_PREFIX}{job_id}"
     current = store.read(key)
     meta = _store.read_meta(store, job_id) or {}
@@ -1229,12 +1237,13 @@ def _fail_dead_waiter(store: Any, registry: Any, job: dict[str, Any]) -> dict[st
         not isinstance(current, dict)
         or current.get("status") != "queued"
         or meta.get("pid") != pid
-        or not store.compare_and_swap(key, current, {**current, "status": "failed", "error": reason})
+        or not store.compare_and_swap(key, current, {**current, "status": status, "error": reason})
     ):
         latest = registry.find(job_id)
         return {**(_store.read_meta(store, job_id) or {}), **(latest or job)}
     now = time.time()
     meta.update({"updated_at": now, "completed_at": now})
+    meta.pop("cancel_pending", None)
     _store.write_meta(store, job_id, meta)
     return {**meta, **registry.find(job_id)}
 

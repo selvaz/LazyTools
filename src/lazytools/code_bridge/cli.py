@@ -232,6 +232,19 @@ def _record_intervention(store: Any, job_id: str, kind: str, reason: str | None 
         print(f"warning: action succeeded but its {kind} intervention could not be recorded: {exc}", file=sys.stderr)
 
 
+def _set_cancel_pending(store: Any, job_id: str, reason: str, final: bool) -> None:
+    """Durably advertise a queued cancellation before its waiter is killed."""
+    meta = _store.read_meta(store, job_id) or {"job_id": job_id}
+    meta.update(cancel_pending=True, cancel_reason=reason, cancel_final=final)
+    _store.write_meta(store, job_id, meta)
+
+
+def _clear_cancel_pending(store: Any, job_id: str) -> None:
+    meta = _store.read_meta(store, job_id) or {"job_id": job_id}
+    meta.pop("cancel_pending", None)
+    _store.write_meta(store, job_id, meta)
+
+
 # Windows process-creation flags for a child that must outlive its launcher:
 # no console tie to the parent, its own process group (so a Ctrl+C or a
 # console close aimed at the launcher does not reach it), and out of the
@@ -246,6 +259,21 @@ def _record_intervention(store: Any, job_id: str, kind: str, reason: str | None 
 _CREATE_NO_WINDOW = 0x08000000
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+class _DetachedPid(int):
+    """A PID carrying whether Windows Job Object breakaway succeeded."""
+
+    detach_breakaway: bool
+
+    def __new__(cls, value: int, *, detach_breakaway: bool = True) -> "_DetachedPid":
+        instance = super().__new__(cls, value)
+        instance.detach_breakaway = detach_breakaway
+        return instance
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
 
 
 def _child_argv(args: argparse.Namespace, job_id: str) -> list[str]:
@@ -316,7 +344,8 @@ def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | No
             "env": job_environment(env if env is not None else os.environ),
             "cwd": cwd,
         }
-        if os.name == "nt":
+        detach_breakaway = True
+        if _is_windows():
             flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
             try:
                 proc = subprocess.Popen(argv, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, **common)
@@ -324,10 +353,15 @@ def _spawn_detached(argv: list[str], log_path: Path, *, env: dict[str, str] | No
                 # The launcher's job object forbids breakaway: still detach
                 # from its console and process group, which is what a
                 # console close or Ctrl+C reaches.
+                detach_breakaway = False
+                print(
+                    "warning: Windows Job Object breakaway was denied; the detached worker may stop when its launcher closes",
+                    file=sys.stderr,
+                )
                 proc = subprocess.Popen(argv, creationflags=flags, **common)
         else:
             proc = subprocess.Popen(argv, start_new_session=True, **common)
-        return proc.pid
+        return _DetachedPid(proc.pid, detach_breakaway=detach_breakaway)
     finally:
         log.close()
 
@@ -427,6 +461,10 @@ def _cmd_run_detached(args: argparse.Namespace, task: str, registry_db: Path | N
                 f"warning: {exc}; job {job_id} is still running as pid {pid}",
                 file=sys.stderr,
             )
+        if not getattr(pid, "detach_breakaway", True):
+            meta = _store.read_meta(store, job_id) or {"job_id": job_id}
+            meta["detach_breakaway"] = False
+            _store.write_meta(store, job_id, meta)
     (out_dir / f"{job_id}.pid").write_text(str(pid), encoding="utf-8")
     if args.json:
         _print_json(
@@ -1255,29 +1293,37 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
             print(f"job {job_id}: pid {pid} is not a Python code-bridge process; refusing to kill", file=sys.stderr)
             return 1
         # The job may have completed during the identity check.
-        latest = _jobs.find_job(store, registry, job_id)
+        latest = _jobs.find_job(store, registry, job_id, fail_dead_waiter=False)
         if latest and latest.get("status") in _TERMINAL:
             print(f"job {job_id} already {latest['status']}")
             return 0
         if args.stale_before is not None and not _dispatch._has_stale_heartbeat(latest or {}, args.stale_before):
             print(f"job {job_id} no longer has a stale running heartbeat", file=sys.stderr)
             return 1
+        queued_cancel = (latest or job).get("status") == "queued"
+        if queued_cancel:
+            _set_cancel_pending(store, job_id, args.reason, args.final)
+            _record_intervention(store, job_id, "cancel", args.reason)
         print(f"job {job_id}: waiting for process tree {pid} to stop", flush=True)
         try:
             _kill_process_tree(pid, owns_group=bool(job.get("owns_process_group")))
         except (OSError, subprocess.SubprocessError) as exc:
             if _pid_alive(pid):
+                if queued_cancel:
+                    _clear_cancel_pending(store, job_id)
                 print(f"job {job_id}: could not kill pid {pid}: {exc}", file=sys.stderr)
                 return 1
         deadline = time.monotonic() + 5
         while _pid_alive(pid):
             if time.monotonic() >= deadline:
+                if queued_cancel:
+                    _clear_cancel_pending(store, job_id)
                 print(f"job {job_id}: pid {pid} is still alive after cancellation", file=sys.stderr)
                 return 1
             time.sleep(0.05)
     # A final write may precede process exit or race the kill. Preserve it,
     # including when the pid was already dead at the first liveness check.
-    latest = _jobs.find_job(store, registry, job_id)
+    latest = _jobs.find_job(store, registry, job_id, fail_dead_waiter=False)
     if latest and latest.get("status") in _TERMINAL:
         print(f"job {job_id} already {latest['status']}")
         return 0
@@ -1302,7 +1348,9 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
         db_path=db_path,
         registry_db=_registry.isolated_path(None, args.registry_db),
     )
-    _record_intervention(store, job_id, "cancel", args.reason)
+    _clear_cancel_pending(store, job_id)
+    if not locals().get("queued_cancel", False):
+        _record_intervention(store, job_id, "cancel", args.reason)
     print(f"[interrupted] job {job_id}\n{error}")
     return 0
 

@@ -175,6 +175,41 @@ def test_dead_queued_waiter_is_marked_failed_on_jobs(env, monkeypatch):
     assert _store.build_job_registry(store).find("dead-waiter")["objective"] == objective
 
 
+def test_cancel_queued_waiter_preserves_final_intent_during_jobs_poll(env, monkeypatch):
+    _, (_, repo_b), db = env
+    job_id = "a" * 32
+    pid = 4321
+    reason = "the pull request was merged"
+    _jobs.record_queued(db, job_id, "review", "codex", repo_b, pid=pid)
+    dead = False
+
+    monkeypatch.setattr(_lockfile, "_pid_alive", lambda candidate: candidate == pid and not dead)
+    monkeypatch.setattr(_lockfile, "process_has_exited", lambda candidate, started: candidate == pid and dead)
+    monkeypatch.setattr(cli, "_process_matches_bridge", lambda candidate: True)
+
+    def kill_and_poll(candidate, *, owns_group):
+        nonlocal dead
+        assert candidate == pid
+        dead = True
+        # Reproduce a concurrent `jobs` command in the window after the kill
+        # and before cancel performs its final read/write.
+        [polled] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+        assert polled["status"] == "interrupted"
+
+    monkeypatch.setattr(cli, "_kill_process_tree", kill_and_poll)
+
+    assert cli.main(["cancel", job_id, "--db", str(db), "--reason", reason, "--final"]) == 0
+
+    store = _store.build_store(db)
+    job = _jobs.find_job(store, _store.build_job_registry(store), job_id)
+    assert job["status"] == "interrupted"
+    assert job["error"] == f"cancelled by operator: {reason}"
+    assert job["cancel_reason"] == reason
+    assert job["cancel_final"] is True
+    assert job["manual_interventions"][-1]["kind"] == "cancel"
+    assert job["manual_interventions"][-1]["reason"] == reason
+
+
 def test_reused_queued_waiter_pid_is_marked_failed_on_jobs(env, monkeypatch):
     _, (_, repo_b), db = env
     monkeypatch.setattr(_lockfile, "process_start_time", lambda pid: "original-process")
@@ -832,6 +867,36 @@ def test_cli_reports_running_worker_when_pid_publication_retries_fail(env, monke
     [job] = _store.all_job_records(_store.build_store(db))
     assert job["job_id"] in output.out
     assert f"job {job['job_id']} is still running as pid 4321" in output.err
+
+
+def test_windows_detach_breakaway_fallback_warns_and_records_metadata(env, monkeypatch, capsys):
+    _, (_, repo_b), db = env
+    calls = []
+
+    class Process:
+        pid = 4321
+
+    real_popen = cli.subprocess.Popen
+
+    def popen(argv, **kwargs):
+        if "creationflags" not in kwargs:
+            return real_popen(argv, **kwargs)
+        calls.append(kwargs["creationflags"])
+        if len(calls) == 1:
+            raise OSError("breakaway denied")
+        return Process()
+
+    monkeypatch.setattr(cli, "_is_windows", lambda: True)
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+
+    assert cli.main(_run_args(repo_b, db, "--detach", "--wait-for-slot")) == 0
+
+    output = capsys.readouterr()
+    assert "Job Object breakaway was denied" in output.err
+    assert calls[0] & cli._CREATE_BREAKAWAY_FROM_JOB
+    assert not calls[1] & cli._CREATE_BREAKAWAY_FROM_JOB
+    [job] = _jobs.list_jobs(_store.build_store(db), all_jobs=True)
+    assert job["detach_breakaway"] is False
 
 
 @pytest.mark.parametrize("result_writable", [True, False])
