@@ -169,8 +169,11 @@ def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys,
     assert env["GH_TOKEN"] == "lazytools-disabled"
     assert env["GH_ENTERPRISE_TOKEN"] == "lazytools-disabled"
     assert env["GH_HOST"] == "lazytools-disabled.invalid"
+    assert env["GIT_SSH_COMMAND"] == "false"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
-    shell_keys = ["GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT"]
+    shell_keys = [
+        "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT",
+    ]
     shell_keys.extend(f"GIT_CONFIG_KEY_{index}" for index in range(int(env["GIT_CONFIG_COUNT"])))
     shell_keys.extend(f"GIT_CONFIG_VALUE_{index}" for index in range(1, int(env["GIT_CONFIG_COUNT"])))
     for key in shell_keys:
@@ -199,6 +202,44 @@ def test_codex_auto_push_block_and_review_events(local_job, monkeypatch, capsys,
     run("codex", "--strict")
     assert requests[1]["approvals_reviewer"] == "user"
     assert requests[1].get("process_options") is None
+
+
+def test_codex_auto_push_block_covers_runtime_remote_and_direct_url(local_job, tmp_path, monkeypatch):
+    repo, _db, run = local_job
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "--allow-empty", "-m", "Blocked runtime push"],
+        check=True, capture_output=True,
+    )
+    bare = tmp_path / "destination.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(
+        f'[url "ssh://localhost{bare.parent.as_posix()}/"]\n'
+        '    pushInsteadOf = https://example.invalid/runtime/\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    requests = []
+
+    async def transport(_client, _state, **kwargs):
+        requests.append(kwargs)
+        return app_server.CodexRunResult(text="done")
+
+    monkeypatch.setattr(app_server.CodexAppServerClient, "_run_once", transport)
+    run("codex")
+    env = requests[0]["process_options"]["env"]
+    runtime_url = "https://example.invalid/runtime/destination.git"
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "runtime", runtime_url], check=True, env=env)
+
+    for destination in ("runtime", runtime_url):
+        push = subprocess.run(
+            ["git", "-C", str(repo), "push", destination, "HEAD:refs/heads/escaped"],
+            env=env, capture_output=True, timeout=15, check=False,
+        )
+        assert push.returncode != 0
+    refs = subprocess.check_output(["git", "--git-dir", str(bare), "for-each-ref"], text=True)
+    assert refs == ""
 
 
 def test_governed_codex_preserves_admission_with_job_environment(local_job, tmp_path, monkeypatch):

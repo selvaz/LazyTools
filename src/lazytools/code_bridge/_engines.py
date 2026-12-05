@@ -187,6 +187,14 @@ def _codex_publishing_env(cwd: str, env: dict[str, str]) -> dict[str, str]:
         "GH_TOKEN": "lazytools-disabled",
         "GH_ENTERPRISE_TOKEN": "lazytools-disabled",
         "GH_HOST": "lazytools-disabled.invalid",
+        # This must be an environment override as well as core.sshCommand: a
+        # longer user pushInsteadOf can win over our empty-prefix rewrite, and
+        # it also applies to direct URLs and remotes created after launch.
+        # Git gives GIT_SSH_COMMAND precedence over core.sshCommand, so SSH is
+        # fail-closed even when the parent exported its own command. HTTPS is
+        # cut off separately by the empty credential helper, disabled prompts,
+        # and neutralised GitHub tokens.
+        "GIT_SSH_COMMAND": "false",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_COUNT": str(start + len(git_config)),
     }
