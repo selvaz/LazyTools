@@ -79,11 +79,10 @@ def decide_send(store, key, receipt, by, now):
 class Workflow:
     def __init__(
         self, github, writer: Writer, store, clock=time, *,
-        writer_deadline=WRITER_DEADLINE, writer_engine="codex", writer_label="Cloud task",
+        writer_deadline=WRITER_DEADLINE, writer_label="Cloud task",
     ):
         self.github, self.writer, self.store, self.clock = github, writer, store, clock
         self.writer_deadline = writer_deadline
-        self.writer_engine = writer_engine
         self.writer_label = writer_label
 
     def send(self, data):
@@ -292,7 +291,7 @@ def produce_plan(flow, run, title, brief):
     return flow.plan("produce", *map(flow.step, (prepare, flow.send, flow.poll, draft)))
 
 
-def land_plan(flow, number, reviewer):
+def land_plan(flow, number, reviewer, *, writer_engine="codex"):
     github = flow.github
     provider = reviewer.provider
     reviewer_name = f"{provider} (local)"
@@ -329,7 +328,7 @@ def land_plan(flow, number, reviewer):
         if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\[bot\])?", author or ""):
             raise Stop("Could not verify the real PR author")
         body = f"{REVIEW_MARKER}\nauthor: {author}\nreviewer: {reviewer_name}\nhead: {head}\nverdict: {verdict}\n\n"
-        if provider == flow.writer_engine:
+        if provider == writer_engine:
             body += "Same provider, separate local reviewer session.\n\n"
         if data["reset"]:
             body += "Review session replaced using previous findings from this PR.\n\n"

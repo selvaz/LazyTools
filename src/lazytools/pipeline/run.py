@@ -264,10 +264,9 @@ def run(args: argparse.Namespace) -> int:
         if not local:
             writer = CodexCloud(codex, args.cloud_environment, github, time)
         label = "Local bridge job" if local else "Cloud task"
-        flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline,
-                        writer_engine=engine, writer_label=label)
+        flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
-                land_plan(flow, args.pr, Reviewer(args.reviewer, work, github, time)))
+                land_plan(flow, args.pr, Reviewer(args.reviewer, work, github, time), writer_engine=engine))
         return invoke(plan, store, task)
     finally:
         store.close()
