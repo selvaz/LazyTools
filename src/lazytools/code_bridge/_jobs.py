@@ -659,14 +659,7 @@ def run_job(
             meta["tool_calls"] = calls
             _store.write_meta(store, job_id, meta)
 
-        def _finish(
-            status: str,
-            text: str,
-            error: str | None,
-            *,
-            final_snapshot: dict[str, Any] | None = None,
-        ) -> RunResult:
-            approval_registry.revoke_coder_hand(job_id)
+        def _record_terminal_usage(terminal_status: str) -> None:
             if usage:
                 project_store = None
                 try:
@@ -686,7 +679,7 @@ def run_job(
                         project_store=project_store,
                         project_id=claim.principal.projects[0] if claim and len(claim.principal.projects) == 1 else None,
                         task_id=claim.task_id if claim else None,
-                        status=status,
+                        status=terminal_status,
                     )
                 except Exception as exc:
                     # Usage is supplementary accounting. Never turn a completed
@@ -695,6 +688,15 @@ def run_job(
                 finally:
                     if project_store is not None:
                         project_store.close()
+
+        def _finish(
+            status: str,
+            text: str,
+            error: str | None,
+            *,
+            final_snapshot: dict[str, Any] | None = None,
+        ) -> RunResult:
+            approval_registry.revoke_coder_hand(job_id)
             if status == "done":
                 final = final_snapshot if final_snapshot is not None else _progress.snapshot(lock.cwd)
                 meta = _store.read_meta(store, job_id) or {}
@@ -733,8 +735,10 @@ def run_job(
                 write_error = _with_workspace(
                     store, job_id, write_error, path=lock.cwd, start=head_at_start, start_error=head_at_start_error
                 )
+                _record_terminal_usage("failed")
                 _set_status("failed", error=write_error)
                 return RunResult(job_id, "failed", "", write_error, None)
+            _record_terminal_usage(status)
             _set_status(status, result=text if status == "done" else None, error=error)
             return RunResult(job_id, status, text if status == "done" else "", error, result_path)
 
