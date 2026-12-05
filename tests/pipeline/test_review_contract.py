@@ -103,7 +103,7 @@ class ReviewContractTests(unittest.IsolatedAsyncioTestCase):
         git(seed, "add", "empty.txt")
         git(seed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-m", "Delete note and add empty file")
-        git(seed, "push", str(remote), "HEAD:review")
+        git(remote, "fetch", str(seed), "HEAD:refs/heads/review")
         head = git(seed, "rev-parse", "HEAD")
         github = GitHub(self.root, self.root / "preview.sh", remote=str(remote))
         pr = {**PR, "headRefOid": head, "baseRefOid": base}

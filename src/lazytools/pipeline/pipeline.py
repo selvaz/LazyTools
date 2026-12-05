@@ -145,7 +145,7 @@ class Workflow:
         view = self.store.read(view_key)
 
         def wait(reason, wake):
-            raise PlanPaused(f"{reason} on {head}; wake_at={min(deadline, wake):.3f}")
+            raise PlanPaused(f"{reason} on {head}; wake_at={wake:.3f}")
 
         if view and not view["stable"] and now < view["at"] + CI_STABILITY:
             wait("Waiting for stable CI", view["at"] + CI_STABILITY)
@@ -155,12 +155,12 @@ class Workflow:
             self.store.delete(view_key)
             raise
         now = self.clock()
-        if now >= deadline:
-            raise Stop("CI did not finish on the pinned head within three hours")
         states = {check["state"] for check in checks}
         if states & {"PENDING", "EXPECTED"} or not states - {"SKIPPED"}:
             self.store.delete(view_key)
-            wait("Waiting for CI", now + CI_STABILITY)
+            if now >= deadline:
+                raise Stop("CI did not finish on the pinned head within three hours")
+            wait("Waiting for CI", min(deadline, now + CI_STABILITY))
         failure = ci_failures(checks)
         if failure:
             self.store.delete(view_key)
@@ -186,10 +186,12 @@ class Workflow:
             data = json.loads(raw)
             now = self.clock()
 
-            def ci_deadline():
+            def cap_at_ci_deadline(now, wake):
                 if name in {"check", "handoff"}:
-                    return self.store.read(f"ci:{data['item']['headRefOid']}") or float("inf")
-                return float("inf")
+                    deadline = self.store.read(f"ci:{data['item']['headRefOid']}")
+                    if deadline is not None and now < deadline:
+                        return min(deadline, wake)
+                return wake
 
             def clear_waits():
                 for key, record in ((quota_key, quota), (retry_key, retry)):
@@ -197,13 +199,8 @@ class Workflow:
                         self.store.delete(key)
 
             try:
-                if now >= ci_deadline():
-                    raise Stop("CI did not finish on the pinned head within three hours")
-                if quota:
-                    if now >= quota["deadline"]:
-                        raise Stop(f"Blocked by quota in {name} after six hours")
-                    if now < quota["wake"]:
-                        raise PlanPaused(f"Quota in {name}; wake_at={quota['wake']:.3f}")
+                if quota and now < quota["wake"]:
+                    raise PlanPaused(f"Quota in {name}; wake_at={quota['wake']:.3f}")
                 if retry and now < retry["wake"]:
                     raise PlanPaused(f"Transient {name}: {retry['reason']}; wake_at={retry['wake']:.3f}")
                 try:
@@ -218,14 +215,19 @@ class Workflow:
             except RateLimited as limit:
                 now = self.clock()
                 deadline = quota["deadline"] if quota else now + QUOTA_WINDOW
+                if now >= deadline:
+                    reason = f"Blocked by quota in {name} after six hours"
+                    self.store.write("terminal", reason)
+                    raise Stop(reason) from None
                 delay = 60 if limit.delay is None else max(1, limit.delay)
-                wake = min(ci_deadline(), deadline, now + delay)
+                wake = cap_at_ci_deadline(now, min(deadline, now + delay))
                 self.store.write(quota_key, {"wake": wake, "deadline": deadline})
                 raise PlanPaused(f"Quota in {name}; wake_at={wake:.3f}") from None
             except Transient as error:
                 attempts = retry["attempts"] if retry else 0
                 if attempts < len(RETRY_DELAYS):
-                    wake = min(ci_deadline(), self.clock() + RETRY_DELAYS[attempts])
+                    now = self.clock()
+                    wake = cap_at_ci_deadline(now, now + RETRY_DELAYS[attempts])
                     self.store.write(retry_key, {"attempts": attempts + 1, "wake": wake, "reason": str(error)})
                     raise PlanPaused(f"Transient {name}: {error}; wake_at={wake:.3f}") from None
                 reason = f"{name} stopped after {attempts + 1} attempts: {error}"

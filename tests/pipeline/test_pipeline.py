@@ -220,7 +220,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(paused["wake_at"], limit)
         self.run_worker("produce", 2, "quota", now=limit - 1)
         self.assertIn("after six hours", self.run_worker("produce", 3, "quota", now=limit)["reason"])
-        self.assertEqual(len(self.trace("reads")), 1)
+        self.assertEqual(len(self.trace("reads")), 2)
 
     def test_t4_quota_resumes_at_reset(self):
         self.assertEqual(self.run_worker("produce", 2, "reset")["wake_at"], BASE_TIME + 3600)
@@ -280,8 +280,31 @@ class PipelineTests(unittest.TestCase):
         self.run_worker("land", 2, "ci-pending")
         end = BASE_TIME + 3 * 3600
         self.assertEqual(self.run_worker("land", 2, "ci-pending", end - 1)["wake_at"], end)
-        self.assertIn("within three hours", self.run_worker("land", 3, "ok", end)["reason"])
-        self.assertEqual(len(self.trace("ci-reads")), 2)
+        self.assertIn("within three hours", self.run_worker("land", 3, "ci-pending", end)["reason"])
+        self.assertEqual(len(self.trace("ci-reads")), 3)
+
+    def test_green_ci_after_deadline_resumes_through_stability_and_gate(self):
+        produced = self.assert_produced_once()
+        self.run_worker("land", 2, "ci-pending")
+        resumed_at = BASE_TIME + 3 * 3600 + 60
+        paused = self.run_worker("land", 2, "ok", resumed_at, auto_stable=False)
+        self.assertIn("Waiting for stable CI", paused["reason"])
+        self.assertEqual(paused["wake_at"], resumed_at + 30)
+        ready = self.run_worker("land", 6, "ok", int(paused["wake_at"]))
+        self.assertEqual(ready["head"], produced["head"])
+        self.assertEqual(len(self.trace("gate-reads")), 1)
+
+    def test_ci_quota_after_outage_rechecks_at_deadline_and_resumes(self):
+        self.assert_produced_once()
+        self.run_worker("land", 2, "ci-pending-then-quota")
+        ci_deadline = BASE_TIME + 3 * 3600
+        paused = self.run_worker("land", 2, "ci-pending-then-quota", ci_deadline - 30)
+        self.assertEqual(paused["wake_at"], ci_deadline)
+        paused = self.run_worker("land", 2, "ci-quota", ci_deadline + 60)
+        self.assertEqual(paused["wake_at"], ci_deadline + 300)
+        quota_deadline = ci_deadline - 30 + 6 * 3600
+        self.run_worker("land", 6, "ok", quota_deadline + 60)
+        self.assertEqual(len(self.trace("gate-reads")), 1)
 
     def test_t4_ci_lone_success_waits_for_stabilization(self):
         self.assert_produced_once()

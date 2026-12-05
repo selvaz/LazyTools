@@ -45,7 +45,7 @@ def init(root):
     (seed / "note.txt").write_bytes(b"initial\n")
     git(seed, "add", "note.txt")
     git(seed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Seed")
-    git(seed, "push", str(root / "remote.git"), "main")
+    git(root / "remote.git", "fetch", str(seed), "refs/heads/main:refs/heads/main")
     (root / "preview.sh").touch()
 
 
@@ -199,6 +199,8 @@ class Services:
             ci_log = self.root / "ci-reads"
             previous = ci_log.read_text().splitlines() if ci_log.exists() else []
             self.append("ci-reads", head)
+            if self.scenario == "ci-quota" or (self.scenario == "ci-pending-then-quota" and previous):
+                return reply(code=1, err=b"HTTP 429\nRetry-After: 240")
             red_once = self.scenario in {"red-once", "stale-correction", "unexpected-correction"}
             if self.scenario == "red" or (red_once and git(self.remote, "show", f"{head}:note.txt") == "task_fake_1") or (self.scenario == "red-final" and previous.count(json.dumps(head)) >= 2):
                 conclusion = "FAILURE"
@@ -206,7 +208,7 @@ class Services:
                 conclusion = "NEUTRAL"
             else:
                 conclusion = "SUCCESS"
-            status = "IN_PROGRESS" if self.scenario == "ci-pending" else "COMPLETED"
+            status = "IN_PROGRESS" if self.scenario in {"ci-pending", "ci-pending-then-quota"} else "COMPLETED"
             jobs = [{"name": "integration only", "status": status, "conclusion": conclusion,
                      "summary": f"\n{CI_SUMMARY}\nINTERNAL_SECOND_LINE"}]
             if self.scenario == "ci-pending":
