@@ -1,0 +1,1 @@
+- Moved the verified LazyCEO ref to v0.3.1 (pins LazyTools v0.18.3).
