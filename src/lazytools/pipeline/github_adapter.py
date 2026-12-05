@@ -78,12 +78,20 @@ class GitHub:
         out = self.git("ls-remote", "--refs", "--", self.remote, ref).stdout.split()
         return sha(out[0].decode()) if out else None
 
-    def published(self, base):
+    def published(self, base, *, pushed=False):
         head = self.remote_head(base.branch)
         if head == base.expected:
             return None
         if head:
             with self.objects(head) as git:
+                if pushed:
+                    ancestor = base.expected or base.parent
+                    if git("merge-base", ancestor, head).strip().decode() != ancestor:
+                        raise Stop(f"Pushed head does not descend from {ancestor}")
+                    paths = git("diff", "--no-renames", "--name-only", "-z", ancestor, head, "--").split(b"\0")
+                    if any(ci_path(review_text(path)) for path in paths if path):
+                        raise Stop("Cloud push touches a CI or workflow path")
+                    return head
                 parent, _, trailer = git("show", "-s", "--format=%P%n%(trailers:key=Pipeline-Operation,valueonly)", head).partition(b"\n")
                 if parent.decode() == base.parent and trailer.decode().strip() == base.operation:
                     return head

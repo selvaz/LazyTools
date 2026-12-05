@@ -400,3 +400,12 @@ gate and, for cloud placement, resolves the Codex Cloud environment before start
 the detached writer. The returned handle supplies `status()`, `wait(timeout=...)`,
 and `result()` over the pipeline's existing workspace ledger; active statuses include
 the `produce` or `land` phase, current checkpoint step, and PR number once known.
+
+### Codex Cloud thread transport
+
+On each new cloud run, the pipeline probes `codex exec --help`. When `--cloud` is
+available it uses `codex exec --cloud --json`; the selected transport is saved in
+the run binding and reused on later wakes. These Cloud threads commit and push
+only the pipeline branch themselves. Older CLIs continue to use the legacy
+`codex cloud exec` patch transport. `--cloud-codex` (or
+`LAZYTOOLS_PIPELINE_CLOUD_CODEX`) can select a newer, separately installed CLI.

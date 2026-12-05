@@ -24,8 +24,8 @@ from lazytools.code_bridge._store import default_db_path
 from .github_adapter import GITHUB_LOGIN, GitHub
 from .local_writer import JOB_ID, LocalWriter
 from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_plan, produce_plan
-from .reviewers import Reviewer, qualify_reviewer, resolve_codex
-from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient, Writer
+from .reviewers import CODEX_SHA256_SETTING, Reviewer, qualify_codex, qualify_reviewer, resolve_codex
+from .writer import TASK, THREAD, CodexCloud, CodexThread, ConfigurationError, Stop, Transient, Writer, command
 
 DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
 
@@ -102,6 +102,10 @@ def arguments(argv=None):
             help="Codex Cloud environment ID (default: environment variable or bridge repo map)",
         )
         mode.add_argument(
+            "--cloud-codex", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_CODEX"),
+            help="Codex executable for the cloud writer (default: LAZYTOOLS_PIPELINE_CLOUD_CODEX or resolved Codex)",
+        )
+        mode.add_argument(
             "--writer-deadline", type=positive_seconds,
             default=os.getenv("LAZYTOOLS_PIPELINE_WRITER_DEADLINE", str(WRITER_DEADLINE)),
             help="Maximum pending time in seconds (default: LAZYTOOLS_PIPELINE_WRITER_DEADLINE or 10800)",
@@ -111,8 +115,8 @@ def arguments(argv=None):
         parser.error("run ID must use lowercase letters, digits and hyphens (1-63 characters)")
     if args.mode == "land" and args.pr < 1:
         parser.error("PR number must be positive")
-    if args.mode == "decide" and args.sent is not None and not re.fullmatch(f"(?:{TASK}|{JOB_ID})", args.sent):
-        parser.error("--sent requires a Codex Cloud task ID or a full code-bridge job ID")
+    if args.mode == "decide" and args.sent is not None and not re.fullmatch(f"(?:{TASK}|{JOB_ID}|{THREAD})", args.sent):
+        parser.error("--sent requires a Codex Cloud task/thread ID or a full code-bridge job ID")
     if args.mode == "land" and args.reviewer is None:
         args.reviewer = "codex" if args.writer == "local" and args.engine == "claude" else "claude"
     return args
@@ -252,6 +256,24 @@ def resolve_cloud_environment(configured: str | None, repo_root: Path | None) ->
         raise ConfigurationError(f"Cannot resolve the Codex Cloud environment: {error}") from None
 
 
+def resolve_cloud_codex(configured: str | None) -> str:
+    if configured:
+        executable = shutil.which(configured)
+        if executable is None:
+            raise ConfigurationError("Cloud Codex executable was not found. Check --cloud-codex")
+        executable = str(Path(executable).resolve())
+    else:
+        executable = resolve_codex()
+    if os.getenv(CODEX_SHA256_SETTING) is not None:
+        qualify_codex(executable)
+    return executable
+
+
+def supports_cloud_threads(executable: str) -> bool:
+    result = command([executable, "exec", "--help"], timeout=30)
+    return result.returncode == 0 and bool(re.search(rb"(?:^|\s)--cloud(?:[=\s,]|$)", result.stdout))
+
+
 def run(args: argparse.Namespace) -> int:
     workspace = args.workspace.resolve()
     if args.mode == "decide":
@@ -287,7 +309,8 @@ def run(args: argparse.Namespace) -> int:
         gate = args.gate.resolve()
         bash = resolve_bash(args.bash)
     # The local writer needs Codex only when the reviewer is Codex.
-    codex = resolve_codex() if not local or (not producing and args.reviewer == "codex") else ""
+    codex = (resolve_cloud_codex(args.cloud_codex) if not local else
+             resolve_codex() if not producing and args.reviewer == "codex" else "")
     if not producing:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
@@ -300,6 +323,7 @@ def run(args: argparse.Namespace) -> int:
     github = GitHub(work, gate, bash=bash, writer_engine=engine)
     store = Store(db=str(work / "state.sqlite"))
     try:
+        saved_binding = store.read("binding")
         if producing:
             binding = {
                 "title": args.title,
@@ -323,11 +347,21 @@ def run(args: argparse.Namespace) -> int:
             binding.update({key: value for key, value in routing.items() if value is not None})
             writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db, model=args.model,
                                          effort=args.effort, tier=args.tier, strict=args.strict, env=launch_env)
+        if not local:
+            saved_transport = saved_binding.get("transport") if isinstance(saved_binding, dict) else None
+            transport = saved_transport or ("thread" if supports_cloud_threads(codex) else "legacy")
+            if transport == "thread" and repo_root is None:
+                raise ConfigurationError(
+                    "Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the Codex Cloud thread transport"
+                )
+            if saved_binding is None:
+                binding["transport"] = transport
         if not store.compare_and_swap("binding", None, binding) and not _binding_matches(store.read("binding"), binding):
             raise Stop("Run arguments differ from the binding saved on its first wake")
         if not local:
-            writer = CodexCloud(codex, args.cloud_environment, github, time)
-        label = "Local bridge job" if local else "Cloud task"
+            writer = (CodexThread(codex, args.cloud_environment, github, time, cwd=repo_root)
+                      if transport == "thread" else CodexCloud(codex, args.cloud_environment, github, time))
+        label = "Local bridge job" if local else "Cloud thread" if transport == "thread" else "Cloud task"
         flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else
                 land_plan(flow, args.pr, Reviewer(

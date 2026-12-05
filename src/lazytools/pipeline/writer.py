@@ -1,7 +1,11 @@
 """Writer contract and Codex Cloud transport."""
 
+import json
+import os
 import re
+import secrets
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -98,6 +102,7 @@ def command(argv, *, cwd=None, data=b"", env=None, timeout=180):
 
 
 TASK = r"task_[A-Za-z0-9_-]+"
+THREAD = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"
 URL = re.compile(r"https://chatgpt\.com/codex/(?:tasks?|t)/(" + TASK + r")(?=[/?#\s]|$)")
 
 
@@ -164,3 +169,139 @@ class CodexCloud:
             if limited := rate_limit(text, self.clock()):
                 raise limited
         return result
+
+
+class CodexThread:
+    """Codex ``exec --cloud`` transport, where the remote thread publishes itself."""
+
+    def __init__(self, executable, environment, git, clock, *, cwd=None, spawn=subprocess.Popen, shell=command):
+        self.executable, self.environment = executable, environment
+        self.git, self.clock, self.spawn, self.shell = git, clock, spawn, shell
+        self.cwd = cwd or git.root
+
+    def _files(self, base):
+        prefix = re.sub(r"[^A-Za-z0-9_.-]", "-", base.branch)[-80:]
+        return self.git.root / f"{prefix}-{secrets.token_hex(4)}.jsonl"
+
+    def _prompt(self, brief, base):
+        expected = (
+            f" First fetch {base.branch}, check that its head is exactly {base.expected}, and stop if not; "
+            "add commits on top and never rewrite history."
+            if base.expected else ""
+        )
+        return (
+            f"Work in selvaz/LazyTools on {base.source} at {base.parent}. Verify the initial HEAD before editing "
+            "and stop if it differs. Use only public information. Do not touch CI or workflow files in .github/, "
+            ".circleci/, .gitlab-ci*, azure-pipelines*, or Jenkinsfile. "
+            f"Commit the change and push it ONLY to branch {base.branch}.{expected} Never force push. Never push "
+            "to any other branch. Never open, edit or merge a PR. Never create tags. Use a plain push only. "
+            "End by printing FINAL_HEAD=<sha>.\n\n" + brief
+        )
+
+    def submit(self, brief, base):
+        output = self._files(base)
+        error = output.with_suffix(".stderr")
+        argv = [self.executable, "exec", "--cloud", "--json"]
+        if self.environment and not self.environment.startswith("asenvcfg_"):
+            argv += ["--env", self.environment]
+        argv.append("-")
+        try:
+            with output.open("wb") as stdout, error.open("wb") as stderr:
+                process = self.spawn(argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
+                                     start_new_session=True)
+        except OSError as exc:
+            raise NotSent(exc) from None
+        try:
+            process.stdin.write(self._prompt(brief, base).encode())
+            process.stdin.close()
+        except OSError:
+            raise Stop("Cloud thread submit outcome unknown (prompt delivery failed)") from None
+        output.with_suffix(".pid").write_text(str(process.pid))
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            try:
+                line = output.read_bytes().splitlines()[0]
+            except (IndexError, OSError):
+                line = None
+            if line:
+                try:
+                    event = json.loads(line)
+                    receipt = event.get("thread_id")
+                except (ValueError, AttributeError):
+                    event, receipt = {}, None
+                if event.get("type") != "thread.started" or not re.fullmatch(THREAD, receipt or ""):
+                    raise Stop("Cloud thread submit outcome unknown (invalid first event)")
+                return receipt
+            if process.poll() is not None:
+                text = error.read_text(errors="replace")
+                if authentication_failed(text):
+                    raise ConfigurationError(CODEX_LOGIN)
+                if limited := rate_limit(text, self.clock()):
+                    raise limited
+                raise Stop("Cloud thread submit outcome unknown (exited before thread.started)")
+            time.sleep(.05)
+        raise Stop("Cloud thread submit outcome unknown (thread.started timed out)")
+
+    def _record(self, receipt):
+        for path in self.git.root.glob("*.jsonl"):
+            try:
+                first = json.loads(path.read_text(errors="replace").splitlines()[0])
+            except (OSError, ValueError, IndexError, AttributeError):
+                continue
+            if first.get("thread_id") == receipt:
+                return path
+        return None
+
+    @staticmethod
+    def _alive(path):
+        try:
+            os.kill(int(path.with_suffix(".pid").read_text()), 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _resume(self, receipt, base):
+        question = (f"Report only whether you are still pushing branch {base.branch}. "
+                    "If not, briefly confirm that the thread is finished.")
+        result = self.shell([self.executable, "exec", "--cloud", "--json", "resume", receipt, question],
+                            cwd=self.cwd)
+        text = result.stdout.decode(errors="replace")
+        if result.returncode:
+            diagnostic = (result.stderr + result.stdout).decode(errors="replace")
+            if authentication_failed(diagnostic):
+                raise ConfigurationError(CODEX_LOGIN)
+            if limited := rate_limit(diagnostic, self.clock()):
+                raise limited
+            raise Transient("Cloud thread status is temporarily unavailable")
+        messages = []
+        for line in text.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message":
+                messages.append(event["item"].get("text", ""))
+        if re.search(r"still\s+(?:pushing|working)|push(?:ing)?\s+(?:is\s+)?(?:pending|in progress)", " ".join(messages), re.I):
+            raise Transient(f"Cloud thread is still pushing {base.branch}")
+        raise Stop(f"Cloud thread finished without pushing {base.branch}")
+
+    def poll(self, receipt, base):
+        if not re.fullmatch(THREAD, receipt):
+            raise Stop("Invalid Codex Cloud thread receipt")
+        if head := self.git.published(base, pushed=True):
+            return Published(base.branch, head)
+        path = self._record(receipt)
+        if path:
+            terminal = None
+            for line in path.read_text(errors="replace").splitlines():
+                try:
+                    kind = json.loads(line).get("type")
+                except (ValueError, AttributeError):
+                    continue
+                if kind in {"turn.completed", "turn.failed", "error"}:
+                    terminal = kind
+            if terminal in {"turn.failed", "error"}:
+                raise Stop(f"Cloud thread ended with {terminal}")
+            if terminal is None and self._alive(path):
+                return None
+        return self._resume(receipt, base)

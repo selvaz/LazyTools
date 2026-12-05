@@ -216,6 +216,7 @@ def test_github_preflight_separates_local_credentials_from_api_failures(
     brief.write_text("Change the fixture.", encoding="utf-8")
     monkeypatch.setattr(run.shutil, "which", lambda tool: None if tool == failure else str(tmp_path / tool))
     monkeypatch.setattr(run, "resolve_codex", lambda: "codex")
+    monkeypatch.setattr(run, "supports_cloud_threads", lambda _: False)
     environment = dict(run.os.environ, GH_TOKEN="ambient-test-token", GITHUB_TOKEN="other-test-token")
     monkeypatch.setattr(run.os, "environ", environment)
     calls = []
