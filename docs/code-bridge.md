@@ -949,20 +949,23 @@ Without Claude probing, exit 0 covers Codex and local policy checks only.
 
 ## Auto mode
 
-Local jobs with edit or shell grants use auto mode by default. The native
-engine handles routine work. Use `run --strict` or `code_bridge_submit(strict=True)`
-to select the previous writer approval profiles. The flag also rejects briefs
-with errors unless the brief check is skipped. Read and review jobs keep their
-existing profiles. `status` and `jobs` show the approval mode, with
+Local jobs with edit or shell grants use auto mode by default. Claude Code
+uses `permission_mode="auto"` and Codex uses its native auto reviewer for
+routine decisions. Both retain the bridge's hard denies. Use `run --strict`
+or `code_bridge_submit(strict=True)` for per-command bridge approvals. The
+flag also rejects briefs with errors unless the brief check is skipped. Read
+and review jobs keep their existing profiles. `status` and `jobs` show the approval mode, with
 `approval_mode` in JSON. The separate `--launch-mode` option controls whether
 local execution requires a policy release.
 
 - **Claude Code.** LazyBridge's ask rules and the bridge's sensitive command
   classes route commands such as `git push`, `gh pr create`, and `git rm` to
   the bridge gate. A matching card can cover the request. Uncovered requests
-  become one-use tickets. Explicit deny rules,
-  such as the rules for force pushes and PR merges, stop matching calls in
-  Claude. File tools remain confined to the job's allowed roots.
+  become one-use tickets. For standalone writers, native deny rules and
+  pre-tool hooks block commands that push to the default branch, force-push,
+  merge, rewrite history, delete outside the checkout, name production paths,
+  or launch another bridge job. The hooks check command segments in compound
+  Bash requests. File tools remain confined to the job's allowed roots.
 - **Codex.** The app-server's auto reviewer decides sandbox escalations.
   Those decisions bypass the bridge gate and appear in the job log and in
   `result` under `codex_auto_reviews` in JSON. Ungoverned edit-only auto jobs
