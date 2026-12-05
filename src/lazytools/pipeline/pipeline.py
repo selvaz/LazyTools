@@ -12,7 +12,7 @@ from lazybridge._process_owner import current_owner_fields, owner_is_alive
 
 from .github_adapter import REVIEW_MARKER, sha
 from .reviewers import findings_text, redact_private, review_comment, saved_findings
-from .writer import Base, ConfigurationError, RateLimited, Stop, Transient, Writer
+from .writer import Base, ConfigurationError, NotSent, RateLimited, Stop, Transient, Writer
 
 MAX_FIXES = 2
 WRITER_DEADLINE = 3 * 3600
@@ -77,9 +77,13 @@ def decide_send(store, key, receipt, by, now):
 
 
 class Workflow:
-    def __init__(self, github, writer: Writer, store, clock=time, *, writer_deadline=WRITER_DEADLINE):
+    def __init__(
+        self, github, writer: Writer, store, clock=time, *,
+        writer_deadline=WRITER_DEADLINE, writer_label="Cloud task",
+    ):
         self.github, self.writer, self.store, self.clock = github, writer, store, clock
         self.writer_deadline = writer_deadline
+        self.writer_label = writer_label
 
     def send(self, data):
         key = send_key(data)
@@ -105,6 +109,10 @@ class Workflow:
             receipt = self.writer.submit(data["brief"], Base(**claim["base"]))
             if not receipt:
                 raise Stop("No receipt returned")
+        except NotSent as error:
+            # Nothing was launched: release the claim so the run can resume.
+            self.store.compare_and_swap(key, claim, {**claim, "state": "not-sent"})
+            raise error.cause from None
         except Exception as error:
             reason = str(error) if isinstance(error, (Stop, Transient)) else f"submit raised {type(error).__name__}"
             self.store.compare_and_swap(key, claim, {**claim, "state": "unknown", "reason": reason})
@@ -136,7 +144,7 @@ class Workflow:
             else:
                 if artifact is None:
                     if self.clock() < record["at"] + self.writer_deadline:
-                        raise PlanPaused(f"Cloud task {receipt} is pending")
+                        raise PlanPaused(f"{self.writer_label} {receipt} is pending")
                     reason = f"writer deadline exceeded ({receipt})"
                     if not self.store.compare_and_swap(key, record, {**record, "state": "unknown", "reason": reason}):
                         raise UnknownOutcome(f"Send record changed while recording the writer deadline for {key}")
@@ -144,7 +152,7 @@ class Workflow:
             record = {**record, **outcome, "state": "result"}
             self.store.write(key, record)
         if "failure" in record:
-            raise Stop(f"Cloud task {record['receipt']}: {record['failure']}")
+            raise Stop(f"{self.writer_label} {record['receipt']}: {record['failure']}")
         return {**data, "head": record["head"]}
 
     def plan(self, name, *steps):
@@ -287,7 +295,7 @@ def produce_plan(flow, run, title, brief):
     return flow.plan("produce", *map(flow.step, (prepare, flow.send, flow.poll, draft)))
 
 
-def land_plan(flow, number, reviewer):
+def land_plan(flow, number, reviewer, *, writer_engine="codex"):
     github = flow.github
     provider = reviewer.provider
     reviewer_name = f"{provider} (local)"
@@ -324,7 +332,7 @@ def land_plan(flow, number, reviewer):
         if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\[bot\])?", author or ""):
             raise Stop("Could not verify the real PR author")
         body = f"{REVIEW_MARKER}\nauthor: {author}\nreviewer: {reviewer_name}\nhead: {head}\nverdict: {verdict}\n\n"
-        if provider == "codex":
+        if provider == writer_engine:
             body += "Same provider, separate local reviewer session.\n\n"
         if data["reset"]:
             body += "Review session replaced using previous findings from this PR.\n\n"

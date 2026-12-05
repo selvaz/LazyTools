@@ -26,8 +26,8 @@ Claude reviewer.
 | Setting | CLI option | Environment variable | Default |
 | --- | --- | --- | --- |
 | Directory holding `.runs` | `--workspace PATH` on all commands | `LAZYTOOLS_PIPELINE_WORKSPACE` | `~/.lazytools/pipeline` |
-| Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Supply an environment ID |
-| Pending writer deadline in seconds | `--writer-deadline SECONDS` on `produce` and `land` | `LAZYTOOLS_PIPELINE_WRITER_DEADLINE` | 10,800 (3 hours) |
+| Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Required for the cloud writer |
+| Pending writer deadline in seconds (cloud and local) | `--writer-deadline SECONDS` on `produce` and `land` | `LAZYTOOLS_PIPELINE_WRITER_DEADLINE` | 10,800 (3 hours) |
 | Versioned merge gate script | `--gate PATH` on `land` | `LAZYTOOLS_PIPELINE_GATE` | Supply the path to `safe_merge.sh` |
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |
 | Qualified Codex reviewer SHA-256 | | `LAZYTOOLS_PIPELINE_CODEX_SHA256` | Built-in qualification below |
@@ -68,6 +68,26 @@ and Cloud environment consistent across wakes. To resume an existing
 pipeline-v1 run, set the workspace to the directory holding its `.runs`
 and use the original arguments. Checkpoints before revision 1 use a
 different send key. Keep their ledgers available for investigation.
+
+## Local writer
+
+Pass `--writer local --repo-root PATH` to `produce` and `land` to use a local
+LazyTools checkout. Set `LAZYTOOLS_PIPELINE_REPO_ROOT` to reuse the same path
+across invocations. The local writer defaults to Codex and accepts
+`--engine claude` with the `engines` extra installed. By default, `land`
+uses the other engine for review.
+
+Each job starts on a fresh branch at the pinned commit in a separate
+checkout under the run directory. The detached [code bridge](code-bridge.md#auto-mode)
+handles auto approvals and cards, including Codex's push block. The pipeline
+uses the bridge job ID as its receipt and publishes the committed branch
+with a regular fast-forward push. It refuses to publish to the repository's
+default branch and leaves the merge to the lead.
+
+Keep the run directory, writer flags, and bridge job store available across
+wakes. If the submission outcome is uncertain, use
+`lazytools-code-bridge jobs --all --json` with the same store to investigate.
+`decide RUN --sent RECEIPT` accepts a verified full bridge job ID.
 
 ## Offline tests
 

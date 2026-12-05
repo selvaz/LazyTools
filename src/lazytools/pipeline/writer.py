@@ -21,6 +21,14 @@ class Transient(RuntimeError):
     """An operation that can be retried from its checkpoint."""
 
 
+class NotSent(Exception):
+    """Submit failed strictly before anything could have been launched."""
+
+    def __init__(self, cause):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 class RateLimited(Exception):
     def __init__(self, delay=None):
         self.delay = delay

@@ -42,9 +42,11 @@ def review_text(data):
 
 
 class GitHub:
-    def __init__(self, root, gate, *, shell=command, remote=REMOTE, gh="gh", bash="bash", clock=time):
+    def __init__(self, root, gate, *, shell=command, remote=REMOTE, gh="gh", bash="bash", clock=time,
+                 writer_engine="codex"):
         self.root, self.gate, self.shell, self.remote = root, gate, shell, remote
         self.gh, self.bash, self.clock = gh, bash, clock
+        self.writer_engine = writer_engine
 
     def git(self, *args, cwd=None, data=b"", allowed=(0,)):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -144,7 +146,7 @@ class GitHub:
         if not prs:
             try:
                 created = self.api("/pulls", "--method", "POST", "--input", "-", data=json.dumps({
-                    "title": title, "head": branch, "base": target, "draft": True, "body": "writer: codex",
+                    "title": title, "head": branch, "base": target, "draft": True, "body": f"writer: {self.writer_engine}",
                 }).encode())
             except Transient:
                 prs = self.pages(f"/pulls?state=all&head=selvaz:{branch}")
