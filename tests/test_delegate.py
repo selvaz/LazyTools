@@ -110,6 +110,31 @@ def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypat
     ]
 
 
+def test_pipeline_launch_resolves_gate_once_and_worker_forwards_it(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    gate = repo / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", "safe_merge.sh")
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
+    run = launch._pipeline(options(approach="pipeline", repo=str(repo), pr=17, engine="codex"))
+    spec_path = tmp_path / "workspace" / ".runs" / "delegate" / run / "launch.json"
+    spec = json.loads(spec_path.read_text())
+    assert spec["gate"] == str(gate)
+
+    seen = {}
+    monkeypatch.setattr(
+        pipeline_worker,
+        "_run",
+        lambda args, *rest, **kwargs: seen.update(args=args) or (0, {"status": "merged"}),
+    )
+    assert pipeline_worker.main(str(spec_path)) == 0
+    assert seen["args"][2:4] == ["--gate", str(gate)]
+
+
 @pytest.mark.parametrize(
     ("task", "title", "expected"),
     [
@@ -122,6 +147,15 @@ def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypat
 )
 def test_pipeline_title_rules(task, title, expected):
     assert pipeline_worker._title(task, title) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "message"),
+    [("", "empty"), ("   ", "empty"), ("first\nsecond", "one line"), ("x" * 161, "at most 160")],
+)
+def test_pipeline_launch_validates_explicit_title_before_preflight(title, message):
+    with pytest.raises(ValueError, match=message):
+        launch._pipeline(options(approach="pipeline", title=title))
 
 
 def test_delegate_forwards_title():
@@ -147,12 +181,38 @@ def test_pipeline_progress_records_phase_step_and_pr(tmp_path, monkeypatch):
     }
 
 
+def test_pipeline_worker_replaces_non_utf8_stderr_and_forces_utf8_child_io(tmp_path, monkeypatch):
+    seen = {}
+
+    class Process:
+        stdout = []
+
+        def wait(self):
+            return 0
+
+    def popen(*args, **kwargs):
+        seen.update(kwargs)
+        kwargs["stderr"].buffer.write(b"cp1252 dash: \x96")
+        kwargs["stderr"].flush()
+        return Process()
+
+    monkeypatch.setattr(pipeline_worker.subprocess, "Popen", popen)
+    pipeline_worker._run([], tmp_path, "produce", "run", str(tmp_path))
+
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["status"] == "done"
+    assert status["error"] == "cp1252 dash: �"
+    assert seen["env"]["PYTHONUTF8"] == "1"
+    assert seen["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
 def test_pipeline_launch_refuses_missing_gate_before_spawn(tmp_path, monkeypatch):
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_GATE", raising=False)
     monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
     monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: pytest.fail("spawned"))
-    with pytest.raises(ValueError, match="Set --gate or LAZYTOOLS_PIPELINE_GATE"):
+    with pytest.raises(ValueError, match="Set LAZYTOOLS_PIPELINE_GATE") as error:
         launch._pipeline(options(approach="pipeline", repo=str(tmp_path)))
+    assert "--gate" not in str(error.value)
     assert not (tmp_path / ".runs").exists()
 
 
@@ -170,6 +230,28 @@ def test_cloud_pipeline_launch_refuses_missing_environment_before_spawn(tmp_path
     assert not (tmp_path / ".runs").exists()
 
 
+def test_cloud_pipeline_launch_prefers_environment_and_records_resolved_value(tmp_path, monkeypatch):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", "from-variable")
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    seen = []
+    monkeypatch.setattr(
+        launch,
+        "resolve_cloud_environment",
+        lambda configured, repo: seen.append((configured, repo)) or "resolved-environment",
+    )
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
+
+    run = launch._pipeline(options(approach="pipeline", where="cloud", repo=str(tmp_path)))
+
+    spec = json.loads((tmp_path / ".runs" / "delegate" / run / "launch.json").read_text())
+    assert seen == [("from-variable", tmp_path)]
+    assert spec["cloud_environment"] == "resolved-environment"
+
+
 @pytest.mark.parametrize("status", ["produced", "merged", "ready", "needs-decision", "waiting", "failed"])
 def test_pipeline_handle_reports_driver_states(tmp_path, monkeypatch, status):
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
@@ -179,6 +261,22 @@ def test_pipeline_handle_reports_driver_states(tmp_path, monkeypatch, status):
     assert pipeline_status("run")["status"] == status
     if status != "waiting":
         assert Handle("run", "pipeline").result()["status"] == status
+
+
+@pytest.mark.parametrize(("phase", "identifier", "extra"), [("produce", "run", {}), ("land", "17", {"pr": 17})])
+def test_pipeline_handle_reads_live_step_from_checkpoint(tmp_path, monkeypatch, phase, identifier, extra):
+    from lazybridge import Store
+
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    sidecar = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps({"status": "running", "phase": phase, "step": "stale", **extra}))
+    state = tmp_path / ".runs" / phase / identifier / "state.sqlite"
+    state.parent.mkdir(parents=True)
+    with Store(db=str(state)) as store:
+        store.write(f"{phase}:v2", {"next_step": "live-step"})
+
+    assert pipeline_status("run")["step"] == "live-step"
 
 
 def test_pipeline_handle_does_not_stop_at_produced_when_land_follows(tmp_path, monkeypatch):

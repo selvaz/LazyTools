@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -57,12 +58,14 @@ def _run(
 ) -> tuple[int, dict[str, Any]]:
     event: dict[str, Any] = {}
     _progress(root, phase, identifier, {"pr": pr}, workspace=workspace)
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as errors:
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errors:
+        child_environment = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         process = subprocess.Popen(
             [sys.executable, "-B", "-m", "lazytools.pipeline.waker", *args],
             text=True,
             stdout=subprocess.PIPE,
             stderr=errors,
+            env=child_environment,
         )
         assert process.stdout is not None
         for line in process.stdout:
@@ -105,7 +108,14 @@ def main(spec_path: str) -> int:
         if o["mode"] == "strict":
             common += ["--strict"]
         if o.get("pr"):
-            return _run(["land", str(o["pr"]), *common], root, "land", str(o["pr"]), o["workspace"], pr=o["pr"])[0]
+            return _run(
+                ["land", str(o["pr"]), "--gate", o["gate"], *common],
+                root,
+                "land",
+                str(o["pr"]),
+                o["workspace"],
+                pr=o["pr"],
+            )[0]
         title = _title(o["task"], o.get("title"))
         code, event = _run(
             ["produce", o["run"], o["brief"], "--title", title, *common],
@@ -115,7 +125,12 @@ def main(spec_path: str) -> int:
             return code
         _write(root, "running", phase="land", pr=event["pr"])
         return _run(
-            ["land", str(event["pr"]), *common], root, "land", str(event["pr"]), o["workspace"], pr=event["pr"]
+            ["land", str(event["pr"]), "--gate", o["gate"], *common],
+            root,
+            "land",
+            str(event["pr"]),
+            o["workspace"],
+            pr=event["pr"],
         )[0]
     except Exception as exc:
         _write(root, "failed", error=f"{type(exc).__name__}: {exc}")
