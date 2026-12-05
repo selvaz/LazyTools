@@ -79,7 +79,7 @@ Start the MCP server: `lazytools-orchestration-mcp --allow-unsafe [--config cfg.
 
 - MCP `delegate(...)` and CLI `delegate TASK --repo REPO` return an id and kind (`pipeline` or `job`). `delegate` chooses its own launch mode; `--launch-mode legacy` applies only to `run` and `dispatch`.
 - Refused combinations: strict + cloud; read-only or review profile + cloud; cloud job without an explicit engine or with model/effort/tier; pipeline with model/effort/tier; cloud pipeline writer other than Codex. MCP also requires `allow_cloud=true` for `where=auto|cloud` (including its default) and refuses scoped tasks; the CLI has no `allow_cloud` delegate flag. A pipeline accepts only the `selvaz/LazyTools` origin and requires `LAZYTOOLS_PIPELINE_GATE` to name an existing file.
-- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Use bounded `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]` calls and repeat after `timed_out`; check `pending` / `bridge_pending` when status is `awaiting_approval`.
+- Read with `delegate_status(delegate_id, kind)` / `delegate-status --kind K ID`. Use bounded `delegate_wait(delegate_id, kind, timeout=None)` / `delegate-wait --kind K ID [--timeout S]` calls and repeat after `timed_out`. For `kind=pipeline`, poll `pending` / `bridge_pending` regardless of delegate status because it stays `running` while its local writer awaits approval; only `kind=job` exposes `awaiting_approval`.
 
 ## Single jobs outside a project
 
@@ -109,5 +109,5 @@ Bridge tickets (`bridge_pending` / `bridge_approve` / `pending` / `approve --ceo
 | Cloud task fails "pass --branch" | the repo root is on a detached HEAD: check out the base branch |
 | Cloud landing refused "origin/... has moved ... --rebase-ok" | the dispatcher retries once by itself; if `rebase-land-failed`, `apply JOB --land --rebase-ok`, then review as usual |
 | Stop a task whose PR is already merged | `dispatch-stop --project P`; `cancel JOB --final --reason R`; `hold=True`; `projects_mark_landed` |
-| `done` job still holds a slot or repository lock | Find a live process whose command line contains the job id (`Get-CimInstance Win32_Process` on Windows; `ps -ef \| grep JOB_ID` on POSIX), then stop that process tree |
+| `done` job still holds a slot or repository lock | Find a live worker whose arguments contain `--job-id JOB_ID` (`Get-CimInstance Win32_Process` on Windows; `ps -ef` on POSIX), then stop that process tree |
 | Merge default branch into a PR head | MCP `pr_update(repo, pr)` / CLI `pr-update owner/repo#N [--json]` (statuses `up-to-date`, `updated`, `conflict`) |

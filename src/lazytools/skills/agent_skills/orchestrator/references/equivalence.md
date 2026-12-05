@@ -57,6 +57,7 @@ Legend: `=` same operation; `~` partial (some options only on one side, listed u
 | Preflight | `dispatch_doctor(project, repo_roots?, land?, cwd?, worktree_root?)` -> `{ok, findings}` | `doctor --project P [--repo-root SLUG=PATH] [--worktree-root PATH] [--land] [--json] [--db] [--registry-db] [--knowledge-db]` | = |
 | Start | `dispatch_start(project, repo_roots?, worktree_root?, land?, cwd?)` (always `--supervise --json`, detached; launch mode from server config, see Gap G2 below) | `dispatch --project P --supervise --json [--land] [--repo-root] [--worktree-root] [--parallel N] [--once] [--dry-run] [--knowledge-db] [--lease-*] [--stale-minutes] [--launch-mode]` | ~ Gap G2 |
 | Status | `dispatch_status(project, last_n=50)` | `dispatch-status --project P [--last N] [--json]` | = |
+| Wait for actionable activity | `dispatch_wait(project, timeout_s=300, cursor="")` | `dispatch-wait --project P [--timeout S] [--cursor C] [--json]` | = |
 | Stop | `dispatch_stop(project)` | `dispatch-stop --project P` (never kill the process) | = |
 | Lessons | `lessons_search(query, limit?)`, `lessons_record(topic, what_worked, gotchas?)` | - (dispatch reads/writes them with `--knowledge-db`) | - Gap G5 |
 
