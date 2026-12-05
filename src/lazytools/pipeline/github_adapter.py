@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from time import time
 
-from .writer import Stop, Transient, command, rate_limit
+from .writer import ConfigurationError, Stop, Transient, command, rate_limit
 
 REPO = "selvaz/LazyTools"
 REMOTE = f"https://github.com/{REPO}.git"
@@ -237,7 +237,7 @@ class GitHub:
     def gate_accepts(self, number, head, comment_id):
         # The versioned owner gate's preview is read-only and exits 2.
         if self.gate is None or not self.gate.is_file():
-            raise Stop("The configured safe_merge.sh is missing")
+            raise ConfigurationError("The configured safe_merge.sh is missing")
         result = self.shell([self.bash, self.gate.as_posix(), "LazyTools", str(number)], cwd=self.root)
         if result.returncode != 2:
             raise Transient(f"Merge gate preview failed (exit {result.returncode})")

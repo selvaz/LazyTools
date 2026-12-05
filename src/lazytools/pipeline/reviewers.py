@@ -1,7 +1,9 @@
 """Confined local reviewers and verdict validation."""
 
 import json
+import os
 import re
+import shutil
 from dataclasses import replace
 from hashlib import file_digest
 from pathlib import Path
@@ -18,7 +20,7 @@ from lazybridge.session import redact_secrets
 from pydantic import BaseModel, ConfigDict
 
 from .github_adapter import EVIDENCE_LIMIT, REVIEW_MARKER, write_evidence
-from .writer import Stop, Transient, command, rate_limit
+from .writer import ConfigurationError, Stop, Transient, command, rate_limit
 
 FEATURES_OFF = (
     "shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "multi_agent_v2",
@@ -29,6 +31,7 @@ FEATURES_OFF = (
     "memories", "external_agent_memory_import",
 )
 CODEX_SHA256 = "83f5c2dd2ac2902e0d96ba5d8ccdd27d513f57df4a9ab73e06a5a518028e9a2f"
+CODEX_SHA256_SETTING = "LAZYTOOLS_PIPELINE_CODEX_SHA256"
 CODEX_SETTINGS = ('web_search="disabled"', "project_doc_max_bytes=0")
 FINDINGS_FENCE = "```"
 MAX_FINDINGS = 12
@@ -64,7 +67,7 @@ def project_setting(cwd):
 
 def mcp_overrides(servers):
     if not isinstance(servers, list):
-        raise Stop("Invalid Codex MCP server list")
+        raise ConfigurationError("Invalid Codex MCP server list")
     # Provide an inert transport even when the server exists only in the inventory.
     transports = {"stdio": 'command="pipeline-disabled-mcp"',
                   "streamable_http": 'url="http://127.0.0.1:1/mcp"'}
@@ -72,32 +75,51 @@ def mcp_overrides(servers):
     for server in servers:
         name = server.get("name") if isinstance(server, dict) else None
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
-            raise Stop("A Codex MCP server cannot be disabled by name")
+            raise ConfigurationError("A Codex MCP server cannot be disabled by name")
         transport = server.get("transport")
         kind = transport.get("type") if isinstance(transport, dict) else None
         if not isinstance(kind, str) or kind not in transports:
-            raise Stop("A Codex MCP server has an unsupported transport")
+            raise ConfigurationError("A Codex MCP server has an unsupported transport")
         overrides.append(f"mcp_servers.{name}={{enabled=false,{transports[kind]}}}")
     return sorted(overrides)
 
 
-def codex_command(executable=None, cwd=None):
-    executable = executable or codex_executable()
+def resolve_codex() -> str:
+    try:
+        executable = shutil.which(codex_executable())
+    except OSError:
+        executable = None
+    if executable is None:
+        raise ConfigurationError("Codex executable was not found. Set CODEX_BIN to its executable path")
+    return str(Path(executable).resolve())
+
+
+def qualify_codex(executable):
+    expected = os.getenv(CODEX_SHA256_SETTING, CODEX_SHA256).lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise ConfigurationError(f"{CODEX_SHA256_SETTING} must be a complete SHA-256 digest")
     try:
         with Path(executable).open("rb") as binary:
             identity = file_digest(binary, "sha256").hexdigest()
     except OSError:
-        raise Stop("Cannot verify the Codex reviewer build") from None
-    if identity != CODEX_SHA256:
-        raise Stop("Codex reviewer build changed; requalify confinement before use")
+        raise ConfigurationError("Cannot verify the Codex reviewer build. Check CODEX_BIN") from None
+    if identity != expected:
+        raise ConfigurationError(
+            f"Codex reviewer build changed. Requalify confinement and set {CODEX_SHA256_SETTING}"
+        )
+
+
+def codex_command(executable=None, cwd=None):
+    executable = executable or resolve_codex()
+    qualify_codex(executable)
     project = ("-c", project_setting(cwd)) if cwd else ()
     try:
         result = command([str(executable), *project, "mcp", "list", "--json"], cwd=cwd, timeout=30)
         if result.returncode:
-            raise Stop(f"Cannot list Codex MCP servers (exit {result.returncode})")
+            raise ConfigurationError(f"Cannot list Codex MCP servers (exit {result.returncode})")
         servers = json.loads(result.stdout)
     except (Transient, ValueError, RecursionError):
-        raise Stop("Cannot read the Codex MCP server list") from None
+        raise ConfigurationError("Cannot read the Codex MCP server list") from None
     settings = (*CODEX_SETTINGS, *(f"features.{feature}=false" for feature in FEATURES_OFF),
                 *mcp_overrides(servers))
     return (str(executable), "app-server", "--strict-config",
@@ -133,7 +155,7 @@ class ConfinedCodex(CodexAppServerClient):
                 or thread["sandbox"].get("networkAccess") is not False
                 or Path(thread["cwd"]).resolve() != Path(kwargs["cwd"]).resolve()
                 or kwargs["dynamic_tools"] or kwargs["attachments"] or kwargs["review_target"]):
-                raise Stop("Effective Codex reviewer permissions differ from the confined profile")
+                raise ConfigurationError("Effective Codex reviewer permissions differ from the confined profile")
             if self.on_thread:
                 # Save the native handle before entering the crashable turn.
                 self.on_thread(active)
@@ -186,9 +208,31 @@ def reviewer_options(cwd, registry, alias, system):
                 session_registry=registry, system=system, request_timeout=900, max_retries=0)
 
 
+def require_review_schema(provider):
+    output_format = _native_output_schema if provider == "codex" else _output_format
+    if not output_format(ReviewReport):
+        raise ConfigurationError(f"{provider.capitalize()} reviewer cannot use a native review schema")
+
+
+def qualify_reviewer(provider, codex):
+    require_review_schema(provider)
+    if provider == "codex":
+        qualify_codex(codex)
+        return
+    try:
+        from claude_agent_sdk import ClaudeAgentOptions, CLINotFoundError
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    except ImportError:
+        raise ConfigurationError("Install the engines extra to use the Claude reviewer") from None
+    try:
+        SubprocessCLITransport("", ClaudeAgentOptions())._find_cli()
+    except (CLINotFoundError, OSError):
+        raise ConfigurationError("Claude reviewer executable was not found. Check the Claude Agent SDK installation") from None
+
+
 def codex_reviewer(argv, cwd, registry, alias, *, system=SYSTEM, structured=True):
-    if structured and not _native_output_schema(ReviewReport):
-        raise Stop("Codex reviewer cannot use a native review schema")
+    if structured:
+        require_review_schema("codex")
     client = ConfinedCodex(command=argv, on_thread=lambda thread: registry.bind("codex", cwd, alias, thread))
     return review_runner(CodexEngine(client=client, **reviewer_options(cwd, registry, alias, system)), structured)
 
@@ -198,8 +242,8 @@ def reviewer_agent(provider, cwd, registry, alias, *, system=SYSTEM, structured=
         return codex_reviewer(codex_command(cwd=cwd), cwd, registry, alias, system=system, structured=structured)
     if provider != "claude":
         raise ValueError(f"Unknown reviewer provider {provider!r}")
-    if structured and not _output_format(ReviewReport):
-        raise Stop("Claude reviewer cannot use a native review schema")
+    if structured:
+        require_review_schema("claude")
     options = reviewer_options(cwd, registry, alias, system)
     config = options["config"]
     options["config"] = replace(config, claude=replace(
@@ -385,6 +429,10 @@ class Reviewer:
                 raise InvalidVerdict("Claude native schema rejected the reply (error_max_structured_output_retries)")
             if limited := rate_limit(result.error.message, self.clock()):
                 raise limited
+            if result.error.type == "ConfigurationError":
+                raise ConfigurationError(result.error.message)
+            if result.error.type in {"CLINotFoundError", "FileNotFoundError", "ImportError", "PermissionError"}:
+                raise ConfigurationError(f"Cannot start the {self.provider} reviewer ({result.error.type})")
             if result.error.type == "Stop":
                 raise Stop("Reviewer runtime refused the confined profile")
             if re.search(r"connection (?:reset|refused|timed out)|network error|temporary failure in name resolution",

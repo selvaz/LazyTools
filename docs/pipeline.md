@@ -20,6 +20,7 @@ allows the repository owner.
 | Codex Cloud environment for the LazyTools repository | `--cloud-environment ID` on `produce` and `land` | `LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT` | Supply an environment ID |
 | Versioned merge gate script | `--gate PATH` on `land` | `LAZYTOOLS_PIPELINE_GATE` | Supply the path to `safe_merge.sh` |
 | Bash executable | `--bash COMMAND` on `land` | `LAZYTOOLS_PIPELINE_BASH` | `bash` on `PATH` |
+| Qualified Codex reviewer SHA-256 | | `LAZYTOOLS_PIPELINE_CODEX_SHA256` | Built-in qualification below |
 
 CLI options override the environment. For a Bash executable outside
 `PATH`, pass its absolute path. On Windows, if `bash` on `PATH` is the
@@ -27,6 +28,16 @@ System32 WSL launcher, select Git Bash explicitly with `--bash` or
 `LAZYTOOLS_PIPELINE_BASH`. LazyBridge discovers Codex and accepts
 `CODEX_BIN` as an explicit executable path. The Python interpreter that
 launches the waker also runs its child processes.
+
+The built-in Codex reviewer qualification is for the Windows executable
+reporting `codex-cli 0.167.0-alpha.4.1` with SHA-256
+`83f5c2dd2ac2902e0d96ba5d8ccdd27d513f57df4a9ab73e06a5a518028e9a2f`.
+To requalify a replacement, set `CODEX_BIN` to the candidate executable and
+`LAZYTOOLS_PIPELINE_CODEX_SHA256` to its full SHA-256 digest in a test shell.
+Run the Codex Live T6 confinement test below with that configuration. Only
+set the digest in the live runner after T6 passes for that exact executable.
+The runner checks the digest and the effective permissions on reviewer startup.
+Correct local setup errors and rerun the same command to resume the checkpoint.
 
 Run the PowerShell examples from the LazyTools checkout. Set the workspace
 to a writable location for the ledgers and reviewer evidence.

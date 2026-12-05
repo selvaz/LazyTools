@@ -9,6 +9,7 @@ from lazybridge import Store
 
 from lazytools.pipeline import run, waker
 from lazytools.pipeline.github_adapter import GitHub
+from lazytools.pipeline.pipeline import Workflow
 from lazytools.pipeline.writer import Stop
 
 
@@ -71,6 +72,53 @@ def test_pipeline_rejects_windows_wsl_bash(monkeypatch, tmp_path):
     monkeypatch.setattr(run.sys, "platform", "win32")
     git_bash = tmp_path / "git-bash.exe"
     monkeypatch.setattr(run.shutil, "which", {"bash": r"c:\WINDOWS\SYSTEM32\BASH.EXE", "git-bash": str(git_bash)}.get)
-    with pytest.raises(Stop, match="WSL.*--bash.*LAZYTOOLS_PIPELINE_BASH"):
+    with pytest.raises(Stop, match=r"WSL.*--bash.*LAZYTOOLS_PIPELINE_BASH"):
         run.resolve_bash(None)
     assert run.resolve_bash("git-bash") == str(git_bash)
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("gate", "existing versioned safe_merge.sh"),
+    ("bash", "Bash was not found"),
+    ("reviewer", "Codex reviewer build changed"),
+])
+def test_land_setup_error_leaves_workspace_untouched(monkeypatch, tmp_path, capsys, failure, reason):
+    workspace = tmp_path / "workspace"
+    gate = tmp_path / "safe_merge.sh"
+    if failure != "gate":
+        gate.touch()
+    binary = tmp_path / "codex"
+    binary.write_bytes(b"unqualified executable")
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_CODEX_SHA256", raising=False)
+    monkeypatch.setattr(run.shutil, "which", lambda _: None if failure == "bash" else str(tmp_path / "bash"))
+    monkeypatch.setattr(run, "resolve_codex", lambda: str(binary))
+    assert run.main([
+        "land", "17", "--workspace", str(workspace), "--cloud-environment", "test",
+        "--gate", str(gate), "--reviewer", "codex",
+    ]) == run.BLOCKED
+    assert reason in json.loads(capsys.readouterr().out)["reason"]
+    assert not workspace.exists()
+
+
+def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, capsys):
+    gate = tmp_path / "safe_merge.sh"
+
+    def shell(argv, *, cwd):
+        return CompletedProcess(argv, 2, b"")
+
+    github = GitHub(tmp_path, gate, shell=shell)
+    with Store(db=str(tmp_path / "state.sqlite")) as store:
+        flow = Workflow(github, None, store)
+
+        def verify_gate(data):
+            github.gate_accepts(data["pr"], "a" * 40, 1)
+            store.write("outcome", {"status": "resumed"})
+            return data
+
+        plan = flow.plan("land", flow.step(verify_gate))
+        assert run.invoke(plan, store, {"pr": 17}) == run.BLOCKED
+        assert "safe_merge.sh is missing" in json.loads(capsys.readouterr().out)["reason"]
+        assert store.read("terminal") is None
+        gate.touch()
+        assert run.invoke(plan, store, {"pr": 17}) == run.DONE
+        assert json.loads(capsys.readouterr().out)["status"] == "resumed"

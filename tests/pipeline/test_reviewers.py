@@ -143,6 +143,20 @@ class ReviewerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Stop, "build changed"):
             reviewers.codex_command(changed, self.cwd)
 
+    def test_codex_requalified_digest_must_match_the_binary(self):
+        binary = self.root / "candidate-codex.exe"
+        binary.write_bytes(b"candidate build")
+        with binary.open("rb") as candidate:
+            digest = file_digest(candidate, "sha256").hexdigest()
+        with patch.dict(os.environ, {reviewers.CODEX_SHA256_SETTING: digest.upper()}):
+            reviewers.qualify_codex(binary)
+            binary.write_bytes(b"different build")
+            with self.assertRaisesRegex(Stop, "build changed"):
+                reviewers.qualify_codex(binary)
+        with (patch.dict(os.environ, {reviewers.CODEX_SHA256_SETTING: "true"}),
+              self.assertRaisesRegex(Stop, "complete SHA-256 digest")):
+            reviewers.qualify_codex(binary)
+
     def test_revision4_codex_startup_accepts_virtual_stdio_and_http_overrides(self):
         executable = os.getenv("LAZYTOOLS_PIPELINE_TEST_CODEX_BIN")
         if not executable:

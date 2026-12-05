@@ -13,6 +13,10 @@ class Stop(RuntimeError):
     """A terminal condition that needs the lead."""
 
 
+class ConfigurationError(Stop):
+    """A local setup error that can be corrected before resuming the run."""
+
+
 class Transient(RuntimeError):
     """An operation that can be retried from its checkpoint."""
 

@@ -12,7 +12,7 @@ from lazybridge._process_owner import current_owner_fields, owner_is_alive
 
 from .github_adapter import REVIEW_MARKER, sha
 from .reviewers import findings_text, redact_private, review_comment, saved_findings
-from .writer import Base, RateLimited, Stop, Transient, Writer
+from .writer import Base, ConfigurationError, RateLimited, Stop, Transient, Writer
 
 MAX_FIXES = 2
 QUOTA_WINDOW = 6 * 3600
@@ -231,7 +231,7 @@ class Workflow:
                 reason = f"{name} stopped after {attempts + 1} attempts: {error}"
                 self.store.write("terminal", reason)
                 raise Stop(reason) from None
-            except UnknownOutcome:
+            except (ConfigurationError, UnknownOutcome):
                 raise
             except Stop as error:
                 self.store.write("terminal", str(error))
