@@ -1,0 +1,1 @@
+- Added a local pipeline writer that runs detached Codex or Claude jobs through the code bridge and publishes their committed branches.
