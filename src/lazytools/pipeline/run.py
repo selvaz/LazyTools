@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 from getpass import getuser
 from pathlib import Path, PureWindowsPath
@@ -19,7 +20,7 @@ from lazybridge.engines.plan import ConcurrentPlanRunError
 from .github_adapter import GITHUB_LOGIN, GitHub
 from .pipeline import WRITER_DEADLINE, Workflow, can_decide, decide_send, land_plan, produce_plan
 from .reviewers import Reviewer, qualify_reviewer, resolve_codex
-from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient, command
+from .writer import TASK, CodexCloud, ConfigurationError, Stop, Transient
 
 DONE, USAGE, WAITING, BLOCKED, BUSY, READY, NEEDS_DECISION = 0, 1, 2, 3, 5, 6, 7
 
@@ -106,9 +107,12 @@ def preflight_github() -> None:
     if not gh:
         raise ConfigurationError("GitHub CLI (gh) was not found on PATH. Install it before resuming the pipeline.")
     try:
-        result = command([gh, "auth", "status", "--hostname", "github.com", "--active"], timeout=30)
-    except Transient as error:
-        raise ConfigurationError(f"Cannot check the stored GitHub CLI login. {error}") from None
+        result = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise Transient("Timed out checking the stored GitHub CLI credential") from None
+    except OSError:
+        raise ConfigurationError("Cannot run GitHub CLI (gh) to check its stored credential") from None
     if result.returncode:
         raise ConfigurationError(GITHUB_LOGIN)
 
@@ -240,6 +244,9 @@ def run(args: argparse.Namespace) -> int:
 def main(argv=None) -> int:
     try:
         return run(arguments(argv))
+    except Transient as error:
+        emit("waiting", reason=str(error))
+        return WAITING
     except Stop as error:
         emit("blocked", reason=str(error))
     except Exception as error:

@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import DEVNULL, CompletedProcess, TimeoutExpired
 
 import pytest
 from lazybridge import Store
@@ -136,12 +136,16 @@ def test_land_setup_error_leaves_workspace_untouched(monkeypatch, tmp_path, caps
     assert not workspace.exists()
 
 
-@pytest.mark.parametrize(("failure", "reason"), [
-    ("git", "Git executable was not found"),
-    ("gh", "GitHub CLI (gh) was not found"),
-    ("auth", "gh auth login --hostname github.com"),
+@pytest.mark.parametrize(("failure", "reason", "exit_code"), [
+    ("git", "Git executable was not found", run.BLOCKED),
+    ("gh", "GitHub CLI (gh) was not found", run.BLOCKED),
+    ("auth", "gh auth login --hostname github.com", run.BLOCKED),
+    ("timeout", "Timed out checking the stored GitHub CLI credential", run.WAITING),
+    ("network", "GitHub api", run.WAITING),
 ])
-def test_github_preflight_blocks_before_creating_workspace(monkeypatch, tmp_path, capsys, failure, reason):
+def test_github_preflight_separates_local_credentials_from_api_failures(
+    monkeypatch, tmp_path, capsys, failure, reason, exit_code,
+):
     workspace = tmp_path / "workspace"
     brief = tmp_path / "brief.md"
     brief.write_text("Change the fixture.", encoding="utf-8")
@@ -151,22 +155,32 @@ def test_github_preflight_blocks_before_creating_workspace(monkeypatch, tmp_path
     monkeypatch.setattr(run.os, "environ", environment)
     calls = []
 
-    def shell(argv, *, timeout):
+    def shell(argv, **kwargs):
         calls.append(argv)
         assert "GH_TOKEN" not in environment
         assert "GITHUB_TOKEN" not in environment
         assert environment["GH_PROMPT_DISABLED"] == "1"
+        if argv[1] == "api":
+            assert failure == "network"
+            return CompletedProcess(argv, 1, b"", b"lookup api.github.com: i/o timeout")
         assert not workspace.exists()
-        return CompletedProcess(argv, 1, b"", b"stored credential missing")
+        assert kwargs == {"stdout": DEVNULL, "stderr": DEVNULL, "timeout": 30}
+        if failure == "timeout":
+            raise TimeoutExpired(argv, 30)
+        return CompletedProcess(argv, int(failure == "auth"))
 
-    monkeypatch.setattr(run, "command", shell)
+    monkeypatch.setattr(run.subprocess, "run", shell)
     code = run.main(["produce", "example", str(brief), "--title", "Example",
                      "--workspace", str(workspace), "--cloud-environment", "test"])
-    assert code == run.BLOCKED
-    assert reason in json.loads(capsys.readouterr().out)["reason"]
-    assert not workspace.exists()
-    expected = [[str(tmp_path / "gh"), "auth", "status", "--hostname", "github.com", "--active"]]
-    assert calls == (expected if failure == "auth" else [])
+    assert code == exit_code
+    event = json.loads(capsys.readouterr().out)
+    assert event["status"] == ("waiting" if exit_code == run.WAITING else "blocked")
+    assert reason in event["reason"]
+    assert workspace.exists() == (failure == "network")
+    expected = [] if failure in {"git", "gh"} else [[str(tmp_path / "gh"), "auth", "token", "--hostname", "github.com"]]
+    if failure == "network":
+        expected.append(["gh", "api", "repos/selvaz/LazyTools"])
+    assert calls == expected
 
 
 def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, capsys):

@@ -15,10 +15,11 @@ independent-review receipts by the merge gate. By default the gate
 allows the repository owner.
 
 Each `produce` or `land` wake checks for `git` and `gh`, then runs
-`gh auth status --hostname github.com --active` before opening the run
-ledger. The pipeline clears token environment variables before this check
-and uses the machine's stored logins. If a login expires, renew it as the
-account that runs the waker. Use `gh auth login --hostname github.com` for
+`gh auth token --hostname github.com` before opening the run ledger. This
+checks for a stored credential locally and discards the command's output.
+The pipeline clears token environment variables before this check and
+handles network failures when the GitHub API is called. If a login expires,
+renew it as the account that runs the waker. Use `gh auth login --hostname github.com` for
 GitHub, `codex login` for Codex Cloud, or `/login` in Claude Code for the
 Claude reviewer.
 
