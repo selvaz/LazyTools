@@ -1955,14 +1955,20 @@ def _reconcile_apply_remnants(store: Any, root: Path, worktree: Path, branch: st
         _git(root, "branch", "-D", branch)
 
 
+def _worktree_status_including_ignored(worktree: Path) -> tuple[str, list[str]]:
+    """Return worktree status without allowing config or ignore rules to hide files."""
+    # Forced removal also deletes ignored files, and status.showUntrackedFiles=no would hide them.
+    status = _git(worktree, "status", "--porcelain", "--ignored", "--untracked-files=normal", check=False)
+    ignored = [line[3:] for line in status.splitlines() if line.startswith("!! ")]
+    return status, ignored
+
+
 def _remove_clean_unmarked_worktree(root: Path, worktree: Path, branch: str, job_id: str, base: str) -> None:
     """Remove an unmarked remnant only when it is still at the job's base."""
     branch_ref = f"refs/heads/{branch}"
     records = _worktree_records(root)
     linked = any(path == worktree for path, _fields in records[1:])
-    # Forced removal also deletes ignored files, and status.showUntrackedFiles=no would hide them.
-    status = _git(worktree, "status", "--porcelain", "--ignored", "--untracked-files=normal", check=False)
-    ignored = [line[3:] for line in status.splitlines() if line.startswith("!! ")]
+    status, ignored = _worktree_status_including_ignored(worktree)
     clean = not status
     checked_out = _git(worktree, "symbolic-ref", "--quiet", "HEAD", check=False)
     branch_tip = _git(root, "rev-parse", "--verify", "--quiet", branch_ref, check=False)
@@ -2023,7 +2029,7 @@ def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, work
     same ``apply <job>`` can simply be run again. Partial changes: keep both,
     record where they are, and say so -- they are never deleted blindly.
     """
-    dirty = _git(worktree, "status", "--porcelain", check=False) if worktree.exists() else ""
+    dirty, ignored = _worktree_status_including_ignored(worktree) if worktree.exists() else ("", [])
     owner = _apply_owner(worktree) if worktree.exists() else None
     head = _git(worktree, "rev-parse", "HEAD", check=False) if worktree.exists() else ""
     branch_ref = f"refs/heads/{branch}" if branch else ""
@@ -2042,11 +2048,17 @@ def _after_failed_apply(store: Any, registry: Any, root: Path, job_id: str, work
     _store.write_meta(store, job_id, meta)
     if isinstance(exc, CloudError):
         location = f"{worktree} (branch {branch})" if branch else str(worktree)
-        cleanup = f"git worktree remove {worktree}"
+        cleanup = _git_at_command(root, f"worktree remove {shlex.quote(str(worktree))}")
         if branch:
-            cleanup += f"; git branch -D {branch}"
+            cleanup += f"; {_git_at_command(root, f'branch -D {shlex.quote(branch)}')}"
+        ignored_note = ""
+        if ignored:
+            ignored_note = (
+                " It holds ignored files, which removal would delete (save them first): "
+                f"{', '.join(repr(name) for name in ignored)}."
+            )
         exc.args = (redact(
-            f"{exc} -- partial changes kept in {location}; inspect them, then run {cleanup} before retrying, "
+            f"{exc} -- partial changes kept in {location}.{ignored_note} Inspect them, then run {cleanup} before retrying, "
             f"or retry with --worktree{' and --branch' if branch else ''}"),
         )
 

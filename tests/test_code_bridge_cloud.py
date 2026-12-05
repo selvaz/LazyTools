@@ -888,6 +888,35 @@ def test_branch_apply_marker_failure_removes_only_new_clean_worktree(cloud):
     assert _git(cloud.repo, "branch", "--list", branch) == ""
 
 
+def test_branch_apply_marker_failure_keeps_worktree_with_ignored_file(cloud):
+    job_id = "deadbeef"
+    branch = f"cloud/{job_id}"
+    worktree = _cloud.worktrees_dir(cloud.db) / job_id
+    (cloud.repo / ".gitignore").write_text("hook-output.txt\n", encoding="utf-8")
+    _git(cloud.repo, "add", ".gitignore")
+    _git(cloud.repo, "commit", "-qm", "Ignore checkout hook output")
+    base = _git(cloud.repo, "rev-parse", "HEAD")
+
+    class Provider:
+        def apply_job(self, _store_arg, _registry, _job, **_kwargs):
+            worktree.parent.mkdir(parents=True)
+            _git(cloud.repo, "worktree", "add", "-b", branch, str(worktree), base)
+            (worktree / "hook-output.txt").write_text("keep me\n", encoding="utf-8")
+            git_dir = Path(_git(worktree, "rev-parse", "--absolute-git-dir"))
+            (git_dir / _cloud.APPLY_OWNER_FILE).mkdir()
+            return {"base": base, "source_branch": "claude/result", "output": ""}
+
+    manual = _cloud._git_at_command(cloud.repo, f"worktree remove {shlex.quote(str(worktree))}")
+    job = {"job_id": job_id, "status": "done", "branch": "main"}
+    store = _store.build_store(cloud.db)
+    with pytest.raises(_cloud.CloudError, match=re.escape(manual)):
+        _cloud._apply_from_branch(store, _store.build_job_registry(store), Provider(), job, root=cloud.repo,
+                                  worktree=worktree, branch=branch, source=None)
+
+    assert (worktree / "hook-output.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert _git(cloud.repo, "rev-parse", branch) == base
+
+
 def test_worktree_listing_clearly_refuses_git_older_than_2_36(cloud, tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     write_native_python_executable(
