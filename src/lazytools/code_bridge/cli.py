@@ -2682,10 +2682,7 @@ def _cmd_delegate(args: argparse.Namespace) -> int:
 def _cmd_delegate_query(args: argparse.Namespace) -> int:
     from lazytools.delegate import Handle
 
-    # IDs are unambiguous in their existing stores; try the job store first.
-    store = _store.build_store()
-    kind = "job" if _jobs.find_job(store, _store.build_job_registry(store), args.delegate_id) else "pipeline"
-    handle = Handle(args.delegate_id, kind)
+    handle = Handle(args.delegate_id, args.kind)
     payload = handle.wait(args.timeout) if args.command == "delegate-wait" else handle.status()
     _print_json(payload)
     return 0
@@ -2714,6 +2711,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command in ("delegate-status", "delegate-wait"):
         query = sub.add_parser(command)
         query.add_argument("delegate_id")
+        query.add_argument("--kind", choices=("pipeline", "job"), required=True)
         query.add_argument("--timeout", type=float, default=None)
         query.set_defaults(func=_cmd_delegate_query)
 

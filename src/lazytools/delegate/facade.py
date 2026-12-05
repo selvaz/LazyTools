@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -14,8 +13,7 @@ Approach = Literal["pipeline", "job"]
 Where = Literal["local", "cloud", "auto"]
 Profile = Literal["edit-and-run", "read-only", "review"]
 Mode = Literal["auto", "strict"]
-_TERMINAL = {"done", "partial", "failed", "interrupted"}
-_HARD_DENY = re.compile(r"\b(?:force[ -]?push|merge|push)\b.*\b(?:default|main|master)\b", re.I)
+_TERMINAL = {"done", "partial", "failed", "interrupted", "produced", "merged", "ready", "needs-decision", "blocked"}
 
 
 @dataclass(frozen=True)
@@ -30,11 +28,14 @@ class Handle:
             from .pipeline_handle import pipeline_status
 
             return pipeline_status(self.id)
+        from lazytools.code_bridge import _cloud
+
         store = _store.build_store()
-        return _jobs.find_job(store, _store.build_job_registry(store), self.id) or {
-            "job_id": self.id,
-            "status": "starting",
-        }
+        registry = _store.build_job_registry(store)
+        job = _jobs.find_job(store, registry, self.id)
+        if job is None:
+            return {"job_id": self.id, "status": "failed", "error": "job not found"}
+        return _cloud.refresh(store, registry, job) if _cloud.is_cloud(job) else job
 
     def wait(self, timeout: float | None = None) -> dict[str, Any]:
         if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
@@ -42,7 +43,7 @@ class Handle:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             value = self.status()
-            if value.get("status") in _TERMINAL | {"blocked", "ready", "needs-decision"}:
+            if value.get("status") in _TERMINAL:
                 return value
             if deadline is not None and time.monotonic() >= deadline:
                 return {**value, "timed_out": True}
@@ -50,7 +51,7 @@ class Handle:
 
     def result(self) -> dict[str, Any]:
         value = self.status()
-        if value.get("status") not in _TERMINAL | {"blocked", "ready", "needs-decision"}:
+        if value.get("status") not in _TERMINAL:
             raise RuntimeError(f"delegate {self.id} is not finished")
         return value
 
@@ -84,8 +85,6 @@ def delegate(
         raise ValueError("mode='strict' cannot be used with where='cloud'")
     if pr is not None and (type(pr) is not int or pr < 1):
         raise ValueError("pr must be a positive integer")
-    if _HARD_DENY.search(task):
-        raise ValueError("delegates may not merge, force-push, or push to the default branch")
     identifier = launch(
         task=task,
         repo=repo,

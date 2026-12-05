@@ -159,6 +159,7 @@ class CodeBridgeTools:
         engine: str | None = None,
         where: str | None = None,
         tier: str | None = None,
+        allow_cloud: bool = False,
         model: str | None = None,
         branch: str | None = None,
         pr: int | None = None,
@@ -166,7 +167,6 @@ class CodeBridgeTools:
         land: bool = False,
         rebase_ok: bool = False,
         review_of: str | None = None,
-        allow_cloud: bool = False,
         profile: str = "default",
         network: str | None = None,
         launch_mode: str = "auto",
@@ -353,13 +353,26 @@ class CodeBridgeTools:
         model: str | None = None,
         effort: str | None = None,
         tier: str | None = None,
+        allow_cloud: bool = False,
     ) -> dict[str, Any]:
         """Start a unified pipeline or single-job delegation."""
         from lazytools.delegate import delegate
 
+        operation = "delegate"
+        resolved = Path(repo).expanduser().resolve()
+        if not resolved.is_relative_to(Path(self._root)):
+            raise PolicyDenied(operation, "The repository is outside the code root.")
+        if not isinstance(task, str) or not task.strip() or task.startswith("@"):
+            raise ValueError("task must be non-empty text and may not start with '@'")
+        if where in ("cloud", "auto") and not allow_cloud:
+            raise ValueError("cloud-capable delegation requires allow_cloud=true")
+        parent = record_operation(operation, resolved)
+        if parent is not None and (where != "local" or approach == "pipeline"):
+            raise PolicyDenied(operation, "Scoped tasks may start only local single-job delegations.")
+
         handle = delegate(
             task,
-            repo,
+            str(resolved),
             approach=approach,
             where=where,
             profile=profile,
@@ -372,16 +385,18 @@ class CodeBridgeTools:
         )
         return {"id": handle.id, "kind": handle.kind}
 
-    def delegate_status(self, delegate_id: str, kind: str = "job") -> dict[str, Any]:
+    def delegate_status(self, delegate_id: str, kind: str) -> dict[str, Any]:
         """Read a delegation from its existing durable store."""
         from lazytools.delegate import Handle
 
+        record_operation("delegate_status", Path(self._root), access="read")
         return Handle(delegate_id, kind).status()
 
-    def delegate_wait(self, delegate_id: str, kind: str = "job", timeout: float | None = None) -> dict[str, Any]:
+    def delegate_wait(self, delegate_id: str, kind: str, timeout: float | None = None) -> dict[str, Any]:
         """Wait, bounded by timeout, for a delegation."""
         from lazytools.delegate import Handle
 
+        record_operation("delegate_wait", Path(self._root), access="read")
         return Handle(delegate_id, kind).wait(timeout)
 
     def code_bridge_status(self, job_id: str) -> dict[str, Any]:
@@ -440,6 +455,9 @@ class CodeBridgeTools:
         from lazybridge import Tool
 
         tools = [
+            Tool.wrap(self.delegate, name="delegate", description=self.delegate.__doc__),
+            Tool.wrap(self.delegate_status, name="delegate_status", description=self.delegate_status.__doc__),
+            Tool.wrap(self.delegate_wait, name="delegate_wait", description=self.delegate_wait.__doc__),
             Tool.wrap(self.bridge_quick, name="bridge_quick", description=self.bridge_quick.__doc__),
             Tool.wrap(
                 self.code_bridge_submit,

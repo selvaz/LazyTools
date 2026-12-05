@@ -82,6 +82,10 @@ def arguments(argv=None):
             help="Local source checkout (default: LAZYTOOLS_PIPELINE_REPO_ROOT)",
         )
         mode.add_argument("--engine", choices=("codex", "claude"), default="codex", help="Local writer engine")
+        mode.add_argument("--model")
+        mode.add_argument("--effort")
+        mode.add_argument("--tier")
+        mode.add_argument("--strict", action="store_true")
         mode.add_argument(
             "--cloud-environment", default=os.getenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT"),
             help="Codex Cloud environment ID (default: LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT)",
@@ -266,7 +270,12 @@ def run(args: argparse.Namespace) -> int:
     store = Store(db=str(work / "state.sqlite"))
     try:
         if producing:
-            binding = {"title": args.title, "brief_sha256": hashlib.sha256(brief.encode()).hexdigest()}
+            binding = {
+                "title": args.title,
+                "brief_sha256": hashlib.sha256(brief.encode()).hexdigest(),
+                "writer": args.writer,
+                "engine": engine,
+            }
             task = {"run": args.run}
         else:
             binding = {"reviewer": args.reviewer, "gate": str(github.gate)}
@@ -274,11 +283,10 @@ def run(args: argparse.Namespace) -> int:
         binding["revision"] = 1
         if local:
             bridge_db = default_db_path().resolve()
-            binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db))
-            writer: Writer = LocalWriter(
-                repo_root, engine, github, store, bridge_db,
-                env=launch_env,
-            )
+            binding.update(writer="local", engine=engine, repo_root=str(repo_root), bridge_db=str(bridge_db),
+                           model=args.model, effort=args.effort, tier=args.tier, strict=args.strict)
+            writer: Writer = LocalWriter(repo_root, engine, github, store, bridge_db, model=args.model,
+                                         effort=args.effort, tier=args.tier, strict=args.strict, env=launch_env)
         if not store.compare_and_swap("binding", None, binding) and store.read("binding") != binding:
             raise Stop("Run arguments differ from the binding saved on its first wake")
         if not local:

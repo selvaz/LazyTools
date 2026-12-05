@@ -31,7 +31,7 @@ def read_job(db: Path, receipt: str) -> dict[str, Any] | None:
 class LocalWriter:
     def __init__(
         self, repo_root: Path, engine: str, github: GitHub, store: Store, db: Path,
-        *, launch=command, job=read_job, clock=time, env=None,
+        *, model=None, effort=None, tier=None, strict=False, launch=command, job=read_job, clock=time, env=None,
     ):
         self.env = env
         self.repo_root = repo_root
@@ -42,6 +42,7 @@ class LocalWriter:
         self.launch = launch
         self.job = job
         self.clock = clock
+        self.routing = {"model": model, "effort": effort, "tier": tier, "strict": strict}
 
     def _check_destination(self, branch: str) -> None:
         if branch == self.github.default_branch():
@@ -88,13 +89,19 @@ class LocalWriter:
             task = Path(tmp) / "brief.md"
             task.write_text(prompt, encoding="utf-8")
             try:
-                result = self.launch([
+                argv = [
                     sys.executable, "-m", "lazytools.code_bridge", "run",
                     "--where", "local", "--engine", self.engine, "--detach", "--json",
                     "--launch-mode", "auto", "--wait-for-slot", "--no-freshness-check",
                     "--cwd", str(checkout), "--root", str(checkout), "--db", str(self.db),
                     "--task", "@" + str(task),
-                ], cwd=self.github.root, **({"env": self.env} if self.env is not None else {}))
+                ]
+                for key in ("model", "effort", "tier"):
+                    if self.routing[key]:
+                        argv += [f"--{key}", self.routing[key]]
+                if self.routing["strict"]:
+                    argv += ["--strict"]
+                result = self.launch(argv, cwd=self.github.root, **({"env": self.env} if self.env is not None else {}))
             except Transient:
                 raise Stop("Local bridge submit outcome unknown after a transport failure") from None
         if result.returncode == 2 and not result.stdout.strip():
