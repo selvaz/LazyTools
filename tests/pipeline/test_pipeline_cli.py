@@ -10,7 +10,7 @@ from lazybridge import Store
 from lazytools.pipeline import run, waker
 from lazytools.pipeline.github_adapter import GitHub
 from lazytools.pipeline.pipeline import Workflow
-from lazytools.pipeline.writer import Stop
+from lazytools.pipeline.writer import Stop, Transient
 
 
 def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
@@ -86,7 +86,7 @@ def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path
 
     def shell(argv, *, cwd):
         calls.append((argv, cwd))
-        return CompletedProcess(argv, 2, b"")
+        return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
 
     github = GitHub(tmp_path, gate, bash=run.resolve_bash("git-bash"), shell=shell)
     assert not github.gate_accepts(17, "a" * 40, 1)
@@ -100,6 +100,17 @@ def test_pipeline_rejects_windows_wsl_bash(monkeypatch, tmp_path):
     with pytest.raises(Stop, match=r"WSL.*--bash.*LAZYTOOLS_PIPELINE_BASH"):
         run.resolve_bash(None)
     assert run.resolve_bash("git-bash") == str(git_bash)
+
+
+def test_gate_preview_without_verdict_is_retryable(tmp_path):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+
+    def shell(argv, **kwargs):
+        return CompletedProcess(argv, 2, b"", b"could not execute GitHub CLI")
+
+    with pytest.raises(Transient, match="preview did not report a verdict"):
+        GitHub(tmp_path, gate, shell=shell).gate_accepts(17, "a" * 40, 1)
 
 
 @pytest.mark.parametrize(("failure", "reason"), [
@@ -129,7 +140,7 @@ def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, caps
     gate = tmp_path / "safe_merge.sh"
 
     def shell(argv, *, cwd):
-        return CompletedProcess(argv, 2, b"")
+        return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
 
     github = GitHub(tmp_path, gate, shell=shell)
     with Store(db=str(tmp_path / "state.sqlite")) as store:

@@ -245,8 +245,8 @@ class Workflow:
                     self.store.write(retry_key, {"attempts": attempts + 1, "wake": wake, "reason": str(error)})
                     raise PlanPaused(f"Transient {name}: {error}; wake_at={wake:.3f}") from None
                 reason = f"{name} stopped after {attempts + 1} attempts: {error}"
-                self.store.write("terminal", reason)
-                raise Stop(reason) from None
+                self.store.delete(retry_key)
+                raise Transient(reason) from None
             except (ConfigurationError, UnknownOutcome):
                 raise
             except Stop as error:

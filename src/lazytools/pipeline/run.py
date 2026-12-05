@@ -148,7 +148,7 @@ def invoke(agent, store, task):
     if error.type == "UnknownOutcome":
         emit("needs-decision", reason=error.message)
         return NEEDS_DECISION
-    if error.type == "ConfigurationError":
+    if error.type in {"ConfigurationError", "Transient"}:
         emit("blocked", reason=error.message)
         return BLOCKED
     emit("blocked", reason=store.read("terminal") or f"Plan failed ({error.type})")

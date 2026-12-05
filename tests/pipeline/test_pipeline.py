@@ -246,9 +246,16 @@ class PipelineTests(unittest.TestCase):
                 blocked = self.run_worker("produce", 3, scenario, now)
                 self.assertIn("after 4 attempts", blocked["reason"])
                 self.assertIn(evidence, blocked["reason"])
-                self.assertEqual(self.run_worker("produce", 3, scenario, now + 60), blocked)
                 self.assertEqual(len(self.trace(trace)), 4)
                 self.assertEqual(len(self.trace("sends")), int(scenario == "unknown-status"))
+                step = "poll" if scenario == "unknown-status" else "prepare"
+                with Store(db=str(workdir(self.root, "produce") / "state.sqlite")) as store:
+                    self.assertIsNone(store.read("terminal"))
+                    self.assertIsNone(store.read(f"retry:{step}"))
+                waiting = self.run_worker("produce", 2, scenario, now + 60)
+                self.assertEqual(waiting["wake_at"], now + 75)
+                self.run_worker("produce", 0, now=now + 75)
+                self.assertEqual(len(self.trace("sends")), 1)
 
     def test_t4_patch_cannot_touch_github_workflows(self):
         self.assertIn("CI or workflow", self.run_worker("produce", 3, "github-ci-file")["reason"])

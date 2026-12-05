@@ -440,7 +440,7 @@ class Reviewer:
                             "CodexTransportError", "ConnectionError", "TimeoutError", "ConnectTimeout", "ReadTimeout",
                          }:
                 raise Transient(f"{self.provider} reviewer transport ({result.error.type})")
-            raise Stop(f"{self.provider} reviewer unavailable ({result.error.type})")
+            raise Transient(f"{self.provider} reviewer unavailable ({result.error.type})")
         return parse_verdict(result.text(), files, head=head)
 
 

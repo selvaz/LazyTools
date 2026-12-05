@@ -243,7 +243,9 @@ class GitHub:
             raise Transient(f"Merge gate preview failed (exit {result.returncode})")
         summary = re.findall(r"^== \d+ item\(s\); review gate: .+$",
                              result.stdout.decode(errors="replace"), re.M)
-        return bool(summary and re.fullmatch(
+        if not summary:
+            raise Transient("Merge gate preview did not report a verdict")
+        return bool(re.fullmatch(
             rf"== \d+ item\(s\); review gate: PASS: .*: no-blocking "
             rf"\(comment {int(comment_id)} by [^,\r\n]+, head {sha(head)[:12]}\)\s*", summary[-1]
         ))
