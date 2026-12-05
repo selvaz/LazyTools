@@ -19,6 +19,14 @@ def _no_ambient_web_cache_switch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_ambient_bridge_job_marker(monkeypatch):
+    """CLI tests start outside a bridge job unless they explicitly set the marker."""
+    from lazytools.code_bridge._nested import JOB_ENV
+
+    monkeypatch.delenv(JOB_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_quota_cache(tmp_path, monkeypatch):
     """Keep quota reads and writes out of the operator's home directory."""
     from lazytools.routing import live

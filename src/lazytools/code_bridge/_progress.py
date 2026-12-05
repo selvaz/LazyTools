@@ -2,16 +2,48 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
+UNCOMMITTED_CONTINUATION = "continued with uncommitted changes"
 
-def _git(path: Path, *args: str) -> str:
+
+def _git_bytes(path: Path, *args: str) -> bytes:
     return subprocess.run(
         ["git", "-C", str(path), *args], check=True, capture_output=True,
-        text=True, encoding="utf-8", errors="replace", timeout=10,
-    ).stdout.strip()
+        timeout=10,
+    ).stdout
+
+
+def _git(path: Path, *args: str) -> str:
+    return _git_bytes(path, *args).decode("utf-8", errors="replace").strip()
+
+
+def worktree_fingerprint(path: Path) -> tuple[str, int] | None:
+    """Return a content fingerprint and dirty path count, or None if unavailable."""
+    try:
+        status = _git_bytes(path, "status", "--porcelain=v1", "-z", "-uall", "--no-renames")
+        entries = status.split(b"\0")[:-1]
+        digest = hashlib.sha256(status)
+        if entries:
+            diff = ("diff", "--binary", "--no-ext-diff", "--no-textconv")
+            for args in (diff, (*diff, "--cached")):
+                digest.update(hashlib.sha256(_git_bytes(path, *args)).digest())
+        for entry in entries:
+            if not entry.startswith(b"?? "):
+                continue
+            untracked = path / os.fsdecode(entry[3:])
+            if untracked.is_symlink():
+                digest.update(hashlib.sha256(os.fsencode(os.readlink(untracked))).digest())
+            elif untracked.is_file():
+                with untracked.open("rb") as stream:
+                    digest.update(hashlib.file_digest(stream, "sha256").digest())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return digest.hexdigest(), len(entries)
 
 
 def snapshot(path: Path, branch: str | None = None) -> dict[str, Any]:
@@ -73,4 +105,6 @@ def history_text(turns: list[dict[str, Any]]) -> str:
         commits = ", ".join(turn["commits"]) or "none"
         refs = ", ".join(f"{r['ref']}={r['after']}" for r in turn["pushed_refs"]) or "none"
         lines.append(f"turn {turn['turn']} ({'initial' if turn['turn'] == 0 else 'continuation'}): {turn['outcome']}; commits: {commits}; pushed refs: {refs}")
+        if turn.get("continued_with_uncommitted_changes"):
+            lines[-1] += f"; {UNCOMMITTED_CONTINUATION}"
     return "\n".join(lines)

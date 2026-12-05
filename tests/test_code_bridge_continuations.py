@@ -13,7 +13,7 @@ import pytest
 from lazybridge import Envelope
 
 import _code_bridge_fakes as fakes
-from lazytools.code_bridge import _concurrency, _jobs, _lockfile, _progress, _store, cli
+from lazytools.code_bridge import _concurrency, _jobs, _lockfile, _progress, _store, _turn_cleanup, cli
 from lazytools.code_bridge._preamble import with_writer_preamble
 
 
@@ -91,10 +91,13 @@ def test_commit_then_timeout_resumes_same_thread_and_finishes(workspace, monkeyp
     assert json.loads(capsys.readouterr().out)["continuations"] == 1
 
 
-def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
+@pytest.mark.parametrize("dirty", [False, True])
+def test_timeout_without_changes_fails_no_progress(workspace, monkeypatch, dirty):
+    if dirty:
+        (workspace / "scratch.txt").write_text("pre-existing scratch", encoding="utf-8")
+
     async def turn(engine, *args, **_options):
         engine.finish_turn()
-        (workspace / "dirty.txt").write_text("uncommitted")
         raise TimeoutError("turn deadline")
 
     monkeypatch.setattr(_jobs, "_run_agent", turn)
@@ -102,6 +105,91 @@ def test_timeout_without_commit_fails_no_progress(workspace, monkeypatch):
     assert result.status == "failed"
     assert result.error.startswith("no progress:")
     assert row(workspace, result)["continuations"] == 0
+
+
+@pytest.mark.parametrize("kind", ["unstaged", "staged", "untracked"])
+def test_turn_limit_resumes_for_changed_content_but_stops_when_it_stays_dirty(workspace, monkeypatch, kind):
+    path = workspace / "dirty.txt"
+    if kind != "untracked":
+        path.write_text("original", encoding="utf-8")
+        git(workspace, "add", path.name)
+        git(workspace, "commit", "-m", "track file")
+    path.write_text("dirty before turn", encoding="utf-8")
+    if kind == "staged":
+        git(workspace, "add", path.name)
+    original_status = git(workspace, "status", "--porcelain")
+    prompts = []
+
+    async def turn(engine, prompt, *args, **_options):
+        engine.finish_turn()
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            path.write_text("modified in turn", encoding="utf-8")
+            if kind == "staged":
+                git(workspace, "add", path.name)
+            assert git(workspace, "status", "--porcelain") == original_status
+        raise TimeoutError("turn deadline")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace)
+    assert result.status == "failed"
+    assert result.error.startswith("no progress:")
+    assert prompts[1:] == [_jobs.UNCOMMITTED_CONTINUATION_PROMPT]
+    assert [turn["progress"] for turn in row(workspace, result)["turns"]] == [True, False]
+
+
+@pytest.mark.parametrize(("engine_name", "tracked"), [("claude", False), ("codex", True)])
+def test_writer_resumes_with_uncommitted_changes(workspace, monkeypatch, capsys, engine_name, tracked):
+    dirty = workspace / "dirty.txt"
+    if tracked:
+        dirty.write_text("original", encoding="utf-8")
+        git(workspace, "add", "dirty.txt")
+        git(workspace, "commit", "-m", "track file")
+    initial = git(workspace, "rev-parse", "HEAD")
+    calls = []
+
+    async def turn(engine, prompt, *args, **_options):
+        engine.finish_turn()
+        calls.append((prompt, engine.handle))
+        if len(calls) == 1:
+            dirty.write_text("uncommitted", encoding="utf-8")
+            if engine_name == "claude":
+                return Envelope.error_envelope(RuntimeError("Reached maximum number of turns (60)"))
+            raise TimeoutError("turn deadline")
+        assert git(workspace, "rev-parse", "HEAD") == initial
+        assert git(workspace, "status", "--porcelain")
+        git(workspace, "add", "dirty.txt")
+        git(workspace, "commit", "-m", "agent checkpoint")
+        return Envelope(payload="finished")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = _jobs.run_job(
+        engine_name=engine_name, cwd=str(workspace), root=str(workspace.parent),
+        task="Done-when: tests pass", db_path=workspace.parent / "jobs.sqlite", max_continuations=1,
+    )
+
+    assert result.status == "done"
+    assert calls[1] == (_jobs.UNCOMMITTED_CONTINUATION_PROMPT, calls[0][1])
+    assert calls[1][0].startswith("First review `git diff`")
+    first = row(workspace, result)["turns"][0]
+    assert first["commits"] == [] and first["outcome"] == "checkpoint"
+    assert first["continued_with_uncommitted_changes"]
+    assert "continued with uncommitted changes" in result.result_path.read_text(encoding="utf-8")
+    assert "continued with uncommitted changes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("profile", ["read", "edit-and-run"])
+def test_dirty_timeout_respects_writer_profile_and_zero_budget(workspace, monkeypatch, profile):
+    async def turn(engine, *args, **_options):
+        engine.finish_turn()
+        (workspace / "dirty.txt").write_text("uncommitted", encoding="utf-8")
+        raise TimeoutError("turn deadline")
+
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace, max_continuations=0, profile=profile, launch_mode="legacy")
+    assert result.status == ("failed" if profile == "read" else "partial")
+    assert row(workspace, result)["continuations"] == 0
+    assert "continued with uncommitted changes" not in result.result_path.read_text(encoding="utf-8")
 
 
 def test_claude_max_turns_with_commit_resumes_same_session(workspace, monkeypatch):
@@ -432,6 +520,56 @@ def test_timed_out_engine_subprocess_is_dead_before_continuation(workspace, monk
     assert processes[0].returncode is not None
 
 
+@pytest.mark.parametrize("waits_on_pipes", [False, True])
+def test_failed_job_reaps_exited_engine_descendants_and_releases_lock(workspace, monkeypatch, waits_on_pipes):
+    events = []
+    pipes_closed = asyncio.Event()
+    db = workspace.parent / "jobs.sqlite"
+    lock = _lockfile.JobLock(_store.locks_dir(db), workspace.resolve())
+
+    class Job:
+        def attach_and_resume(self, pid):
+            assert pid == 4242
+            events.append("attached")
+
+        def close(self):
+            events.append("tree stopped")
+
+    def close_pipes():
+        events.append("pipes closed")
+        pipes_closed.set()
+
+    transport = SimpleNamespace(get_pid=lambda: 4242, get_returncode=lambda: 0, close=close_pipes)
+    monkeypatch.setattr(_turn_cleanup, "_WINDOWS", True)
+    monkeypatch.setattr(_turn_cleanup, "WindowsProbeJob", Job)
+    original = _turn_cleanup.TurnCleanup.__aenter__
+
+    async def spawn(*args, **kwargs):
+        assert kwargs["creationflags"] & 4  # attached before any descendant can start
+        return transport, object()
+
+    async def enter(cleanup):
+        monkeypatch.setattr(asyncio.get_running_loop(), "subprocess_exec", spawn)
+        return await original(cleanup)
+
+    async def turn(engine, *args, **kwargs):
+        engine.finish_turn()
+        await asyncio.get_running_loop().subprocess_exec()
+        if waits_on_pipes:
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await pipes_closed.wait()
+        return Envelope.error_envelope(RuntimeError("engine failed"))
+
+    monkeypatch.setattr(_turn_cleanup.TurnCleanup, "__aenter__", enter)
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    result = run(workspace, timeout=0.25)
+    assert result.status == "failed"
+    assert events == ["attached", "tree stopped", "pipes closed"]
+    assert not lock.path.exists()
+
+
 def test_late_cancellation_ticket_is_closed_before_continuation(workspace, monkeypatch):
     store = _store.build_store(workspace.parent / "jobs.sqlite")
     queue = _store.build_approval_queue(store)
@@ -474,6 +612,42 @@ def test_late_cancellation_ticket_is_closed_before_continuation(workspace, monke
     assert result.status == "done"
     assert len(late) == 1
     assert _jobs.pending_ticket_ids(store, result.job_id) == []
+
+
+def test_terminal_cleanup_does_not_wait_twice_for_a_stuck_callback(workspace, monkeypatch):
+    original = _jobs.TurnCleanup
+
+    class ShortCleanup(original):
+        def __init__(self):
+            super().__init__(timeout=0.1)
+
+    async def turn(engine, *args, **kwargs):
+        engine.finish_turn()
+        started = asyncio.Event()
+
+        async def stuck_callback():
+            started.set()
+            while True:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    pass
+
+        callback = asyncio.create_task(stuck_callback())
+        await started.wait()
+        assert not callback.done()
+        return Envelope.error_envelope(RuntimeError("engine failed"))
+
+    def unbounded_close(_runner):
+        pytest.fail("runner waited for the callbacks after bounded cleanup")
+
+    monkeypatch.setattr(_jobs, "TurnCleanup", ShortCleanup)
+    monkeypatch.setattr(_jobs, "_run_agent", turn)
+    monkeypatch.setattr(asyncio.Runner, "close", unbounded_close)
+    result = run(workspace)
+    assert result.status == "failed"
+    assert "1 callback task(s)" in result.error
+    assert not _lockfile.JobLock(_store.locks_dir(workspace.parent / "jobs.sqlite"), workspace.resolve()).path.exists()
 
 
 def test_cleanup_failure_prevents_automatic_continuation(workspace, monkeypatch):
