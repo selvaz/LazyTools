@@ -688,7 +688,7 @@ def test_two_different_db_directories_share_the_limit(env, tmp_path, provision_b
     script.request_approval = True  # park the first job on a ticket so it stays live
 
     box: dict = {}
-    thread = threading.Thread(target=lambda: box.setdefault("r", run(repo_a, db_one)), daemon=True)
+    thread = threading.Thread(target=lambda: box.setdefault("r", run(repo_a, db_one, strict=True)), daemon=True)
     thread.start()
     registry_path = db_one.with_suffix(".registry.sqlite")
     provision_bridge_approver(registry_path)
@@ -700,7 +700,7 @@ def test_two_different_db_directories_share_the_limit(env, tmp_path, provision_b
             time.sleep(0.02)
         started.set()
         with pytest.raises(EngineBusy):
-            run(repo_b, db_two)
+            run(repo_b, db_two, strict=True)
     finally:
         for ticket in queue.list_pending_tickets():
             assert cli.main(["reject", ticket.approval_id, "--db", str(db_one), "--reason", "done"]) == 0
