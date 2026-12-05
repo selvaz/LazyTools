@@ -346,6 +346,7 @@ class CodeBridgeTools:
         model: str | None = None,
         effort: str | None = None,
         tier: str | None = None,
+        title: str | None = None,
         allow_cloud: bool = False,
     ) -> dict[str, Any]:
         """Start a unified pipeline or single-job delegation."""
@@ -375,6 +376,7 @@ class CodeBridgeTools:
             model=model,
             effort=effort,
             tier=tier,
+            title=title,
         )
         return {"id": handle.id, "kind": handle.kind}
 

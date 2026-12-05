@@ -393,5 +393,10 @@ The preferred programmatic entry point is `lazytools.delegate.delegate()`. Its d
 `approach="pipeline"` starts this writer → draft PR → CI → opposite-engine review
 workflow; `pr=N` resumes the landing workflow for an existing PR. `where="local"`
 selects `LocalWriter`, `where="cloud"` selects `CodexCloud`, and `auto` reuses the
-code-bridge capacity placement decision. The returned handle supplies `status()`,
-`wait(timeout=...)`, and `result()` over the pipeline's existing workspace ledger.
+code-bridge capacity placement decision. Pass `title="..."` (or CLI `--title`) to
+set the PR title; otherwise delegate chooses the first non-empty task line that is
+not a Markdown heading and caps it at 160 characters. Launch validates the merge
+gate and, for cloud placement, resolves the Codex Cloud environment before starting
+the detached writer. The returned handle supplies `status()`, `wait(timeout=...)`,
+and `result()` over the pipeline's existing workspace ledger; active statuses include
+the `produce` or `land` phase, current checkpoint step, and PR number once known.

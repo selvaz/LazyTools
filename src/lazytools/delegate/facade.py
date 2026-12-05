@@ -72,6 +72,7 @@ def delegate(
     model: str | None = None,
     effort: str | None = None,
     tier: str | None = None,
+    title: str | None = None,
 ) -> Handle:
     """Delegate work through a pipeline or a single code-bridge job."""
     from .launch import launch
@@ -101,5 +102,6 @@ def delegate(
         model=model,
         effort=effort,
         tier=tier,
+        title=title,
     )
     return Handle(identifier, approach)

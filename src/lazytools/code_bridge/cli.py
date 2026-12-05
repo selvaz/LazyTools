@@ -2696,6 +2696,7 @@ def _cmd_delegate(args: argparse.Namespace) -> int:
         model=args.model,
         effort=args.effort,
         tier=args.tier,
+        title=args.title,
     )
     payload = {"id": handle.id, "kind": handle.kind}
     _print_json(payload) if args.json else print(f"{handle.id} {handle.kind}")
@@ -2729,6 +2730,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate_p.add_argument("--model")
     delegate_p.add_argument("--effort")
     delegate_p.add_argument("--tier")
+    delegate_p.add_argument("--title", help="PR title for pipeline delegation (derived from the task when omitted)")
     delegate_p.add_argument("--json", action="store_true")
     delegate_p.set_defaults(func=_cmd_delegate)
     for command in ("delegate-status", "delegate-wait"):

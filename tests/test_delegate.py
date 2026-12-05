@@ -7,7 +7,7 @@ import pytest
 from lazytools.code_bridge._launch import resolve_launch
 from lazytools.code_bridge._mcp import CodeBridgeTools
 from lazytools.code_bridge.cli import build_parser
-from lazytools.delegate import Handle, delegate, launch
+from lazytools.delegate import Handle, delegate, launch, pipeline_worker
 from lazytools.delegate.pipeline_handle import pipeline_status
 from lazytools.pipeline.reviewers import Reviewer
 from lazytools.pipeline.run import _binding_matches
@@ -26,6 +26,7 @@ def options(**changes):
         model=None,
         effort=None,
         tier=None,
+        title=None,
     )
     values.update(changes)
     return values
@@ -95,6 +96,9 @@ def test_read_profiles_force_auto_local_and_refuse_explicit_cloud():
 def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
     monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
     monkeypatch.setattr(launch, "_spawn_detached", lambda argv, log, **kw: seen.update(argv=argv, kw=kw))
     run = launch._pipeline(options(approach="pipeline", engine="claude"))
@@ -104,6 +108,66 @@ def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypat
         "lazytools.delegate.pipeline_worker",
         str(tmp_path / ".runs" / "delegate" / run / "launch.json"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("task", "title", "expected"),
+    [
+        ("## Goal\n\nFix pipeline delegation", None, "Fix pipeline delegation"),
+        ("# Ship this safely", None, "Ship this safely"),
+        ("## Goal\n### Scope", None, "Delegated pipeline task"),
+        ("ignored", "An explicit title", "An explicit title"),
+        ("x" * 200, None, "x" * 160),
+    ],
+)
+def test_pipeline_title_rules(task, title, expected):
+    assert pipeline_worker._title(task, title) == expected
+
+
+def test_delegate_forwards_title():
+    with patch("lazytools.delegate.launch.launch", return_value="run") as start:
+        delegate("task", "/repo", title="Explicit title")
+    assert start.call_args.kwargs["title"] == "Explicit title"
+
+
+def test_cli_delegate_accepts_title():
+    args = build_parser().parse_args(["delegate", "task", "--repo", "/repo", "--title", "Explicit title"])
+    assert args.title == "Explicit title"
+
+
+def test_pipeline_progress_records_phase_step_and_pr(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline_worker, "_step", lambda *args: "poll")
+    pipeline_worker._progress(tmp_path, "produce", "run", {"status": "waiting"})
+    assert json.loads((tmp_path / "status.json").read_text()) == {
+        "status": "running", "phase": "produce", "step": "poll"
+    }
+    pipeline_worker._progress(tmp_path, "land", "17", {"status": "busy", "pr": 17})
+    assert json.loads((tmp_path / "status.json").read_text()) == {
+        "status": "running", "phase": "land", "step": "poll", "pr": 17
+    }
+
+
+def test_pipeline_launch_refuses_missing_gate_before_spawn(tmp_path, monkeypatch):
+    monkeypatch.delenv("LAZYTOOLS_PIPELINE_GATE", raising=False)
+    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: pytest.fail("spawned"))
+    with pytest.raises(ValueError, match="Set --gate or LAZYTOOLS_PIPELINE_GATE"):
+        launch._pipeline(options(approach="pipeline", repo=str(tmp_path)))
+    assert not (tmp_path / ".runs").exists()
+
+
+def test_cloud_pipeline_launch_refuses_missing_environment_before_spawn(tmp_path, monkeypatch):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
+    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "resolve_cloud_environment", lambda configured, repo: (_ for _ in ()).throw(
+        launch.ConfigurationError("missing cloud environment")
+    ))
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: pytest.fail("spawned"))
+    with pytest.raises(ValueError, match="missing cloud environment"):
+        launch._pipeline(options(approach="pipeline", where="cloud", repo=str(tmp_path)))
+    assert not (tmp_path / ".runs").exists()
 
 
 @pytest.mark.parametrize("status", ["produced", "merged", "ready", "needs-decision", "waiting", "failed"])

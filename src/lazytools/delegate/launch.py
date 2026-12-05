@@ -13,6 +13,8 @@ from typing import Any
 from lazytools.code_bridge import _cloud, _cloud_place
 from lazytools.code_bridge._credentials import job_environment
 from lazytools.code_bridge.cli import _spawn_detached
+from lazytools.pipeline.run import resolve_cloud_environment
+from lazytools.pipeline.writer import ConfigurationError
 
 from .pipeline_handle import workspace
 
@@ -97,6 +99,14 @@ def _pipeline(o: dict[str, Any]) -> str:
             raise ValueError("engine is required when landing a PR that was not produced in this pipeline workspace")
     if o["where"] == "cloud" and o.get("engine") not in (None, "codex"):
         raise ValueError("cloud pipelines currently support only the Codex writer")
+    gate = Path(os.getenv("LAZYTOOLS_PIPELINE_GATE", "")).expanduser()
+    if not gate.is_file():
+        raise ValueError("Set --gate or LAZYTOOLS_PIPELINE_GATE to an existing versioned safe_merge.sh")
+    if o["where"] == "cloud":
+        try:
+            o["cloud_environment"] = resolve_cloud_environment(None, Path(o["repo"]))
+        except ConfigurationError as error:
+            raise ValueError(str(error)) from None
     run = str(o["pr"] or f"delegate-{uuid.uuid4().hex[:12]}")
     root = workspace() / ".runs" / "delegate" / run
     root.mkdir(parents=True, exist_ok=True)
