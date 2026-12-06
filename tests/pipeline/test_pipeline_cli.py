@@ -19,6 +19,7 @@ from lazytools.pipeline.writer import Stop, Transient
         ("https://github.com/octocat/hello-world", ("octocat", "hello-world")),
         ("git@github.com:acme/widgets.git", ("acme", "widgets")),
         ("ssh://git@github.com/acme/widgets", ("acme", "widgets")),
+        ("https://github.com/acme/widgets/", ("acme", "widgets")),
     ],
 )
 def test_parse_github_origin(url, expected):
@@ -28,7 +29,7 @@ def test_parse_github_origin(url, expected):
 @pytest.mark.parametrize("url", [
     "", "https://gitlab.com/acme/widgets", "https://github.com/acme/one/two",
     "https://github.com/acme/..", "https://github.com/-acme/widgets",
-    "https://github.com/acme/-widgets", "https://github.com/acme/widgets/",
+    "https://github.com/acme/-widgets", "https://github.com/acme/widgets//",
     "ssh://octocat@github.com/acme/widgets",
 ])
 def test_parse_github_origin_refuses_unsupported_urls(url):
@@ -78,16 +79,27 @@ def test_adapter_uses_configured_repository(repository, tmp_path):
     assert ["bash", gate.as_posix(), repository, "7"] in calls
 
 
-def test_run_repository_is_resolved_once_and_reused_after_origin_changes(tmp_path, monkeypatch):
+def test_run_repository_is_recorded_and_refuses_a_different_repository(tmp_path):
     state = tmp_path / "state.sqlite"
-    origins = iter([("first-owner", "first-repo"), ("other-owner", "other-repo")])
-    monkeypatch.setattr(run, "checkout_github_repository", lambda root: next(origins))
+    with Store(db=str(state)) as store:
+        assert run.recorded_repository(store, "first-owner/first-repo") == "first-owner/first-repo"
+    with Store(db=str(state)) as store, pytest.raises(Stop, match="belongs to first-owner/first-repo"):
+        run.recorded_repository(store, "other-owner/other-repo")
 
-    with Store(db=str(state)) as store:
-        assert run.recorded_repository(store, tmp_path) == "first-owner/first-repo"
-    with Store(db=str(state)) as store:
-        assert run.recorded_repository(store, tmp_path) == "first-owner/first-repo"
-    assert next(origins) == ("other-owner", "other-repo")
+
+def test_same_pr_is_isolated_between_repository_run_trees(tmp_path):
+    produce = run.directory(tmp_path, "produce", "owner-a", "repo-a", "run-a")
+    with Store(db=str(produce / "state.sqlite")) as store:
+        store.write("repository", "owner-a/repo-a")
+        store.write("outcome", {"status": "produced", "pr": 17})
+
+    land = run.directory(tmp_path, "land", "owner-b", "repo-b", "17")
+    with Store(db=str(land / "state.sqlite")) as store:
+        assert run.recorded_repository(store, "owner-b/repo-b") == "owner-b/repo-b"
+
+    assert run._repository_from_produce_run(tmp_path, "owner-b/repo-b", 17) is None
+    assert run._repository_from_produce_run(tmp_path, "owner-a/repo-a", 17) == "owner-a/repo-a"
+    assert land != tmp_path / ".runs" / "land" / "17"
 
 
 def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
@@ -208,7 +220,7 @@ def test_writer_deadline_defaults_and_overrides(monkeypatch):
 def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(Path(run.__file__).resolve().parents[2]))
-    db = tmp_path / "other" / ".runs" / "produce" / "pending" / "state.sqlite"
+    db = tmp_path / "other" / ".runs" / "produce" / "owner" / "repo" / "pending" / "state.sqlite"
     db.parent.mkdir(parents=True)
     key = "send:pending:0"
     with Store(db=str(db)) as store:

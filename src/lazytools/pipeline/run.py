@@ -203,7 +203,7 @@ def invoke(agent, store, task):
 
 def decide(workspace: Path, run: str, receipt: str | None) -> int:
     root = workspace / ".runs"
-    paths = [root / "produce" / run / "state.sqlite", *root.glob("land/[0-9]*/state.sqlite")]
+    paths = [*root.glob(f"produce/*/*/{run}/state.sqlite"), *root.glob("land/*/*/[0-9]*/state.sqlite")]
     matches: list[tuple[Path, str]] = []
     for path in paths:
         if path.is_file() and path.resolve() == path:
@@ -246,7 +246,7 @@ def parse_github_origin(url: str) -> tuple[str, str]:
         if parsed.scheme == "ssh" and parsed.username != "git":
             raise ValueError("origin must use the git user for github.com SSH")
         path = parsed.path.lstrip("/")
-    path = path.removesuffix(".git")
+    path = path.removesuffix("/").removesuffix(".git")
     parts = path.split("/")
     owner = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
     repository = re.compile(r"[A-Za-z0-9_.-]+")
@@ -257,9 +257,10 @@ def parse_github_origin(url: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
-def _repository_from_produce_run(workspace: Path, pr: int) -> str | None:
+def _repository_from_produce_run(workspace: Path, repository: str, pr: int) -> str | None:
     """Return the repository recorded by the produce run which created *pr*."""
-    root = workspace / ".runs" / "produce"
+    owner, name = repository.split("/", 1)
+    root = workspace / ".runs" / "produce" / owner / name
     if not root.is_dir():
         return None
     matches = []
@@ -274,7 +275,7 @@ def _repository_from_produce_run(workspace: Path, pr: int) -> str | None:
     return matches[0] if len(set(matches)) == 1 else None
 
 
-def recorded_repository(store: Store, repo_root: Path, inherited: str | None = None) -> str:
+def recorded_repository(store: Store, requested: str) -> str:
     """Resolve a run's repository once and retain it in its durable Store."""
     repository = store.read("repository")
     if repository is not None:
@@ -282,13 +283,12 @@ def recorded_repository(store: Store, repo_root: Path, inherited: str | None = N
             r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]+", repository
         ):
             raise Stop("Run has an invalid recorded GitHub repository")
+        if repository != requested:
+            raise Stop(f"Run belongs to {repository}, not requested repository {requested}")
         return repository
-    if inherited is None:
-        owner, name = checkout_github_repository(repo_root)
-        inherited = f"{owner}/{name}"
-    store.compare_and_swap("repository", None, inherited)
+    store.compare_and_swap("repository", None, requested)
     repository = store.read("repository")
-    if repository != inherited:
+    if repository != requested:
         raise Stop("Run repository changed while it was being recorded")
     return repository
 
@@ -344,14 +344,11 @@ def run(args: argparse.Namespace) -> int:
     if not repo_root.is_dir():
         raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
     require_checkout(repo_root)
-    if local:
-        # The writer launches this exact interpreter module.
-        if importlib.util.find_spec("lazytools.code_bridge") is None:
-            raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
-    else:
-        # Environment resolution is deferred until the run Store exists so it is
-        # checkpointed alongside the repository identity.
-        pass
+    owner, name = checkout_github_repository(repo_root)
+    requested_repository = f"{owner}/{name}"
+    # The local writer launches this exact interpreter module.
+    if local and importlib.util.find_spec("lazytools.code_bridge") is None:
+        raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
     if producing:
         gate = bash = None
         try:
@@ -373,19 +370,21 @@ def run(args: argparse.Namespace) -> int:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
     preflight_github()
+    if not local:
+        # Resolve all cloud configuration before creating durable run state.
+        args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
     launch_env = dict(os.environ)  # the bridge must not inherit the run directory as TEMP
-    work = directory(workspace, args.mode, args.run if producing else str(args.pr))
+    work = directory(workspace, args.mode, owner, name, args.run if producing else str(args.pr))
     for key in TEMP_KEYS:
         os.environ[key] = work.as_posix()
     engine = args.engine if local else "codex"
     store = Store(db=str(work / "state.sqlite"))
     try:
-        inherited = _repository_from_produce_run(workspace, args.pr) if not producing else None
-        repository = recorded_repository(store, repo_root, inherited)
+        repository = recorded_repository(store, requested_repository)
         if not local:
             environment = store.read("cloud_environment")
             if environment is None:
-                environment = resolve_cloud_environment(args.cloud_environment, repo_root)
+                environment = args.cloud_environment
                 store.compare_and_swap("cloud_environment", None, environment)
                 environment = store.read("cloud_environment")
             args.cloud_environment = environment

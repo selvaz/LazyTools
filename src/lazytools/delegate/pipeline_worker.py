@@ -34,8 +34,11 @@ def _title(task: str, explicit: str | None) -> str:
     return "Delegated pipeline task"
 
 
-def _step(workspace: str, phase: str, identifier: str) -> str:
-    state = Path(workspace) / ".runs" / phase / identifier / "state.sqlite"
+def _step(workspace: str, repository: str, phase: str, identifier: str) -> str:
+    if not repository:
+        return "prepare" if phase == "produce" else "snapshot"
+    owner, name = repository.split("/", 1)
+    state = Path(workspace) / ".runs" / phase / owner / name / identifier / "state.sqlite"
     if state.is_file():
         from lazybridge import Store
 
@@ -46,18 +49,21 @@ def _step(workspace: str, phase: str, identifier: str) -> str:
     return "prepare" if phase == "produce" else "snapshot"
 
 
-def _progress(root: Path, phase: str, identifier: str, event: dict[str, Any], *, workspace: str = "") -> None:
-    fields: dict[str, Any] = {"phase": phase, "step": _step(workspace, phase, identifier)}
+def _progress(
+    root: Path, phase: str, identifier: str, event: dict[str, Any], *, workspace: str = "", repository: str = ""
+) -> None:
+    fields: dict[str, Any] = {"phase": phase, "step": _step(workspace, repository, phase, identifier)}
     if isinstance(event.get("pr"), int):
         fields["pr"] = event["pr"]
     _write(root, "running", **fields)
 
 
 def _run(
-    args: list[str], root: Path, phase: str, identifier: str, workspace: str, *, pr: int | None = None
+    args: list[str], root: Path, phase: str, identifier: str, workspace: str, *,
+    repository: str = "", pr: int | None = None
 ) -> tuple[int, dict[str, Any]]:
     event: dict[str, Any] = {}
-    _progress(root, phase, identifier, {"pr": pr}, workspace=workspace)
+    _progress(root, phase, identifier, {"pr": pr}, workspace=workspace, repository=repository)
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errors:
         child_environment = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         process = subprocess.Popen(
@@ -77,7 +83,8 @@ def _run(
                 continue
             if isinstance(value, dict) and value.get("status"):
                 event = value
-                _progress(root, phase, identifier, {**value, "pr": value.get("pr", pr)}, workspace=workspace)
+                _progress(root, phase, identifier, {**value, "pr": value.get("pr", pr)},
+                          workspace=workspace, repository=repository)
         returncode = process.wait()
         errors.seek(0)
         error = errors.read().strip() or None
@@ -116,12 +123,13 @@ def main(spec_path: str) -> int:
                 "land",
                 str(o["pr"]),
                 o["workspace"],
+                repository=o["repository"],
                 pr=o["pr"],
             )[0]
         title = _title(o["task"], o.get("title"))
         code, event = _run(
             ["produce", o["run"], o["brief"], "--title", title, *common],
-            root, "produce", o["run"], o["workspace"],
+            root, "produce", o["run"], o["workspace"], repository=o["repository"],
         )
         if code or event.get("status") != "produced":
             return code
@@ -132,6 +140,7 @@ def main(spec_path: str) -> int:
             "land",
             str(event["pr"]),
             o["workspace"],
+            repository=o["repository"],
             pr=event["pr"],
         )[0]
     except Exception as exc:

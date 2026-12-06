@@ -100,9 +100,10 @@ Only MCP callers pass `allow_cloud=True`.
 Pipeline state is under
 `$LAZYTOOLS_PIPELINE_WORKSPACE/.runs` (default
 `~/.lazytools/pipeline/.runs`). The delegation sidecar is
-`delegate/DELEGATE_ID/status.json`; checkpoint ledgers are
-`produce/DELEGATE_ID/state.sqlite` and `land/PR/state.sqlite`. Job handles use
-the normal code-bridge Store.
+`delegate/OWNER/REPOSITORY/DELEGATE_ID/status.json`; checkpoint ledgers are
+`produce/OWNER/REPOSITORY/DELEGATE_ID/state.sqlite` and
+`land/OWNER/REPOSITORY/PR/state.sqlite`. Job handles use the normal code-bridge
+Store.
 
 ## Launching
 

@@ -31,7 +31,7 @@ def report(findings=()):
 
 
 def workdir(root, mode):
-    return root / ".runs" / mode / ("fixture" if mode == "produce" else "17")
+    return root / ".runs" / mode / "selvaz" / "LazyTools" / ("fixture" if mode == "produce" else "17")
 
 
 def git(cwd, *args):
