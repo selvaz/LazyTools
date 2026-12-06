@@ -22,7 +22,7 @@ def test_github_cli_authentication_errors_are_resumable(tmp_path, code, stderr):
         return CompletedProcess(argv, code, b"", stderr)
 
     with pytest.raises(ConfigurationError, match="gh auth login"):
-        GitHub(tmp_path, None, shell=shell).default_branch()
+        GitHub(tmp_path, None, "selvaz/LazyTools", shell=shell).default_branch()
 
 
 def test_git_and_gate_report_github_login_failures(tmp_path):
@@ -36,7 +36,7 @@ def test_git_and_gate_report_github_login_failures(tmp_path):
             return CompletedProcess(argv, 128, b"", b"could not read Username: terminal prompts disabled")
         return CompletedProcess(argv, 2, b"", b"gh: not logged in")
 
-    github = GitHub(tmp_path, gate, shell=shell)
+    github = GitHub(tmp_path, gate, "selvaz/LazyTools", shell=shell)
     with pytest.raises(ConfigurationError, match="gh auth login"):
         github.remote_head("main")
     with pytest.raises(ConfigurationError, match="gh auth login"):
@@ -51,7 +51,7 @@ def test_cloud_status_reports_authentication_errors_outside_the_state_reply(tmp_
     def shell(argv, **kwargs):
         return CompletedProcess(argv, 1, stdout, stderr)
 
-    cloud = CodexCloud("codex", "env", SimpleNamespace(root=tmp_path), lambda: 0, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", SimpleNamespace(root=tmp_path), lambda: 0, shell)
     with pytest.raises(ConfigurationError, match="codex login"):
         cloud.read("status", "task_fixture")
 
@@ -68,7 +68,7 @@ def test_cloud_task_titles_preserve_status_and_writer_deadline(tmp_path, status,
 
     now = 100.0
     git = SimpleNamespace(root=tmp_path, published=lambda _: None)
-    cloud = CodexCloud("codex", "env", git, lambda: now, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", git, lambda: now, shell)
     base = operation("fixture", 0, "main", "a" * 40, "codex/pipeline-v1-fixture", None)
     key = "send:fixture:0"
     with Store(db=str(tmp_path / "state.sqlite")) as store:
@@ -95,7 +95,7 @@ def test_cloud_login_error_during_submit_still_requires_a_decision(tmp_path):
         calls.append(argv[2])
         return CompletedProcess(argv, 1, b"", b"Not logged in.")
 
-    cloud = CodexCloud("codex", "env", SimpleNamespace(root=tmp_path), lambda: 0, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", SimpleNamespace(root=tmp_path), lambda: 0, shell)
     task = {"run": "fixture", "round": 0, "brief": "Change the fixture.",
             "base": operation("fixture", 0, "main", "a" * 40, "codex/pipeline-v1-fixture", None)}
     with Store(db=str(tmp_path / "state.sqlite")) as store:

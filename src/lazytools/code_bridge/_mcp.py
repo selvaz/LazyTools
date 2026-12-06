@@ -381,7 +381,7 @@ class CodeBridgeTools:
         return {"id": handle.id, "kind": handle.kind}
 
     def delegate_status(self, delegate_id: str, kind: str) -> dict[str, Any]:
-        """Read a delegation from its existing durable store."""
+        """Read a delegation; pipeline ids have the form owner/name/run."""
         from lazytools.delegate import Handle
 
         if kind == "job":
@@ -390,7 +390,7 @@ class CodeBridgeTools:
         return Handle(delegate_id, cast("Approach", kind)).status()
 
     def delegate_wait(self, delegate_id: str, kind: str, timeout: float | None = None) -> dict[str, Any]:
-        """Wait, bounded by timeout, for a delegation."""
+        """Wait for a delegation; pipeline ids have the form owner/name/run."""
         from lazytools.delegate import Handle
 
         if kind == "job":

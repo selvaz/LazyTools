@@ -31,10 +31,8 @@ Every lifecycle command must use the same Store: default
 
 `delegate()` selects either the checkpointed draft-PR pipeline or one bridge
 job. Use the pipeline for writer → draft PR → CI → opposite-engine review →
-fixes → handoff. The lead runs the merge gate and merges. The pipeline
-currently accepts only checkouts whose origin is `selvaz/LazyTools`; other
-repositories use `approach="job"`. Also use a job when only one bridge job is
-needed.
+fixes → handoff. The lead runs the merge gate and merges. The pipeline accepts checkouts with a `github.com` origin. Use a job when only
+one bridge job is needed.
 
 The exact CLI forms are:
 
@@ -53,8 +51,10 @@ cloud job's result with `apply JOB_ID`; delegated jobs have no automatic
 landing options. For a new pipeline, `--title` is optional but recommended;
 without it the title is derived from `TASK`.
 
-Pipeline `--pr N` skips production and lands existing PR N; the delegate id is
-`N`. `TASK` is saved for the delegation record but is not given to the land
+Pipeline `--pr N` skips production and lands existing PR N; its delegate id is
+`owner/name/N`. New-pipeline ids use `owner/name/delegate-<suffix>`. The repository
+component makes pipeline handles unambiguous when different repositories use the
+same PR number. `TASK` is saved for the delegation record but is not given to the land
 plan. Revisions instead use CI failures or review findings. The PR must be
 open, in this repository, and use a `codex/pipeline-v1-*` head branch. Supply
 `--engine` unless this pipeline workspace contains its producing run.
@@ -102,9 +102,10 @@ Only MCP callers pass `allow_cloud=True`.
 Pipeline state is under
 `$LAZYTOOLS_PIPELINE_WORKSPACE/.runs` (default
 `~/.lazytools/pipeline/.runs`). The delegation sidecar is
-`delegate/DELEGATE_ID/status.json`; checkpoint ledgers are
-`produce/DELEGATE_ID/state.sqlite` and `land/PR/state.sqlite`. Job handles use
-the normal code-bridge Store.
+`delegate/OWNER/REPOSITORY/DELEGATE_ID/status.json`; checkpoint ledgers are
+`produce/OWNER/REPOSITORY/DELEGATE_ID/state.sqlite` and
+`land/OWNER/REPOSITORY/PR/state.sqlite`. Job handles use the normal code-bridge
+Store.
 
 ## Launching
 

@@ -162,6 +162,7 @@ def test_cli_constructs_local_writer_without_cloud_environment(monkeypatch, tmp_
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     (tmp_path / "source").mkdir()
     monkeypatch.setattr(run, "require_checkout", Mock())
+    monkeypatch.setattr(run, "checkout_github_repository", Mock(return_value=("selvaz", "LazyTools")))
     monkeypatch.setattr(run, "stored_logins", Mock())
     monkeypatch.setattr(run, "preflight_github", Mock())
     monkeypatch.setattr(run, "resolve_codex", Mock(side_effect=AssertionError))
@@ -207,6 +208,7 @@ def test_local_preflight_requires_existing_git_checkout_and_importable_bridge(mo
         run.run(run.arguments([*base, "--repo-root", str(plain)]))
     assert not (tmp_path / "produce").exists() or not list((tmp_path / "produce").rglob("state.sqlite"))
     monkeypatch.setattr(run, "require_checkout", Mock())
+    monkeypatch.setattr(run, "checkout_github_repository", Mock(return_value=("selvaz", "LazyTools")))
     monkeypatch.setattr(run.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(ConfigurationError, match=r"lazytools.code_bridge"):
         run.run(run.arguments([*base, "--repo-root", str(tmp_path)]))
@@ -265,6 +267,7 @@ def test_launcher_gets_the_original_temp(monkeypatch, tmp_path):
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_REPO_ROOT", str(tmp_path))
     monkeypatch.setenv("LAZYTOOLS_CODE_BRIDGE_DB", str(tmp_path / "bridge.sqlite"))
     monkeypatch.setattr(run, "require_checkout", Mock())
+    monkeypatch.setattr(run, "checkout_github_repository", Mock(return_value=("selvaz", "LazyTools")))
     monkeypatch.setattr(run, "stored_logins", Mock())
     monkeypatch.setattr(run, "preflight_github", Mock())
     brief = tmp_path / "brief.md"

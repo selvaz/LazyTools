@@ -18,7 +18,7 @@ RECEIPT = "task_fixture"
 
 @pytest.mark.parametrize("still_pending", [True, False])
 def test_writer_deadline_rereads_then_requires_a_decision_only_if_pending(tmp_path, capsys, still_pending):
-    db = tmp_path / ".runs" / "produce" / RUN / "state.sqlite"
+    db = tmp_path / ".runs" / "produce" / "owner" / "repo" / RUN / "state.sqlite"
     db.parent.mkdir(parents=True)
     now = 100.0
     writer = Mock(spec=Writer)

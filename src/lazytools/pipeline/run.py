@@ -14,6 +14,7 @@ from getpass import getuser
 from pathlib import Path, PureWindowsPath
 from time import time
 from typing import Never
+from urllib.parse import urlparse
 
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
@@ -77,6 +78,7 @@ def arguments(argv=None):
     )
     decision = modes.add_parser("decide")
     decision.add_argument("run")
+    decision.add_argument("--repository", metavar="OWNER/NAME", help="Repository containing the pending decision")
     choice = decision.add_mutually_exclusive_group(required=True)
     choice.add_argument("--sent", metavar="RECEIPT")
     choice.add_argument("--not-sent", action="store_true")
@@ -200,15 +202,20 @@ def invoke(agent, store, task):
     return BLOCKED
 
 
-def decide(workspace: Path, run: str, receipt: str | None) -> int:
+def decide(workspace: Path, run: str, receipt: str | None, repository: str | None = None) -> int:
     root = workspace / ".runs"
-    paths = [root / "produce" / run / "state.sqlite", *root.glob("land/[0-9]*/state.sqlite")]
+    paths = [*root.glob(f"produce/*/*/{run}/state.sqlite"), *root.glob("land/*/*/[0-9]*/state.sqlite")]
     matches: list[tuple[Path, str]] = []
     for path in paths:
+        path_repository = f"{path.parents[2].name}/{path.parents[1].name}"
+        if repository is not None and path_repository.casefold() != repository.casefold():
+            continue
         if path.is_file() and path.resolve() == path:
             with Store(db=str(path)) as store:
                 matches.extend((path, key) for key in store.keys()  # noqa: SIM118 (Store is not a dict)
                                if key.startswith(f"send:{run}:") and can_decide(store.read(key)))
+    if len(matches) > 1 and repository is None:
+        raise Stop(f"More than one repository has a decidable outcome for run {run}; pass --repository owner/name")
     if len(matches) != 1:
         raise Stop(f"Expected one decidable unknown outcome for run {run}; found {len(matches)}")
     path, key = matches[0]
@@ -233,6 +240,65 @@ def require_checkout(root: Path) -> None:
         raise ConfigurationError(f"--repo-root {root} is not a usable git checkout")
 
 
+def parse_github_origin(url: str) -> tuple[str, str]:
+    """Return the owner and repository from a supported github.com origin URL."""
+    value = url.strip()
+    if value.startswith("git@github.com:"):
+        path = value.removeprefix("git@github.com:")
+    else:
+        parsed = urlparse(value)
+        if parsed.scheme not in {"https", "ssh"} or parsed.hostname != "github.com":
+            raise ValueError("origin must be a github.com HTTPS or SSH URL")
+        if parsed.scheme == "ssh" and parsed.username != "git":
+            raise ValueError("origin must use the git user for github.com SSH")
+        path = parsed.path.lstrip("/")
+    path = path.removesuffix("/").removesuffix(".git")
+    parts = path.split("/")
+    owner = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+    repository = re.compile(r"[A-Za-z0-9_.-]+")
+    if (len(parts) != 2 or len(parts[0]) > 39 or len(parts[1]) > 100
+            or not owner.fullmatch(parts[0]) or not repository.fullmatch(parts[1])
+            or parts[1] in {".", ".."} or parts[1].startswith("-")):
+        raise ValueError("origin must identify one github.com owner/repository")
+    return parts[0].lower(), parts[1].lower()
+
+
+def recorded_repository(store: Store, requested: str) -> str:
+    """Resolve a run's repository once and retain it in its durable Store."""
+    requested = requested.lower()
+    repository = store.read("repository")
+    if repository is not None:
+        if not isinstance(repository, str) or not re.fullmatch(
+            r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]+", repository
+        ):
+            raise Stop("Run has an invalid recorded GitHub repository")
+        if repository.casefold() != requested.casefold():
+            raise Stop(f"Run belongs to {repository}, not requested repository {requested}")
+        return repository
+    store.compare_and_swap("repository", None, requested)
+    repository = store.read("repository")
+    if repository != requested:
+        raise Stop("Run repository changed while it was being recorded")
+    return repository
+
+
+def checkout_github_repository(root: Path) -> tuple[str, str]:
+    """Resolve and validate the checkout's origin as a public GitHub repository name."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "remote", "get-url", "origin"],
+            text=True, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ConfigurationError("Cannot read the checkout's Git origin") from None
+    if result.returncode or not result.stdout.strip():
+        raise ConfigurationError("Pipeline delegation requires the checkout to have an origin remote")
+    try:
+        return parse_github_origin(result.stdout)
+    except ValueError as error:
+        raise ConfigurationError(f"Pipeline delegation requires a github.com origin: {error}") from None
+
+
 def resolve_cloud_environment(configured: str | None, repo_root: Path | None) -> str:
     if configured:
         return configured
@@ -255,22 +321,23 @@ def resolve_cloud_environment(configured: str | None, repo_root: Path | None) ->
 def run(args: argparse.Namespace) -> int:
     workspace = args.workspace.resolve()
     if args.mode == "decide":
-        return decide(workspace, args.run, args.sent)
+        return decide(workspace, args.run, args.sent, args.repository)
     producing = args.mode == "produce"
     local = args.writer == "local"
-    if local:
-        if args.repo_root is None:
-            raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the local writer")
-        repo_root = args.repo_root.expanduser().resolve()
-        if not repo_root.is_dir():
-            raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
-        require_checkout(repo_root)
-        # The writer launches this exact interpreter module.
-        if importlib.util.find_spec("lazytools.code_bridge") is None:
-            raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
-    else:
-        repo_root = args.repo_root.expanduser().resolve() if args.repo_root else None
-        args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
+    if args.repo_root is None:
+        raise ConfigurationError(
+            "Every pipeline writer requires --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT "
+            "because repository identity comes from the checkout"
+        )
+    repo_root = args.repo_root.expanduser().resolve()
+    if not repo_root.is_dir():
+        raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
+    require_checkout(repo_root)
+    owner, name = checkout_github_repository(repo_root)
+    requested_repository = f"{owner}/{name}"
+    # The local writer launches this exact interpreter module.
+    if local and importlib.util.find_spec("lazytools.code_bridge") is None:
+        raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
     if producing:
         gate = bash = None
         try:
@@ -292,14 +359,25 @@ def run(args: argparse.Namespace) -> int:
         qualify_reviewer(args.reviewer, codex)
     stored_logins()
     preflight_github()
+    if not local:
+        # Resolve all cloud configuration before creating durable run state.
+        args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
     launch_env = dict(os.environ)  # the bridge must not inherit the run directory as TEMP
-    work = directory(workspace, args.mode, args.run if producing else str(args.pr))
+    work = directory(workspace, args.mode, owner, name, args.run if producing else str(args.pr))
     for key in TEMP_KEYS:
         os.environ[key] = work.as_posix()
     engine = args.engine if local else "codex"
-    github = GitHub(work, gate, bash=bash, writer_engine=engine)
     store = Store(db=str(work / "state.sqlite"))
     try:
+        repository = recorded_repository(store, requested_repository)
+        if not local:
+            environment = store.read("cloud_environment")
+            if environment is None:
+                environment = args.cloud_environment
+                store.compare_and_swap("cloud_environment", None, environment)
+                environment = store.read("cloud_environment")
+            args.cloud_environment = environment
+        github = GitHub(work, gate, repository, bash=bash, writer_engine=engine)
         if producing:
             binding = {
                 "title": args.title,
@@ -326,7 +404,7 @@ def run(args: argparse.Namespace) -> int:
         if not store.compare_and_swap("binding", None, binding) and not _binding_matches(store.read("binding"), binding):
             raise Stop("Run arguments differ from the binding saved on its first wake")
         if not local:
-            writer = CodexCloud(codex, args.cloud_environment, github, time)
+            writer = CodexCloud(codex, args.cloud_environment, repository, github, time)
         label = "Local bridge job" if local else "Cloud task"
         flow = Workflow(github, writer, store, writer_deadline=args.writer_deadline, writer_label=label)
         plan = (produce_plan(flow, args.run, args.title, brief) if producing else

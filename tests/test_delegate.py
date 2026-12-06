@@ -99,14 +99,16 @@ def test_pipeline_launch_uses_detach_and_records_all_options(tmp_path, monkeypat
     gate = tmp_path / "safe_merge.sh"
     gate.touch()
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     monkeypatch.setattr(launch, "_spawn_detached", lambda argv, log, **kw: seen.update(argv=argv, kw=kw))
-    run = launch._pipeline(options(approach="pipeline", engine="claude"))
-    spec = json.loads((tmp_path / ".runs" / "delegate" / run / "launch.json").read_text())
+    handle = launch._pipeline(options(approach="pipeline", engine="claude"))
+    run = handle.rsplit("/", 1)[1]
+    assert handle == f"owner/repo/{run}"
+    spec = json.loads((tmp_path / ".runs" / "delegate" / "owner" / "repo" / run / "launch.json").read_text())
     assert (spec["engine"], spec["model"], spec["effort"], spec["tier"]) == ("claude", None, None, None)
     assert seen["argv"][2:4] == [
         "lazytools.delegate.pipeline_worker",
-        str(tmp_path / ".runs" / "delegate" / run / "launch.json"),
+        str(tmp_path / ".runs" / "delegate" / "owner" / "repo" / run / "launch.json"),
     ]
 
 
@@ -118,10 +120,11 @@ def test_pipeline_launch_resolves_gate_once_and_worker_forwards_it(tmp_path, mon
     monkeypatch.chdir(repo)
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", "safe_merge.sh")
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path / "workspace"))
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
-    run = launch._pipeline(options(approach="pipeline", repo=str(repo), pr=17, engine="codex"))
-    spec_path = tmp_path / "workspace" / ".runs" / "delegate" / run / "launch.json"
+    handle = launch._pipeline(options(approach="pipeline", repo=str(repo), pr=17, engine="codex"))
+    run = handle.rsplit("/", 1)[1]
+    spec_path = tmp_path / "workspace" / ".runs" / "delegate" / "owner" / "repo" / run / "launch.json"
     spec = json.loads(spec_path.read_text())
     assert spec["gate"] == str(gate)
 
@@ -171,11 +174,11 @@ def test_cli_delegate_accepts_title():
 
 def test_pipeline_progress_records_phase_step_and_pr(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline_worker, "_step", lambda *args: "poll")
-    pipeline_worker._progress(tmp_path, "produce", "run", {"status": "waiting"})
+    pipeline_worker._progress(tmp_path, "produce", "run", {"status": "waiting"}, repository="owner/repo")
     assert json.loads((tmp_path / "status.json").read_text()) == {
         "status": "running", "phase": "produce", "step": "poll"
     }
-    pipeline_worker._progress(tmp_path, "land", "17", {"status": "busy", "pr": 17})
+    pipeline_worker._progress(tmp_path, "land", "17", {"status": "busy", "pr": 17}, repository="owner/repo")
     assert json.loads((tmp_path / "status.json").read_text()) == {
         "status": "running", "phase": "land", "step": "poll", "pr": 17
     }
@@ -230,7 +233,7 @@ def test_pipeline_worker_decodes_non_ascii_stdout_as_utf8(tmp_path, monkeypatch)
 
 def test_pipeline_launch_refuses_missing_gate_before_spawn(tmp_path, monkeypatch):
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_GATE", raising=False)
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: pytest.fail("spawned"))
     with pytest.raises(ValueError, match="Set LAZYTOOLS_PIPELINE_GATE") as error:
         launch._pipeline(options(approach="pipeline", repo=str(tmp_path)))
@@ -242,7 +245,7 @@ def test_cloud_pipeline_launch_refuses_missing_environment_before_spawn(tmp_path
     gate = tmp_path / "safe_merge.sh"
     gate.touch()
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     monkeypatch.setattr(launch, "resolve_cloud_environment", lambda configured, repo: (_ for _ in ()).throw(
         launch.ConfigurationError("missing cloud environment")
     ))
@@ -258,7 +261,7 @@ def test_cloud_pipeline_launch_prefers_environment_and_records_resolved_value(tm
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", "from-variable")
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     seen = []
     monkeypatch.setattr(
         launch,
@@ -267,9 +270,10 @@ def test_cloud_pipeline_launch_prefers_environment_and_records_resolved_value(tm
     )
     monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
 
-    run = launch._pipeline(options(approach="pipeline", where="cloud", repo=str(tmp_path)))
+    handle = launch._pipeline(options(approach="pipeline", where="cloud", repo=str(tmp_path)))
+    run = handle.rsplit("/", 1)[1]
 
-    spec = json.loads((tmp_path / ".runs" / "delegate" / run / "launch.json").read_text())
+    spec = json.loads((tmp_path / ".runs" / "delegate" / "owner" / "repo" / run / "launch.json").read_text())
     assert seen == [("from-variable", tmp_path)]
     assert spec["cloud_environment"] == "resolved-environment"
 
@@ -277,12 +281,12 @@ def test_cloud_pipeline_launch_prefers_environment_and_records_resolved_value(tm
 @pytest.mark.parametrize("status", ["produced", "merged", "ready", "needs-decision", "waiting", "failed"])
 def test_pipeline_handle_reports_driver_states(tmp_path, monkeypatch, status):
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    path = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    path = tmp_path / ".runs" / "delegate" / "owner" / "repo" / "run" / "status.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"status": status}))
-    assert pipeline_status("run")["status"] == status
+    assert pipeline_status("owner/repo/run")["status"] == status
     if status != "waiting":
-        assert Handle("run", "pipeline").result()["status"] == status
+        assert Handle("owner/repo/run", "pipeline").result()["status"] == status
 
 
 @pytest.mark.parametrize(("phase", "identifier", "extra"), [("produce", "run", {}), ("land", "17", {"pr": 17})])
@@ -290,62 +294,95 @@ def test_pipeline_handle_reads_live_step_from_checkpoint(tmp_path, monkeypatch, 
     from lazybridge import Store
 
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    sidecar = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    sidecar = tmp_path / ".runs" / "delegate" / "owner" / "repo" / "run" / "status.json"
     sidecar.parent.mkdir(parents=True)
     sidecar.write_text(json.dumps({"status": "running", "phase": phase, "step": "stale", **extra}))
-    state = tmp_path / ".runs" / phase / identifier / "state.sqlite"
+    state = tmp_path / ".runs" / phase / "owner" / "repo" / identifier / "state.sqlite"
     state.parent.mkdir(parents=True)
     with Store(db=str(state)) as store:
         store.write(f"{phase}:v2", {"next_step": "live-step"})
 
-    assert pipeline_status("run")["step"] == "live-step"
+    assert pipeline_status("owner/repo/run")["step"] == "live-step"
 
 
 def test_pipeline_handle_uses_sidecar_when_live_state_is_invalid(tmp_path, monkeypatch):
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    sidecar = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    sidecar = tmp_path / ".runs" / "delegate" / "owner" / "repo" / "run" / "status.json"
     sidecar.parent.mkdir(parents=True)
     sidecar.write_text(json.dumps({"status": "running", "phase": "produce", "step": "sidecar-step"}))
-    state = tmp_path / ".runs" / "produce" / "run" / "state.sqlite"
+    state = tmp_path / ".runs" / "produce" / "owner" / "repo" / "run" / "state.sqlite"
     state.parent.mkdir(parents=True)
     state.write_text("not a sqlite database")
 
-    assert pipeline_status("run")["step"] == "sidecar-step"
+    assert pipeline_status("owner/repo/run")["step"] == "sidecar-step"
 
 
 def test_pipeline_handle_does_not_stop_at_produced_when_land_follows(tmp_path, monkeypatch):
     from lazybridge import Store
 
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    produce = tmp_path / ".runs" / "produce" / "run" / "state.sqlite"
+    produce = tmp_path / ".runs" / "produce" / "owner" / "repo" / "run" / "state.sqlite"
     produce.parent.mkdir(parents=True)
     with Store(db=str(produce)) as store:
         store.write("outcome", {"status": "produced", "pr": 17})
-    land = tmp_path / ".runs" / "land" / "17" / "state.sqlite"
+    land = tmp_path / ".runs" / "land" / "owner" / "repo" / "17" / "state.sqlite"
     land.parent.mkdir(parents=True)
     with Store(db=str(land)) as store:
         store.write("outcome", {"status": "blocked", "reason": "gate"})
-    assert pipeline_status("run")["status"] == "blocked"
+    assert pipeline_status("owner/repo/run")["status"] == "blocked"
 
 
 def test_stopped_pipeline_driver_is_terminal(tmp_path, monkeypatch):
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    sidecar = tmp_path / ".runs" / "delegate" / "run" / "status.json"
+    sidecar = tmp_path / ".runs" / "delegate" / "owner" / "repo" / "run" / "status.json"
     sidecar.parent.mkdir(parents=True)
     sidecar.write_text(json.dumps({"status": "stopped", "driver_status": "waiting"}))
-    assert Handle("run", "pipeline").wait()["status"] == "stopped"
+    assert Handle("owner/repo/run", "pipeline").wait()["status"] == "stopped"
 
 
-def test_pipeline_origin_is_confined(monkeypatch, tmp_path):
-    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "x/other.git\n", ""))
-    with pytest.raises(ValueError, match="selvaz/LazyTools"):
-        launch._require_lazytools_origin(tmp_path)
+def test_pipeline_accepts_non_lazytools_origin(tmp_path, monkeypatch):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("octocat", "hello-world"))
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
+
+    handle = launch._pipeline(options(approach="pipeline", repo=str(tmp_path)))
+    run = handle.rsplit("/", 1)[1]
+
+    assert (tmp_path / "workspace" / ".runs" / "delegate" / "octocat" / "hello-world" / run / "launch.json").is_file()
+
+
+def test_pipeline_handles_isolate_same_pr_across_repositories(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
+    for owner, name, status in (("one", "repo", "merged"), ("two", "repo", "blocked")):
+        sidecar = tmp_path / ".runs" / "delegate" / owner / name / "17" / "status.json"
+        sidecar.parent.mkdir(parents=True)
+        sidecar.write_text(json.dumps({"status": status}))
+
+    assert Handle("one/repo/17", "pipeline").status()["status"] == "merged"
+    assert Handle("two/repo/17", "pipeline").status()["status"] == "blocked"
+
+
+def test_pipeline_launch_normalizes_repository_directory_case(tmp_path, monkeypatch):
+    gate = tmp_path / "safe_merge.sh"
+    gate.touch()
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_GATE", str(gate))
+    monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("Acme", "Widgets"))
+    monkeypatch.setattr(launch, "_spawn_detached", lambda *args, **kwargs: None)
+
+    handle = launch._pipeline(options(approach="pipeline", repo=str(tmp_path), pr=17, engine="codex"))
+
+    assert handle == "acme/widgets/17"
+    assert (tmp_path / "workspace" / ".runs" / "delegate" / "acme" / "widgets" / "17").is_dir()
 
 
 @pytest.mark.parametrize("where", ["local", "cloud"])
 @pytest.mark.parametrize("key", ["model", "effort"])
 def test_pipeline_refuses_model_and_effort(monkeypatch, where, key):
-    monkeypatch.setattr(launch, "_require_lazytools_origin", lambda repo: None)
+    monkeypatch.setattr(launch, "checkout_github_repository", lambda repo: ("owner", "repo"))
     with pytest.raises(ValueError, match=f"does not accept {key}"):
         launch._pipeline(options(approach="pipeline", where=where, engine="codex", **{key: "x"}))
 
@@ -371,34 +408,12 @@ def test_producing_engine_reads_cloud_and_local_bindings(tmp_path, monkeypatch, 
     from lazybridge import Store
 
     monkeypatch.setenv("LAZYTOOLS_PIPELINE_WORKSPACE", str(tmp_path))
-    state = tmp_path / ".runs" / "produce" / "run" / "state.sqlite"
+    state = tmp_path / ".runs" / "produce" / "owner" / "repo" / "run" / "state.sqlite"
     state.parent.mkdir(parents=True)
     with Store(db=str(state)) as store:
         store.write("outcome", {"status": "produced", "pr": 17})
         store.write("binding", binding)
-    assert launch._producing_engine(17) == expected
-
-
-@pytest.mark.parametrize(
-    "url, ok",
-    [
-        ("https://github.com/selvaz/LazyTools", True),
-        ("https://github.com/selvaz/LazyTools.git", True),
-        ("git@github.com:selvaz/LazyTools.git", True),
-        ("ssh://git@github.com/selvaz/LazyTools.git", True),
-        ("https://evilgithub.com/selvaz/LazyTools", False),
-        ("https://github.com/evil/selvaz/LazyTools", False),
-        ("https://github.com/selvaz/LazyTools-fork.git", False),
-        ("https://example.com/x/github.com/selvaz/LazyTools", False),
-    ],
-)
-def test_pipeline_origin_matches_exactly(monkeypatch, tmp_path, url, ok):
-    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, url + "\n", ""))
-    if ok:
-        launch._require_lazytools_origin(tmp_path)
-    else:
-        with pytest.raises(ValueError, match="selvaz/LazyTools"):
-            launch._require_lazytools_origin(tmp_path)
+    assert launch._producing_engine(17, "owner/repo") == expected
 
 
 def test_old_pipeline_binding_can_resume_without_new_routing_keys():

@@ -13,7 +13,7 @@ from typing import Any
 from lazytools.code_bridge import _cloud, _cloud_place
 from lazytools.code_bridge._credentials import job_environment
 from lazytools.code_bridge.cli import _spawn_detached
-from lazytools.pipeline.run import resolve_cloud_environment
+from lazytools.pipeline.run import checkout_github_repository, resolve_cloud_environment
 from lazytools.pipeline.writer import ConfigurationError
 
 from .pipeline_handle import workspace
@@ -93,7 +93,10 @@ def _pipeline(o: dict[str, Any]) -> str:
             raise ValueError("title must be one line")
         if len(title) > 160:
             raise ValueError("title must be at most 160 characters")
-    _require_lazytools_origin(Path(o["repo"]))
+    try:
+        owner, name = checkout_github_repository(Path(o["repo"]))
+    except ConfigurationError as error:
+        raise ValueError(str(error)) from None
     if o.get("tier"):
         raise ValueError("pipeline delegation cannot safely route the reviewer by tier")
     selected = [key for key in ("model", "effort") if o.get(key)]
@@ -102,7 +105,7 @@ def _pipeline(o: dict[str, Any]) -> str:
             f"pipeline delegation does not accept {', '.join(selected)}; the reviewer uses its own defaults"
         )
     if o.get("pr") and not o.get("engine"):
-        o["engine"] = _producing_engine(int(o["pr"]))
+        o["engine"] = _producing_engine(int(o["pr"]), f"{owner}/{name}")
         if not o["engine"]:
             raise ValueError("engine is required when landing a PR that was not produced in this pipeline workspace")
     if o["where"] == "cloud" and o.get("engine") not in (None, "codex"):
@@ -118,8 +121,10 @@ def _pipeline(o: dict[str, Any]) -> str:
             )
         except ConfigurationError as error:
             raise ValueError(str(error)) from None
+    owner, name = owner.lower(), name.lower()
     run = str(o["pr"] or f"delegate-{uuid.uuid4().hex[:12]}")
-    root = workspace() / ".runs" / "delegate" / run
+    o["repository"] = f"{owner}/{name}"
+    root = workspace() / ".runs" / "delegate" / owner / name / run
     root.mkdir(parents=True, exist_ok=True)
     brief = root / "brief.md"
     brief.write_text(o["task"], encoding="utf-8")
@@ -132,29 +137,15 @@ def _pipeline(o: dict[str, Any]) -> str:
         env=dict(os.environ),
         cwd=Path(o["repo"]),
     )
-    return run
+    return f"{owner}/{name}/{run}"
 
 
-def _require_lazytools_origin(repo: Path) -> None:
-    result = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True
-    )
-    url = result.stdout.strip() if result.returncode == 0 else ""
-    normalized = url.rstrip("/").removesuffix(".git")
-    exact = {
-        "git@github.com:selvaz/LazyTools",
-        "ssh://git@github.com/selvaz/LazyTools",
-        "https://github.com/selvaz/LazyTools",
-    }
-    if normalized not in exact:
-        raise ValueError("pipeline delegation currently supports only the selvaz/LazyTools origin")
-
-
-def _producing_engine(pr: int) -> str | None:
+def _producing_engine(pr: int, repository: str) -> str | None:
     """Recover the author engine from the durable produce run, when available."""
     from lazybridge import Store
 
-    for state in (workspace() / ".runs" / "produce").glob("*/state.sqlite"):
+    owner, name = (part.lower() for part in repository.split("/", 1))
+    for state in (workspace() / ".runs" / "produce" / owner / name).glob("*/state.sqlite"):
         with Store(db=str(state)) as store:
             outcome = store.read("outcome")
             if isinstance(outcome, dict) and outcome.get("pr") == pr:
