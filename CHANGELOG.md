@@ -8,6 +8,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-05
+
+### Changed
+- Teach the shipped agent-operations skill the unified delegation and draft-PR pipeline workflow, including job-state recovery pitfalls.
+- Moved the verified LazyCEO ref to v0.3.1 (pins LazyTools v0.18.3).
+- Moved the verified LazyTools ref to v0.18.3 (bridge auto-mode unknown-class denial, delegate pipeline launch fixes).
+- Make the shipped orchestrator skill consistent with v0.18.3 commands, monitoring, delegation, stores, concurrency, and safety rules.
+
 ## [0.18.3] - 2026-12-05
 
 ### Changed

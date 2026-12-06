@@ -1,1 +1,0 @@
-- Make the shipped orchestrator skill consistent with v0.18.3 commands, monitoring, delegation, stores, concurrency, and safety rules.
