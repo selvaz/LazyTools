@@ -8,9 +8,51 @@ import pytest
 from lazybridge import Store
 
 from lazytools.pipeline import run, waker
-from lazytools.pipeline.github_adapter import GitHub
+from lazytools.pipeline.github_adapter import PR_FIELDS, GitHub
 from lazytools.pipeline.pipeline import Workflow
 from lazytools.pipeline.writer import Stop, Transient
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/octocat/hello-world", ("octocat", "hello-world")),
+        ("https://github.com/octocat/hello-world.git/", ("octocat", "hello-world")),
+        ("git@github.com:acme/widgets.git", ("acme", "widgets")),
+        ("ssh://git@github.com/acme/widgets", ("acme", "widgets")),
+    ],
+)
+def test_parse_github_origin(url, expected):
+    assert run.parse_github_origin(url) == expected
+
+
+@pytest.mark.parametrize("url", ["", "https://gitlab.com/acme/widgets", "https://github.com/acme/one/two"])
+def test_parse_github_origin_refuses_unsupported_urls(url):
+    with pytest.raises(ValueError, match="origin"):
+        run.parse_github_origin(url)
+
+
+@pytest.mark.parametrize(("repository", "name"), [("acme/widgets", "widgets"), ("other/project", "project")])
+def test_adapter_uses_configured_repository(repository, name, tmp_path):
+    calls = []
+
+    def shell(argv, **kwargs):
+        calls.append(argv)
+        if argv[1:3] == ["api", f"repos/{repository}"]:
+            return CompletedProcess(argv, 0, b'{"default_branch":"main"}', b"")
+        if argv[1:3] == ["pr", "view"]:
+            return CompletedProcess(argv, 0, json.dumps({"isCrossRepository": False}).encode(), b"")
+        return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n", b"")
+
+    gate = tmp_path / "gate.sh"
+    gate.touch()
+    github = GitHub(tmp_path, gate, repository, shell=shell)
+    assert github.default_branch() == "main"
+    github.pr(7)
+    assert not github.gate_accepts(7, "a" * 40, 1)
+    assert ["gh", "api", f"repos/{repository}"] in calls
+    assert ["gh", "pr", "view", "7", "-R", repository, "--json", PR_FIELDS] in calls
+    assert ["bash", gate.as_posix(), name, "7"] in calls
 
 
 def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
@@ -96,6 +138,8 @@ def test_cloud_writer_resolves_bridge_map_from_repo_root(monkeypatch, tmp_path, 
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
     seen = []
     monkeypatch.setattr(run, "resolve_cloud_environment", lambda configured, root: seen.append(root) or "mapped")
+    monkeypatch.setattr(run, "require_checkout", lambda root: None)
+    monkeypatch.setattr(run, "checkout_github_repository", lambda root: ("selvaz", "LazyTools"))
     with pytest.raises(run.ConfigurationError, match=next_error):
         run.run(run.arguments([*argv, "--repo-root", str(tmp_path)]))
     assert seen == [tmp_path]
@@ -153,7 +197,7 @@ def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path
         calls.append((argv, cwd))
         return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
 
-    github = GitHub(tmp_path, gate, bash=run.resolve_bash("git-bash"), shell=shell)
+    github = GitHub(tmp_path, gate, "selvaz/LazyTools", bash=run.resolve_bash("git-bash"), shell=shell)
     assert not github.gate_accepts(17, "a" * 40, 1)
     assert calls == [([str(tmp_path / "bin" / "bash"), gate.as_posix(), "LazyTools", "17"], tmp_path)]
 
@@ -175,7 +219,7 @@ def test_gate_preview_without_verdict_is_retryable(tmp_path):
         return CompletedProcess(argv, 2, b"", b"could not execute GitHub CLI")
 
     with pytest.raises(Transient, match="preview did not report a verdict"):
-        GitHub(tmp_path, gate, shell=shell).gate_accepts(17, "a" * 40, 1)
+        GitHub(tmp_path, gate, "selvaz/LazyTools", shell=shell).gate_accepts(17, "a" * 40, 1)
 
 
 @pytest.mark.parametrize(("failure", "reason"), [
@@ -193,8 +237,10 @@ def test_land_setup_error_leaves_workspace_untouched(monkeypatch, tmp_path, caps
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_CODEX_SHA256", raising=False)
     monkeypatch.setattr(run.shutil, "which", lambda _: None if failure == "bash" else str(tmp_path / "bash"))
     monkeypatch.setattr(run, "resolve_codex", lambda: str(binary))
+    monkeypatch.setattr(run, "require_checkout", lambda root: None)
+    monkeypatch.setattr(run, "checkout_github_repository", lambda root: ("selvaz", "LazyTools"))
     assert run.main([
-        "land", "17", "--workspace", str(workspace), "--cloud-environment", "test",
+        "land", "17", "--workspace", str(workspace), "--repo-root", str(tmp_path), "--cloud-environment", "test",
         "--gate", str(gate), "--reviewer", "codex",
     ]) == run.BLOCKED
     assert reason in json.loads(capsys.readouterr().out)["reason"]
@@ -216,6 +262,8 @@ def test_github_preflight_separates_local_credentials_from_api_failures(
     brief.write_text("Change the fixture.", encoding="utf-8")
     monkeypatch.setattr(run.shutil, "which", lambda tool: None if tool == failure else str(tmp_path / tool))
     monkeypatch.setattr(run, "resolve_codex", lambda: "codex")
+    monkeypatch.setattr(run, "require_checkout", lambda root: None)
+    monkeypatch.setattr(run, "checkout_github_repository", lambda root: ("selvaz", "LazyTools"))
     environment = dict(run.os.environ, GH_TOKEN="ambient-test-token", GITHUB_TOKEN="other-test-token")
     monkeypatch.setattr(run.os, "environ", environment)
     calls = []
@@ -236,7 +284,7 @@ def test_github_preflight_separates_local_credentials_from_api_failures(
 
     monkeypatch.setattr(run.subprocess, "run", shell)
     code = run.main(["produce", "example", str(brief), "--title", "Example",
-                     "--workspace", str(workspace), "--cloud-environment", "test"])
+                     "--workspace", str(workspace), "--repo-root", str(tmp_path), "--cloud-environment", "test"])
     assert code == exit_code
     event = json.loads(capsys.readouterr().out)
     assert event["status"] == ("waiting" if exit_code == run.WAITING else "blocked")
@@ -254,7 +302,7 @@ def test_gate_removed_after_preflight_does_not_make_plan_terminal(tmp_path, caps
     def shell(argv, *, cwd):
         return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n")
 
-    github = GitHub(tmp_path, gate, shell=shell)
+    github = GitHub(tmp_path, gate, "selvaz/LazyTools", shell=shell)
     with Store(db=str(tmp_path / "state.sqlite")) as store:
         flow = Workflow(github, None, store)
 

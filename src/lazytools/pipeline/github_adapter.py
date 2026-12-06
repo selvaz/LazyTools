@@ -9,8 +9,6 @@ from time import time
 
 from .writer import ConfigurationError, Stop, Transient, authentication_failed, command, rate_limit
 
-REPO = "selvaz/LazyTools"
-REMOTE = f"https://github.com/{REPO}.git"
 GITHUB_LOGIN = "GitHub CLI authentication failed. Renew the stored login with `gh auth login --hostname github.com`."
 REVIEW_MARKER = "<!-- independent-review v1 -->"
 EVIDENCE_LIMIT = 180_000
@@ -42,9 +40,12 @@ def review_text(data):
 
 
 class GitHub:
-    def __init__(self, root, gate, *, shell=command, remote=REMOTE, gh="gh", bash="bash", clock=time,
+    def __init__(self, root, gate, repository, *, shell=command, remote=None, gh="gh", bash="bash", clock=time,
                  writer_engine="codex"):
-        self.root, self.gate, self.shell, self.remote = root, gate, shell, remote
+        self.root, self.gate, self.shell = root, gate, shell
+        self.repository = repository
+        self.owner, self.name = repository.split("/", 1)
+        self.remote = remote or f"https://github.com/{repository}.git"
         self.gh, self.bash, self.clock = gh, bash, clock
         self.writer_engine = writer_engine
 
@@ -126,7 +127,7 @@ class GitHub:
             raise Transient(f"GitHub {args[0]} returned malformed JSON") from None
 
     def api(self, endpoint="", *args, data=b""):
-        return self.cli("api", f"repos/{REPO}{endpoint}", *args, data=data)
+        return self.cli("api", f"repos/{self.repository}{endpoint}", *args, data=data)
 
     def pages(self, endpoint, key=None):
         pages = self.api(endpoint, "--paginate", "--slurp")
@@ -136,20 +137,20 @@ class GitHub:
         return self.api()["default_branch"]
 
     def pr(self, number):
-        pr = self.cli("pr", "view", str(number), "-R", REPO, "--json", PR_FIELDS)
+        pr = self.cli("pr", "view", str(number), "-R", self.repository, "--json", PR_FIELDS)
         if pr["isCrossRepository"]:
             raise Stop("Expected a same-repository pull request")
         return pr
 
     def open_draft(self, branch, head, target, title):
-        prs = self.pages(f"/pulls?state=all&head=selvaz:{branch}")
+        prs = self.pages(f"/pulls?state=all&head={self.owner}:{branch}")
         if not prs:
             try:
                 created = self.api("/pulls", "--method", "POST", "--input", "-", data=json.dumps({
                     "title": title, "head": branch, "base": target, "draft": True, "body": f"writer: {self.writer_engine}",
                 }).encode())
             except Transient:
-                prs = self.pages(f"/pulls?state=all&head=selvaz:{branch}")
+                prs = self.pages(f"/pulls?state=all&head={self.owner}:{branch}")
                 if not prs:
                     raise
             else:
@@ -171,8 +172,8 @@ class GitHub:
         """Read GitHub's combined rollup for this immutable commit."""
         head = sha(head)
         query = """
-        query($head: GitObjectID!, $endCursor: String) {
-          repository(owner:"selvaz", name:"LazyTools") {
+        query($owner: String!, $name: String!, $head: GitObjectID!, $endCursor: String) {
+          repository(owner:$owner, name:$name) {
             object(oid:$head) { ... on Commit {
               oid
               statusCheckRollup { contexts(first:100, after:$endCursor) {
@@ -186,7 +187,10 @@ class GitHub:
           }
         }
         """
-        pages = self.cli("api", "graphql", "--paginate", "--slurp", "-f", f"query={query}", "-f", f"head={head}")
+        pages = self.cli(
+            "api", "graphql", "--paginate", "--slurp", "-f", f"query={query}",
+            "-f", f"owner={self.owner}", "-f", f"name={self.name}", "-f", f"head={head}",
+        )
         checks = []
         for page in pages:
             commit = page["data"]["repository"]["object"]
@@ -248,7 +252,7 @@ class GitHub:
         # The versioned owner gate's preview is read-only and exits 2.
         if self.gate is None or not self.gate.is_file():
             raise ConfigurationError("The configured safe_merge.sh is missing")
-        result = self.shell([self.bash, self.gate.as_posix(), "LazyTools", str(number)], cwd=self.root)
+        result = self.shell([self.bash, self.gate.as_posix(), self.name, str(number)], cwd=self.root)
         stdout = result.stdout.decode(errors="replace")
         summary = re.findall(r"^== \d+ item\(s\); review gate: .+$", stdout, re.M)
         if (result.returncode != 2 or not summary) and authentication_failed(

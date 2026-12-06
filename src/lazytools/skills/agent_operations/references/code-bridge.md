@@ -31,10 +31,8 @@ Every lifecycle command must use the same Store: default
 
 `delegate()` selects either the checkpointed draft-PR pipeline or one bridge
 job. Use the pipeline for writer → draft PR → CI → opposite-engine review →
-fixes → handoff. The lead runs the merge gate and merges. The pipeline
-currently accepts only checkouts whose origin is `selvaz/LazyTools`; other
-repositories use `approach="job"`. Also use a job when only one bridge job is
-needed.
+fixes → handoff. The lead runs the merge gate and merges. The pipeline accepts checkouts with a `github.com` origin. Use a job when only
+one bridge job is needed.
 
 The exact CLI forms are:
 

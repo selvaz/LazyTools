@@ -160,11 +160,11 @@ def test_documented_delegate_signatures_match_python_and_mcp():
         assert signature in flattened
 
 
-def test_pipeline_delegation_documents_repository_restriction():
+def test_pipeline_delegation_documents_github_origin():
     for path in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / "code-bridge.md"):
         text = path.read_text(encoding="utf-8")
-        assert "selvaz/LazyTools" in text
-        assert 'approach="job"' in text
+        assert "`github.com` origin" in text
+    assert 'approach="job"' in (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 
 
 def test_projects_python_snippets_run_against_a_real_store(tmp_path, monkeypatch):

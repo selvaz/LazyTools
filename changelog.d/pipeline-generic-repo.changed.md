@@ -1,0 +1,1 @@
+- Make the delegated PR pipeline derive its GitHub repository from the checkout origin.

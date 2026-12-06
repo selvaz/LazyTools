@@ -22,7 +22,7 @@ def test_github_cli_authentication_errors_are_resumable(tmp_path, code, stderr):
         return CompletedProcess(argv, code, b"", stderr)
 
     with pytest.raises(ConfigurationError, match="gh auth login"):
-        GitHub(tmp_path, None, shell=shell).default_branch()
+        GitHub(tmp_path, None, "selvaz/LazyTools", shell=shell).default_branch()
 
 
 def test_git_and_gate_report_github_login_failures(tmp_path):
@@ -36,7 +36,7 @@ def test_git_and_gate_report_github_login_failures(tmp_path):
             return CompletedProcess(argv, 128, b"", b"could not read Username: terminal prompts disabled")
         return CompletedProcess(argv, 2, b"", b"gh: not logged in")
 
-    github = GitHub(tmp_path, gate, shell=shell)
+    github = GitHub(tmp_path, gate, "selvaz/LazyTools", shell=shell)
     with pytest.raises(ConfigurationError, match="gh auth login"):
         github.remote_head("main")
     with pytest.raises(ConfigurationError, match="gh auth login"):

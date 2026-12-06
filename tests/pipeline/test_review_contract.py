@@ -105,7 +105,7 @@ class ReviewContractTests(unittest.IsolatedAsyncioTestCase):
             "commit", "-m", "Delete note and add empty file")
         git(remote, "fetch", str(seed), "HEAD:refs/heads/review")
         head = git(seed, "rev-parse", "HEAD")
-        github = GitHub(self.root, self.root / "preview.sh", remote=str(remote))
+        github = GitHub(self.root, self.root / "preview.sh", "selvaz/LazyTools", remote=str(remote))
         pr = {**PR, "headRefOid": head, "baseRefOid": base}
         _, files = github.evidence(pr)
         self.assertEqual(set(files), {"empty.txt", "note.txt"})

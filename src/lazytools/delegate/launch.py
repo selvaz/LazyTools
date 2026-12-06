@@ -13,7 +13,7 @@ from typing import Any
 from lazytools.code_bridge import _cloud, _cloud_place
 from lazytools.code_bridge._credentials import job_environment
 from lazytools.code_bridge.cli import _spawn_detached
-from lazytools.pipeline.run import resolve_cloud_environment
+from lazytools.pipeline.run import checkout_github_repository, resolve_cloud_environment
 from lazytools.pipeline.writer import ConfigurationError
 
 from .pipeline_handle import workspace
@@ -93,7 +93,10 @@ def _pipeline(o: dict[str, Any]) -> str:
             raise ValueError("title must be one line")
         if len(title) > 160:
             raise ValueError("title must be at most 160 characters")
-    _require_lazytools_origin(Path(o["repo"]))
+    try:
+        checkout_github_repository(Path(o["repo"]))
+    except ConfigurationError as error:
+        raise ValueError(str(error)) from None
     if o.get("tier"):
         raise ValueError("pipeline delegation cannot safely route the reviewer by tier")
     selected = [key for key in ("model", "effort") if o.get(key)]
@@ -133,21 +136,6 @@ def _pipeline(o: dict[str, Any]) -> str:
         cwd=Path(o["repo"]),
     )
     return run
-
-
-def _require_lazytools_origin(repo: Path) -> None:
-    result = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True
-    )
-    url = result.stdout.strip() if result.returncode == 0 else ""
-    normalized = url.rstrip("/").removesuffix(".git")
-    exact = {
-        "git@github.com:selvaz/LazyTools",
-        "ssh://git@github.com/selvaz/LazyTools",
-        "https://github.com/selvaz/LazyTools",
-    }
-    if normalized not in exact:
-        raise ValueError("pipeline delegation currently supports only the selvaz/LazyTools origin")
 
 
 def _producing_engine(pr: int) -> str | None:

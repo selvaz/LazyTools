@@ -101,9 +101,8 @@ Examples use placeholders: `owner/repo`, `REPO` (a local checkout),
 
 Use `approach="pipeline"` for the complete writer → draft PR → CI →
 opposite-engine review → fixes → handoff path. The pipeline does not merge;
-the lead runs the merge gate and merges. The pipeline currently accepts only a
-checkout whose origin is `selvaz/LazyTools`; use `approach="job"` for other
-repositories or whenever only one bridge job is needed. Read-only and review
+the lead runs the merge gate and merges. The pipeline accepts checkouts with a `github.com` origin; use
+`approach="job"` whenever only one bridge job is needed. Read-only and review
 profiles become local jobs.
 
 Choose `where="local"`, `where="cloud"`, or `where="auto"`. Cloud placement

@@ -14,6 +14,7 @@ from getpass import getuser
 from pathlib import Path, PureWindowsPath
 from time import time
 from typing import Never
+from urllib.parse import urlparse
 
 from lazybridge import Store
 from lazybridge.engines.plan import ConcurrentPlanRunError
@@ -233,6 +234,43 @@ def require_checkout(root: Path) -> None:
         raise ConfigurationError(f"--repo-root {root} is not a usable git checkout")
 
 
+def parse_github_origin(url: str) -> tuple[str, str]:
+    """Return the owner and repository from a supported github.com origin URL."""
+    value = url.strip().rstrip("/")
+    if value.startswith("git@github.com:"):
+        path = value.removeprefix("git@github.com:")
+    else:
+        parsed = urlparse(value)
+        if parsed.scheme not in {"https", "ssh"} or parsed.hostname != "github.com":
+            raise ValueError("origin must be a github.com HTTPS or SSH URL")
+        if parsed.scheme == "ssh" and parsed.username != "git":
+            raise ValueError("origin must use the git user for github.com SSH")
+        path = parsed.path.lstrip("/")
+    path = path.removesuffix(".git")
+    parts = path.split("/")
+    component = re.compile(r"[A-Za-z0-9_.-]+")
+    if len(parts) != 2 or not all(component.fullmatch(part) for part in parts):
+        raise ValueError("origin must identify one github.com owner/repository")
+    return parts[0], parts[1]
+
+
+def checkout_github_repository(root: Path) -> tuple[str, str]:
+    """Resolve and validate the checkout's origin as a public GitHub repository name."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "remote", "get-url", "origin"],
+            text=True, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ConfigurationError("Cannot read the checkout's Git origin") from None
+    if result.returncode or not result.stdout.strip():
+        raise ConfigurationError("Pipeline delegation requires the checkout to have an origin remote")
+    try:
+        return parse_github_origin(result.stdout)
+    except ValueError as error:
+        raise ConfigurationError(f"Pipeline delegation requires a github.com origin: {error}") from None
+
+
 def resolve_cloud_environment(configured: str | None, repo_root: Path | None) -> str:
     if configured:
         return configured
@@ -258,18 +296,18 @@ def run(args: argparse.Namespace) -> int:
         return decide(workspace, args.run, args.sent)
     producing = args.mode == "produce"
     local = args.writer == "local"
+    if args.repo_root is None:
+        raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT to identify the GitHub repository")
+    repo_root = args.repo_root.expanduser().resolve()
+    if not repo_root.is_dir():
+        raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
+    require_checkout(repo_root)
+    owner, name = checkout_github_repository(repo_root)
     if local:
-        if args.repo_root is None:
-            raise ConfigurationError("Set --repo-root or LAZYTOOLS_PIPELINE_REPO_ROOT for the local writer")
-        repo_root = args.repo_root.expanduser().resolve()
-        if not repo_root.is_dir():
-            raise ConfigurationError(f"--repo-root {repo_root} is not an existing directory")
-        require_checkout(repo_root)
         # The writer launches this exact interpreter module.
         if importlib.util.find_spec("lazytools.code_bridge") is None:
             raise ConfigurationError("lazytools.code_bridge is not importable. Install lazytools before using the local writer")
     else:
-        repo_root = args.repo_root.expanduser().resolve() if args.repo_root else None
         args.cloud_environment = resolve_cloud_environment(args.cloud_environment, repo_root)
     if producing:
         gate = bash = None
@@ -297,7 +335,7 @@ def run(args: argparse.Namespace) -> int:
     for key in TEMP_KEYS:
         os.environ[key] = work.as_posix()
     engine = args.engine if local else "codex"
-    github = GitHub(work, gate, bash=bash, writer_engine=engine)
+    github = GitHub(work, gate, f"{owner}/{name}", bash=bash, writer_engine=engine)
     store = Store(db=str(work / "state.sqlite"))
     try:
         if producing:
