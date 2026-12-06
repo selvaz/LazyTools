@@ -2359,5 +2359,10 @@ Pipeline callers can provide the PR title with `title=` or `delegate --title`; w
 omitted, the first non-heading task line is used. Pipeline launch checks the merge
 gate and cloud environment up front, and `delegate-status` reports its live phase,
 checkpoint step, and PR number when available.
+Every pipeline writer requires `--repo-root` (or
+`LAZYTOOLS_PIPELINE_REPO_ROOT`), including writers with an explicitly configured
+cloud environment. The pipeline reads the checkout's GitHub `origin` when it
+creates the run, records that `owner/name` in `state.sqlite`, and reuses the
+recorded identity for later wakes and the landing phase.
 Placement accepts `local`, `cloud`, or `auto`; strict mode is local-only. Handles
 retain only an id and kind and read the existing bridge job store or pipeline ledger.

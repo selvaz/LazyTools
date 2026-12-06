@@ -349,7 +349,7 @@ def land_plan(flow, number, reviewer, *, writer_engine="codex"):
         base = operation(data["run"], round_number, branch, head, branch, head)
         detail = (json.dumps(data["ci_failure"], ensure_ascii=False, indent=2)
                   if data.get("cause") == "ci" else findings_text(data["findings"]))
-        brief = (f"Revise LazyTools PR #{number} with a focused change. Preserve its purpose. "
+        brief = (f"Revise {github.name} PR #{number} with a focused change. Preserve its purpose. "
                  f"Use the evidence below to verify the issue before editing.\n\n{detail}")
         return {"base": base, "run": data["run"], "round": round_number, "brief": brief}
 

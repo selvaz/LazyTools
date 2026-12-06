@@ -252,7 +252,7 @@ class GitHub:
         # The versioned owner gate's preview is read-only and exits 2.
         if self.gate is None or not self.gate.is_file():
             raise ConfigurationError("The configured safe_merge.sh is missing")
-        result = self.shell([self.bash, self.gate.as_posix(), self.name, str(number)], cwd=self.root)
+        result = self.shell([self.bash, self.gate.as_posix(), self.repository, str(number)], cwd=self.root)
         stdout = result.stdout.decode(errors="replace")
         summary = re.findall(r"^== \d+ item\(s\); review gate: .+$", stdout, re.M)
         if (result.returncode != 2 or not summary) and authentication_failed(

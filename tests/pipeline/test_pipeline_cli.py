@@ -17,7 +17,6 @@ from lazytools.pipeline.writer import Stop, Transient
     ("url", "expected"),
     [
         ("https://github.com/octocat/hello-world", ("octocat", "hello-world")),
-        ("https://github.com/octocat/hello-world.git/", ("octocat", "hello-world")),
         ("git@github.com:acme/widgets.git", ("acme", "widgets")),
         ("ssh://git@github.com/acme/widgets", ("acme", "widgets")),
     ],
@@ -26,14 +25,27 @@ def test_parse_github_origin(url, expected):
     assert run.parse_github_origin(url) == expected
 
 
-@pytest.mark.parametrize("url", ["", "https://gitlab.com/acme/widgets", "https://github.com/acme/one/two"])
+@pytest.mark.parametrize("url", [
+    "", "https://gitlab.com/acme/widgets", "https://github.com/acme/one/two",
+    "https://github.com/acme/..", "https://github.com/-acme/widgets",
+    "https://github.com/acme/-widgets", "https://github.com/acme/widgets/",
+    "ssh://octocat@github.com/acme/widgets",
+])
 def test_parse_github_origin_refuses_unsupported_urls(url):
     with pytest.raises(ValueError, match="origin"):
         run.parse_github_origin(url)
 
 
-@pytest.mark.parametrize(("repository", "name"), [("acme/widgets", "widgets"), ("other/project", "project")])
-def test_adapter_uses_configured_repository(repository, name, tmp_path):
+def test_checkout_github_repository_refuses_missing_origin(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        run.subprocess, "run", lambda *args, **kwargs: CompletedProcess(args[0], 2, "", "missing"),
+    )
+    with pytest.raises(run.ConfigurationError, match="origin remote"):
+        run.checkout_github_repository(tmp_path)
+
+
+@pytest.mark.parametrize("repository", ["acme/widgets", "other/project"])
+def test_adapter_uses_configured_repository(repository, tmp_path):
     calls = []
 
     def shell(argv, **kwargs):
@@ -42,6 +54,11 @@ def test_adapter_uses_configured_repository(repository, name, tmp_path):
             return CompletedProcess(argv, 0, b'{"default_branch":"main"}', b"")
         if argv[1:3] == ["pr", "view"]:
             return CompletedProcess(argv, 0, json.dumps({"isCrossRepository": False}).encode(), b"")
+        if argv[1:3] == ["api", "graphql"]:
+            payload = [{"data": {"repository": {"object": {
+                "oid": "a" * 40, "statusCheckRollup": None,
+            }}}}]
+            return CompletedProcess(argv, 0, json.dumps(payload).encode(), b"")
         return CompletedProcess(argv, 2, b"== 1 item(s); review gate: REFUSED\n", b"")
 
     gate = tmp_path / "gate.sh"
@@ -49,10 +66,28 @@ def test_adapter_uses_configured_repository(repository, name, tmp_path):
     github = GitHub(tmp_path, gate, repository, shell=shell)
     assert github.default_branch() == "main"
     github.pr(7)
+    assert github.ci("a" * 40) == []
     assert not github.gate_accepts(7, "a" * 40, 1)
+    owner, name = repository.split("/")
+    assert github.remote == f"https://github.com/{repository}.git"
     assert ["gh", "api", f"repos/{repository}"] in calls
     assert ["gh", "pr", "view", "7", "-R", repository, "--json", PR_FIELDS] in calls
-    assert ["bash", gate.as_posix(), name, "7"] in calls
+    graphql = next(call for call in calls if call[1:3] == ["api", "graphql"])
+    assert ["-f", f"owner={owner}"] == graphql[graphql.index(f"owner={owner}") - 1:graphql.index(f"owner={owner}") + 1]
+    assert ["-f", f"name={name}"] == graphql[graphql.index(f"name={name}") - 1:graphql.index(f"name={name}") + 1]
+    assert ["bash", gate.as_posix(), repository, "7"] in calls
+
+
+def test_run_repository_is_resolved_once_and_reused_after_origin_changes(tmp_path, monkeypatch):
+    state = tmp_path / "state.sqlite"
+    origins = iter([("first-owner", "first-repo"), ("other-owner", "other-repo")])
+    monkeypatch.setattr(run, "checkout_github_repository", lambda root: next(origins))
+
+    with Store(db=str(state)) as store:
+        assert run.recorded_repository(store, tmp_path) == "first-owner/first-repo"
+    with Store(db=str(state)) as store:
+        assert run.recorded_repository(store, tmp_path) == "first-owner/first-repo"
+    assert next(origins) == ("other-owner", "other-repo")
 
 
 def test_pipeline_cli_settings_follow_flag_then_environment_precedence(monkeypatch, tmp_path):
@@ -134,7 +169,7 @@ def test_cloud_writer_requires_repo_root_for_bridge_map(monkeypatch, argv):
     (["produce", "example", "missing.md", "--title", "Example"], "readable UTF-8 brief"),
     (["land", "17"], "existing versioned safe_merge.sh"),
 ])
-def test_cloud_writer_resolves_bridge_map_from_repo_root(monkeypatch, tmp_path, argv, next_error):
+def test_cloud_writer_validates_inputs_before_resolving_bridge_map(monkeypatch, tmp_path, argv, next_error):
     monkeypatch.delenv("LAZYTOOLS_PIPELINE_CLOUD_ENVIRONMENT", raising=False)
     seen = []
     monkeypatch.setattr(run, "resolve_cloud_environment", lambda configured, root: seen.append(root) or "mapped")
@@ -142,7 +177,7 @@ def test_cloud_writer_resolves_bridge_map_from_repo_root(monkeypatch, tmp_path, 
     monkeypatch.setattr(run, "checkout_github_repository", lambda root: ("selvaz", "LazyTools"))
     with pytest.raises(run.ConfigurationError, match=next_error):
         run.run(run.arguments([*argv, "--repo-root", str(tmp_path)]))
-    assert seen == [tmp_path]
+    assert seen == []
 
 
 def test_pipeline_default_workspace_is_independent_of_cwd(monkeypatch, tmp_path):
@@ -199,7 +234,7 @@ def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path
 
     github = GitHub(tmp_path, gate, "selvaz/LazyTools", bash=run.resolve_bash("git-bash"), shell=shell)
     assert not github.gate_accepts(17, "a" * 40, 1)
-    assert calls == [([str(tmp_path / "bin" / "bash"), gate.as_posix(), "LazyTools", "17"], tmp_path)]
+    assert calls == [([str(tmp_path / "bin" / "bash"), gate.as_posix(), "selvaz/LazyTools", "17"], tmp_path)]
 
 
 def test_pipeline_rejects_windows_wsl_bash(monkeypatch, tmp_path):

@@ -102,8 +102,9 @@ URL = re.compile(r"https://chatgpt\.com/codex/(?:tasks?|t)/(" + TASK + r")(?=[/?
 
 
 class CodexCloud:
-    def __init__(self, executable, environment, git, clock, shell=command):
+    def __init__(self, executable, environment, repository, git, clock, shell=command):
         self.executable, self.environment = executable, environment
+        self.repository = repository
         self.git, self.clock, self.shell = git, clock, shell
 
     def cli(self, *args, data=b""):
@@ -111,7 +112,7 @@ class CodexCloud:
 
     def submit(self, brief, base):
         prompt = (
-            f"Work in selvaz/LazyTools on {base.source} at {base.parent}. "
+            f"Work in {self.repository} on {base.source} at {base.parent}. "
             "Verify the initial HEAD before editing and stop if it differs. "
             "Leave the change as a patch against that HEAD. Publishing and tests are handled by "
             "the caller and GitHub CI. Use only public information. Do not touch CI or workflow "

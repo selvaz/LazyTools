@@ -51,7 +51,7 @@ def test_cloud_status_reports_authentication_errors_outside_the_state_reply(tmp_
     def shell(argv, **kwargs):
         return CompletedProcess(argv, 1, stdout, stderr)
 
-    cloud = CodexCloud("codex", "env", SimpleNamespace(root=tmp_path), lambda: 0, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", SimpleNamespace(root=tmp_path), lambda: 0, shell)
     with pytest.raises(ConfigurationError, match="codex login"):
         cloud.read("status", "task_fixture")
 
@@ -68,7 +68,7 @@ def test_cloud_task_titles_preserve_status_and_writer_deadline(tmp_path, status,
 
     now = 100.0
     git = SimpleNamespace(root=tmp_path, published=lambda _: None)
-    cloud = CodexCloud("codex", "env", git, lambda: now, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", git, lambda: now, shell)
     base = operation("fixture", 0, "main", "a" * 40, "codex/pipeline-v1-fixture", None)
     key = "send:fixture:0"
     with Store(db=str(tmp_path / "state.sqlite")) as store:
@@ -95,7 +95,7 @@ def test_cloud_login_error_during_submit_still_requires_a_decision(tmp_path):
         calls.append(argv[2])
         return CompletedProcess(argv, 1, b"", b"Not logged in.")
 
-    cloud = CodexCloud("codex", "env", SimpleNamespace(root=tmp_path), lambda: 0, shell)
+    cloud = CodexCloud("codex", "env", "owner/repo", SimpleNamespace(root=tmp_path), lambda: 0, shell)
     task = {"run": "fixture", "round": 0, "brief": "Change the fixture.",
             "base": operation("fixture", 0, "main", "a" * 40, "codex/pipeline-v1-fixture", None)}
     with Store(db=str(tmp_path / "state.sqlite")) as store:

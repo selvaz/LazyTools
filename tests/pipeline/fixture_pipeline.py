@@ -306,7 +306,9 @@ def worker(root, mode, scenario, fault, now):
     github = GitHub(work, root / "preview.sh", "selvaz/LazyTools", shell=svc.shell, remote=str(svc.remote), bash="gate-fixture", clock=clock)
     install_mutation()
     with FaultStore(work / "state.sqlite", root, fault) as store:
-        flow = Workflow(github, CodexCloud("codex-fixture", "env", github, clock, svc.shell), store, clock)
+        flow = Workflow(
+            github, CodexCloud("codex-fixture", "env", github.repository, github, clock, svc.shell), store, clock
+        )
         if direct:
             data = dict(run="fixture", round=0, brief="Change note.txt.",
                         base=operation("fixture", 0, "main", svc.head("main"), BRANCH, None))
