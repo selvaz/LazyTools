@@ -7,7 +7,7 @@ Python: 3.11, 3.12, 3.13
 | Component | Channel | Verified ref |
 |---|---|---|
 | lazybridge | PyPI | `1.12.0` |
-| lazytoolkit | GitHub | `v0.18.3` |
+| lazytoolkit | GitHub | `v0.18.4` |
 | lazyceo | GitHub | `v0.3.1` |
 | lazypulse | GitHub | `v0.5.7` |
 | lazycrawler | GitHub | `v0.19.9` |

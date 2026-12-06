@@ -48,7 +48,7 @@
         "repo": "https://github.com/selvaz/LazyStats"
       },
       "lazytoolkit": {
-        "ref": "v0.18.3",
+        "ref": "v0.18.4",
         "repo": "https://github.com/selvaz/LazyTools"
       },
       "market-data-hub": {
