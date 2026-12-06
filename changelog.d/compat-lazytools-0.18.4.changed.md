@@ -1,0 +1,1 @@
+- Moved the verified LazyTools ref to v0.18.4 (shipped orchestrator and agent-operations skills updated for delegate()).
