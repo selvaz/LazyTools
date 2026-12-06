@@ -51,8 +51,10 @@ cloud job's result with `apply JOB_ID`; delegated jobs have no automatic
 landing options. For a new pipeline, `--title` is optional but recommended;
 without it the title is derived from `TASK`.
 
-Pipeline `--pr N` skips production and lands existing PR N; the delegate id is
-`N`. `TASK` is saved for the delegation record but is not given to the land
+Pipeline `--pr N` skips production and lands existing PR N; its delegate id is
+`owner/name/N`. New-pipeline ids use `owner/name/delegate-<suffix>`. The repository
+component makes pipeline handles unambiguous when different repositories use the
+same PR number. `TASK` is saved for the delegation record but is not given to the land
 plan. Revisions instead use CI failures or review findings. The PR must be
 open, in this repository, and use a `codex/pipeline-v1-*` head branch. Supply
 `--engine` unless this pipeline workspace contains its producing run.

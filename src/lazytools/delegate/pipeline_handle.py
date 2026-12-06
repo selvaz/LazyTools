@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -35,24 +36,28 @@ def _live_step(root: Path, repository: tuple[str, str], run_id: str, sidecar: di
 
 def pipeline_status(run_id: str) -> dict[str, Any]:
     root = workspace() / ".runs"
-    status_paths = list((root / "delegate").glob(f"*/*/{run_id}/status.json"))
-    if len(status_paths) > 1:
-        return {"run_id": run_id, "status": "blocked", "reason": "Pipeline handle is ambiguous across repositories"}
-    status_path = status_paths[0] if status_paths else None
+    parts = run_id.split("/")
+    if (
+        len(parts) != 3
+        or re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", parts[0]) is None
+        or re.fullmatch(r"[A-Za-z0-9_.-]+", parts[1]) is None
+        or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", parts[2]) is None
+        or parts[1] in {".", ".."}
+    ):
+        return {"run_id": run_id, "status": "failed", "error": "pipeline handle must be owner/name/run"}
+    owner, name, run = parts
+    owner, name = owner.lower(), name.lower()
+    status_path = root / "delegate" / owner / name / run / "status.json"
     if status_path is not None and status_path.is_file():
         try:
             sidecar = json.loads(status_path.read_text(encoding="utf-8"))
             if isinstance(sidecar, dict):
-                repository = (status_path.parents[2].name, status_path.parents[1].name)
-                if step := _live_step(root, repository, run_id, sidecar):
+                if step := _live_step(root, (owner, name), run, sidecar):
                     sidecar["step"] = step
                 return {"run_id": run_id, **sidecar}
         except (OSError, ValueError):
             pass
-    produces = list((root / "produce").glob(f"*/*/{run_id}/state.sqlite"))
-    if len(produces) > 1:
-        return {"run_id": run_id, "status": "blocked", "reason": "Pipeline handle is ambiguous across repositories"}
-    produce = produces[0] if produces else None
+    produce = root / "produce" / owner / name / run / "state.sqlite"
     paths = [produce] if produce is not None else []
     if produce is not None and produce.is_file():
         from lazybridge import Store
@@ -60,8 +65,7 @@ def pipeline_status(run_id: str) -> dict[str, Any]:
         with Store(db=str(produce)) as store:
             outcome = store.read("outcome")
         if isinstance(outcome, dict) and isinstance(outcome.get("pr"), int):
-            paths.insert(0, produce.parents[4] / "land" / produce.parents[2].name /
-                         produce.parents[1].name / str(outcome["pr"]) / "state.sqlite")
+            paths.insert(0, root / "land" / owner / name / str(outcome["pr"]) / "state.sqlite")
     path = next((p for p in paths if p.is_file()), None)
     if path is None:
         value = {"run_id": run_id, "status": "starting"}

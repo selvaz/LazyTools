@@ -37,7 +37,7 @@ def _title(task: str, explicit: str | None) -> str:
 def _step(workspace: str, repository: str, phase: str, identifier: str) -> str:
     if not repository:
         return "prepare" if phase == "produce" else "snapshot"
-    owner, name = repository.split("/", 1)
+    owner, name = (part.lower() for part in repository.split("/", 1))
     state = Path(workspace) / ".runs" / phase / owner / name / identifier / "state.sqlite"
     if state.is_file():
         from lazybridge import Store

@@ -78,6 +78,7 @@ def arguments(argv=None):
     )
     decision = modes.add_parser("decide")
     decision.add_argument("run")
+    decision.add_argument("--repository", metavar="OWNER/NAME", help="Repository containing the pending decision")
     choice = decision.add_mutually_exclusive_group(required=True)
     choice.add_argument("--sent", metavar="RECEIPT")
     choice.add_argument("--not-sent", action="store_true")
@@ -201,15 +202,20 @@ def invoke(agent, store, task):
     return BLOCKED
 
 
-def decide(workspace: Path, run: str, receipt: str | None) -> int:
+def decide(workspace: Path, run: str, receipt: str | None, repository: str | None = None) -> int:
     root = workspace / ".runs"
     paths = [*root.glob(f"produce/*/*/{run}/state.sqlite"), *root.glob("land/*/*/[0-9]*/state.sqlite")]
     matches: list[tuple[Path, str]] = []
     for path in paths:
+        path_repository = f"{path.parents[2].name}/{path.parents[1].name}"
+        if repository is not None and path_repository.casefold() != repository.casefold():
+            continue
         if path.is_file() and path.resolve() == path:
             with Store(db=str(path)) as store:
                 matches.extend((path, key) for key in store.keys()  # noqa: SIM118 (Store is not a dict)
                                if key.startswith(f"send:{run}:") and can_decide(store.read(key)))
+    if len(matches) > 1 and repository is None:
+        raise Stop(f"More than one repository has a decidable outcome for run {run}; pass --repository owner/name")
     if len(matches) != 1:
         raise Stop(f"Expected one decidable unknown outcome for run {run}; found {len(matches)}")
     path, key = matches[0]
@@ -254,36 +260,19 @@ def parse_github_origin(url: str) -> tuple[str, str]:
             or not owner.fullmatch(parts[0]) or not repository.fullmatch(parts[1])
             or parts[1] in {".", ".."} or parts[1].startswith("-")):
         raise ValueError("origin must identify one github.com owner/repository")
-    return parts[0], parts[1]
-
-
-def _repository_from_produce_run(workspace: Path, repository: str, pr: int) -> str | None:
-    """Return the repository recorded by the produce run which created *pr*."""
-    owner, name = repository.split("/", 1)
-    root = workspace / ".runs" / "produce" / owner / name
-    if not root.is_dir():
-        return None
-    matches = []
-    for path in root.glob("*/state.sqlite"):
-        if path.resolve() != path:
-            continue
-        with Store(db=str(path)) as store:
-            outcome = store.read("outcome")
-            repository = store.read("repository")
-        if isinstance(outcome, dict) and outcome.get("pr") == pr and isinstance(repository, str):
-            matches.append(repository)
-    return matches[0] if len(set(matches)) == 1 else None
+    return parts[0].lower(), parts[1].lower()
 
 
 def recorded_repository(store: Store, requested: str) -> str:
     """Resolve a run's repository once and retain it in its durable Store."""
+    requested = requested.lower()
     repository = store.read("repository")
     if repository is not None:
         if not isinstance(repository, str) or not re.fullmatch(
             r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]+", repository
         ):
             raise Stop("Run has an invalid recorded GitHub repository")
-        if repository != requested:
+        if repository.casefold() != requested.casefold():
             raise Stop(f"Run belongs to {repository}, not requested repository {requested}")
         return repository
     store.compare_and_swap("repository", None, requested)
@@ -332,7 +321,7 @@ def resolve_cloud_environment(configured: str | None, repo_root: Path | None) ->
 def run(args: argparse.Namespace) -> int:
     workspace = args.workspace.resolve()
     if args.mode == "decide":
-        return decide(workspace, args.run, args.sent)
+        return decide(workspace, args.run, args.sent, args.repository)
     producing = args.mode == "produce"
     local = args.writer == "local"
     if args.repo_root is None:

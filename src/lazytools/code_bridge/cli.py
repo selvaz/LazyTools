@@ -2735,7 +2735,7 @@ def build_parser() -> argparse.ArgumentParser:
     delegate_p.set_defaults(func=_cmd_delegate)
     for command in ("delegate-status", "delegate-wait"):
         query = sub.add_parser(command)
-        query.add_argument("delegate_id")
+        query.add_argument("delegate_id", help="Pipeline owner/name/run handle or bridge job ID")
         query.add_argument("--kind", choices=("pipeline", "job"), required=True)
         query.add_argument("--timeout", type=float, default=None)
         query.set_defaults(func=_cmd_delegate_query)

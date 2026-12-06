@@ -85,6 +85,8 @@ def test_run_repository_is_recorded_and_refuses_a_different_repository(tmp_path)
         assert run.recorded_repository(store, "first-owner/first-repo") == "first-owner/first-repo"
     with Store(db=str(state)) as store, pytest.raises(Stop, match="belongs to first-owner/first-repo"):
         run.recorded_repository(store, "other-owner/other-repo")
+    with Store(db=str(state)) as store:
+        assert run.recorded_repository(store, "FIRST-OWNER/FIRST-REPO") == "first-owner/first-repo"
 
 
 def test_same_pr_is_isolated_between_repository_run_trees(tmp_path):
@@ -97,8 +99,6 @@ def test_same_pr_is_isolated_between_repository_run_trees(tmp_path):
     with Store(db=str(land / "state.sqlite")) as store:
         assert run.recorded_repository(store, "owner-b/repo-b") == "owner-b/repo-b"
 
-    assert run._repository_from_produce_run(tmp_path, "owner-b/repo-b", 17) is None
-    assert run._repository_from_produce_run(tmp_path, "owner-a/repo-a", 17) == "owner-a/repo-a"
     assert land != tmp_path / ".runs" / "land" / "17"
 
 
@@ -232,6 +232,21 @@ def test_pipeline_waker_keeps_workspace_option_and_runner_exit(monkeypatch, tmp_
         assert store.read(key)["state"] == "not-sent"
 
 
+def test_decide_requires_repository_when_same_run_is_pending_in_two_repositories(tmp_path, capsys):
+    for owner in ("one", "two"):
+        db = tmp_path / ".runs" / "produce" / owner / "repo" / "pending" / "state.sqlite"
+        db.parent.mkdir(parents=True)
+        with Store(db=str(db)) as store:
+            store.write("send:pending:0", {"state": "unknown"})
+
+    with pytest.raises(Stop, match="pass --repository"):
+        run.decide(tmp_path, "pending", None)
+    assert run.decide(tmp_path, "pending", None, "TWO/REPO") == run.DONE
+    assert json.loads(capsys.readouterr().out)["status"] == "decided"
+    with Store(db=str(tmp_path / ".runs" / "produce" / "one" / "repo" / "pending" / "state.sqlite")) as store:
+        assert store.read("send:pending:0")["state"] == "unknown"
+
+
 def test_pipeline_resolves_bash_and_passes_posix_gate_path(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run.shutil, "which", {"git-bash": "bin/bash"}.get)
@@ -339,7 +354,7 @@ def test_github_preflight_separates_local_credentials_from_api_failures(
     assert workspace.exists() == (failure == "network")
     expected = [] if failure in {"git", "gh"} else [[str(tmp_path / "gh"), "auth", "token", "--hostname", "github.com"]]
     if failure == "network":
-        expected.append(["gh", "api", "repos/selvaz/LazyTools"])
+        expected.append(["gh", "api", "repos/selvaz/lazytools"])
     assert calls == expected
 
 

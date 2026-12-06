@@ -121,6 +121,7 @@ def _pipeline(o: dict[str, Any]) -> str:
             )
         except ConfigurationError as error:
             raise ValueError(str(error)) from None
+    owner, name = owner.lower(), name.lower()
     run = str(o["pr"] or f"delegate-{uuid.uuid4().hex[:12]}")
     o["repository"] = f"{owner}/{name}"
     root = workspace() / ".runs" / "delegate" / owner / name / run
@@ -136,14 +137,14 @@ def _pipeline(o: dict[str, Any]) -> str:
         env=dict(os.environ),
         cwd=Path(o["repo"]),
     )
-    return run
+    return f"{owner}/{name}/{run}"
 
 
 def _producing_engine(pr: int, repository: str) -> str | None:
     """Recover the author engine from the durable produce run, when available."""
     from lazybridge import Store
 
-    owner, name = repository.split("/", 1)
+    owner, name = (part.lower() for part in repository.split("/", 1))
     for state in (workspace() / ".runs" / "produce" / owner / name).glob("*/state.sqlite"):
         with Store(db=str(state)) as store:
             outcome = store.read("outcome")

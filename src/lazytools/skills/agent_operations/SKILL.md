@@ -117,7 +117,9 @@ refusals apply, including an unmapped pipeline repository or a Claude pipeline.
 A local job with neither `engine` nor `tier` silently uses `tier="basic"`.
 
 Always pass `--title` so the draft PR has an intentional subject. The launch
-returns an id and kind. `delegate-status` always prints JSON and has no
+returns an id and kind. Pipeline ids are repository-qualified as
+`owner/name/run` (for example `acme/widgets/17`); job ids retain their existing
+format. `delegate-status` always prints JSON and has no
 `--json` option. Use `delegate-wait --timeout SECONDS` to bound a wait. See
 `references/code-bridge.md` for the CLI, MCP, and Python forms.
 
